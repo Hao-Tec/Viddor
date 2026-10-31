@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+downloads/*
+!downloads/.gitkeep
+data/*
+!data/.gitkeep
+.DS_Store
+Thumbs.db

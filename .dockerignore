@@ -1,0 +1,16 @@
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.Python
+env/
+venv/
+.venv/
+downloads/*
+!downloads/.gitkeep
+data/*
+!data/.gitkeep
+.git
+.gitignore
+.vscode
+.idea

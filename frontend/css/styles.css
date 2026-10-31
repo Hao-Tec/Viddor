@@ -1,0 +1,159 @@
+/* Viddor Professional Dashboard Theme (Dark & Light) */
+
+:root {
+  --bg-app: #f8fafc;
+  --bg-surface: #ffffff;
+  --bg-surface-subtle: #f1f5f9;
+  --border-main: #e2e8f0;
+  --text-main: #0f172a;
+  --text-muted: #64748b;
+  --terminal-bg: #090e17;
+  --terminal-green: #00e676;
+  --primary-accent: #059669;
+}
+
+.dark {
+  --bg-app: #0b0f19;
+  --bg-surface: #111827;
+  --bg-surface-subtle: #1f2937;
+  --border-main: #1f293d;
+  --text-main: #f3f4f6;
+  --text-muted: #9ca3af;
+  --terminal-bg: #090e17;
+  --terminal-green: #00e676;
+  --primary-accent: #10b981;
+}
+
+body {
+  background-color: var(--bg-app);
+  color: var(--text-main);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  transition: background-color 0.2s ease, color 0.2s ease;
+  overflow-x: hidden;
+}
+
+/* Card Surfaces - Clean solid borders, NO glassmorphism blur */
+.v-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-main);
+  border-radius: 0.75rem;
+}
+
+.v-card-hover {
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.v-card-hover:hover {
+  border-color: #3b82f6;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+}
+.dark .v-card-hover:hover {
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+}
+
+/* Terminal Box Styling */
+.terminal-window {
+  background-color: var(--terminal-bg);
+  border: 1px solid #1a2436;
+  border-radius: 0.75rem;
+  overflow: hidden;
+}
+
+.terminal-header {
+  background-color: #0d1422;
+  border-bottom: 1px solid #1a2436;
+  padding: 0.5rem 0.85rem;
+}
+
+.terminal-body {
+  height: 250px;
+  overflow-y: auto;
+  font-family: "JetBrains Mono", "Fira Code", Consolas, Monaco, monospace;
+  font-size: 0.81rem;
+  line-height: 1.45;
+  color: var(--terminal-green);
+  padding: 0.75rem 1rem;
+}
+
+.terminal-body .term-line {
+  white-space: pre-wrap;
+  word-break: break-all;
+  margin-bottom: 2px;
+}
+
+.terminal-body .term-cursor {
+  display: inline-block;
+  width: 8px;
+  height: 14px;
+  background-color: var(--terminal-green);
+  animation: blink 1s step-end infinite;
+  vertical-align: text-bottom;
+}
+
+@keyframes blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+/* Scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 4px;
+}
+.dark ::-webkit-scrollbar-thumb {
+  background: #334155;
+}
+
+/* Tab Switching Animations */
+.tab-content {
+  display: none;
+}
+.tab-content.active {
+  display: block;
+}
+
+/* Custom UI Modal Dialog Backdrop */
+.modal-backdrop-solid {
+  background: rgba(0, 0, 0, 0.65);
+}
+
+/* Custom Toast Notification Container (Top Center, Single Slim Banner) */
+#toast-container {
+  position: fixed;
+  top: 1.25rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: none;
+}
+
+.toast {
+  pointer-events: auto;
+  min-width: 220px;
+  max-width: 480px;
+  padding: 0.45rem 0.9rem;
+  border-radius: 9999px;
+  font-size: 0.8rem;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.6rem;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.15);
+  animation: toastSlideDown 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: all 0.2s ease;
+}
+
+@keyframes toastSlideDown {
+  from { transform: translateY(-16px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}

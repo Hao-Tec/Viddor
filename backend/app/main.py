@@ -1,0 +1,259 @@
+import asyncio
+import os
+import sys
+import mimetypes
+from datetime import datetime
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Optional
+
+from fastapi import FastAPI, HTTPException, Request, Response, UploadFile, File, Form, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from .config import DOWNLOAD_DIR, PORT, HOST
+from .models import DownloadRequest
+from .downloader import manager
+from .storage import get_storage_info, list_downloaded_files, delete_downloaded_file, cleanup_trash_files
+from .cookies import get_cookies_status, save_cookies_text, delete_cookies
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Startup
+    await manager.start()
+    yield
+    # Shutdown
+    await manager.stop()
+
+app = FastAPI(
+    title="Viddor - Universal Video Downloader",
+    description="Advanced Dockerized Video Downloader with Real-time Terminal, Queue Management, and In-browser Playback",
+    version="2.0.0",
+    lifespan=lifespan
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# ---------------- API: Downloader & Queue ----------------
+
+@app.post("/api/download")
+async def start_download(req: DownloadRequest):
+    if not req.urls:
+        raise HTTPException(status_code=400, detail="No URLs provided")
+    job_ids = await manager.add_jobs(req)
+    return {"success": True, "job_ids": job_ids, "count": len(job_ids)}
+
+@app.get("/api/queue")
+async def get_queue():
+    jobs = [job.model_dump() for job in manager.jobs.values()]
+    return {"jobs": jobs}
+
+@app.post("/api/queue/cancel/{job_id}")
+async def cancel_job(job_id: str):
+    success = await manager.cancel_job(job_id)
+    return {"success": success}
+
+@app.post("/api/queue/retry/{job_id}")
+async def retry_job(job_id: str):
+    success = await manager.retry_job(job_id)
+    return {"success": success}
+
+@app.post("/api/queue/clear")
+async def clear_queue():
+    await manager.clear_completed()
+    return {"success": True}
+
+@app.post("/api/terminal/clear")
+async def clear_terminal():
+    manager.clear_logs()
+    return {"success": True}
+
+# ---------------- API: Storage & Files ----------------
+
+@app.get("/api/storage")
+async def get_storage():
+    return get_storage_info()
+
+@app.post("/api/storage/cleanup")
+async def cleanup_storage():
+    result = cleanup_trash_files()
+    await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Storage] Cleaned up {result['deleted_count']} trash file(s), freed {result['deleted_size_str']}.")
+    return result
+
+@app.get("/api/files")
+async def get_files():
+    files = list_downloaded_files()
+    return {"files": [f.model_dump() for f in files]}
+
+@app.delete("/api/files")
+async def delete_file(path: str):
+    success = delete_downloaded_file(path)
+    if not success:
+        raise HTTPException(status_code=404, detail="File could not be found or deleted")
+    return {"success": True}
+
+# Range-supporting video streaming endpoint for instant HTML5 scrubbing
+@app.get("/api/files/stream/{file_path:path}")
+async def stream_file(file_path: str, request: Request):
+    target = (DOWNLOAD_DIR / file_path).resolve()
+    if not str(target).startswith(str(DOWNLOAD_DIR.resolve())) or not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Media file not found")
+
+    file_size = target.stat().st_size
+    range_header = request.headers.get("range")
+    content_type, _ = mimetypes.guess_type(target)
+    if not content_type:
+        content_type = "video/mp4"
+
+    if range_header:
+        # Format: bytes=start-end
+        range_match = range_header.replace("bytes=", "").split("-")
+        start = int(range_match[0]) if range_match[0] else 0
+        end = int(range_match[1]) if len(range_match) > 1 and range_match[1] else file_size - 1
+        end = min(end, file_size - 1)
+        content_length = end - start + 1
+
+        def iterfile():
+            with open(target, mode="rb") as f:
+                f.seek(start)
+                remaining = content_length
+                chunk_size = 1024 * 512  # 512 KB chunk
+                while remaining > 0:
+                    read_bytes = min(remaining, chunk_size)
+                    data = f.read(read_bytes)
+                    if not data:
+                        break
+                    remaining -= len(data)
+                    yield data
+
+        headers = {
+            "Content-Range": f"bytes {start}-{end}/{file_size}",
+            "Accept-Ranges": "bytes",
+            "Content-Length": str(content_length),
+            "Content-Type": content_type,
+        }
+        return StreamingResponse(iterfile(), status_code=206, headers=headers)
+
+    return FileResponse(target, media_type=content_type, headers={"Accept-Ranges": "bytes"})
+
+# Direct browser download endpoint
+@app.get("/api/files/download/{file_path:path}")
+async def download_file_browser(file_path: str):
+    target = (DOWNLOAD_DIR / file_path).resolve()
+    if not str(target).startswith(str(DOWNLOAD_DIR.resolve())) or not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    
+    return FileResponse(
+        path=target,
+        filename=target.name,
+        media_type="application/octet-stream"
+    )
+
+# Raw files endpoint (thumbnails, etc.)
+@app.get("/api/files/raw/{file_path:path}")
+async def get_raw_file(file_path: str):
+    target = (DOWNLOAD_DIR / file_path).resolve()
+    if not str(target).startswith(str(DOWNLOAD_DIR.resolve())) or not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    return FileResponse(target)
+
+# ---------------- API: Cookies Management ----------------
+
+@app.get("/api/cookies")
+async def get_cookies():
+    return get_cookies_status()
+
+@app.post("/api/cookies/text")
+async def save_cookies_from_text(payload: dict):
+    text = payload.get("text", "")
+    status = save_cookies_text(text)
+    await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Cookies] Updated cookies file ({status.size_bytes} bytes, YouTube ready: {status.youtube_ready})")
+    return status
+
+@app.post("/api/cookies/upload")
+async def upload_cookies_file(file: UploadFile = File(...)):
+    content = await file.read()
+    text = content.decode("utf-8", errors="ignore")
+    status = save_cookies_text(text)
+    await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Cookies] Uploaded cookies: {file.filename} ({status.size_bytes} bytes)")
+    return status
+
+@app.delete("/api/cookies")
+async def remove_cookies():
+    success = delete_cookies()
+    await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Cookies] Cookies cleared.")
+    return {"success": success}
+
+# ---------------- API: System / yt-dlp Update ----------------
+
+@app.post("/api/system/update-ytdlp")
+async def update_ytdlp():
+    await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [System] Checking and updating yt-dlp to latest version...")
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, "-m", "pip", "install", "--upgrade", "yt-dlp",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT
+        )
+        stdout, _ = await proc.communicate()
+        log_output = stdout.decode('utf-8', errors='replace')
+        for line in log_output.splitlines():
+            await manager.broadcast_log(f"[Pip] {line}")
+        return {"success": proc.returncode == 0, "output": log_output}
+    except Exception as e:
+        await manager.broadcast_log(f"[System Error] {str(e)}")
+        return {"success": False, "error": str(e)}
+
+# ---------------- WebSockets ----------------
+
+@app.websocket("/ws/terminal")
+async def websocket_terminal(websocket: WebSocket):
+    await websocket.accept()
+    q = manager.subscribe_terminal()
+    try:
+        # Send recent history to new connection
+        for line in manager.recent_logs[-50:]:
+            await websocket.send_text(line)
+        
+        while True:
+            line = await q.get()
+            await websocket.send_text(line)
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+    finally:
+        manager.unsubscribe_terminal(q)
+
+@app.websocket("/ws/status")
+async def websocket_status(websocket: WebSocket):
+    await websocket.accept()
+    q = manager.subscribe_status()
+    try:
+        # Send initial state
+        jobs_data = [job.model_dump() for job in manager.jobs.values()]
+        import json
+        await websocket.send_text(json.dumps({"type": "queue_update", "jobs": jobs_data}))
+        
+        while True:
+            msg = await q.get()
+            await websocket.send_text(msg)
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+    finally:
+        manager.unsubscribe_status(q)
+
+# ---------------- Static Frontend Mount ----------------
+
+FRONTEND_DIR = Path(__file__).resolve().parent.parent.parent / "frontend"
+if FRONTEND_DIR.exists():
+    app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")

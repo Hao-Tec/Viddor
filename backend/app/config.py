@@ -1,0 +1,19 @@
+import os
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent.parent
+
+# Check if running inside docker or locally
+IN_DOCKER = os.path.exists("/.dockerenv") or os.environ.get("RUNNING_IN_DOCKER") == "true"
+
+DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads" if IN_DOCKER else str(BASE_DIR / "downloads"))).resolve()
+DATA_DIR = Path(os.environ.get("DATA_DIR", "/app/data" if IN_DOCKER else str(BASE_DIR / "data"))).resolve()
+COOKIES_FILE = DATA_DIR / "cookies.txt"
+CONFIG_FILE = DATA_DIR / "config.json"
+
+DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+PORT = int(os.environ.get("PORT", 8080))
+HOST = os.environ.get("HOST", "0.0.0.0")
+MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", 3))
