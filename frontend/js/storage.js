@@ -11,8 +11,11 @@ async function loadStorage(manual = false) {
   } catch (e) {
     console.error("Failed to load storage info:", e);
   } finally {
-    if (manual && icon) {
-      setTimeout(() => icon.classList.remove("animate-spin"), 500);
+    if (manual) {
+      setTimeout(() => {
+        const liveIcon = document.getElementById("storage-refresh-icon");
+        if (liveIcon) liveIcon.classList.remove("animate-spin");
+      }, 500);
     }
   }
 }
@@ -52,22 +55,28 @@ function promptCleanTrash() {
     okText: 'Clean Trash',
     okColor: 'rose',
     onConfirm: async () => {
-      const icon = document.getElementById("trash-clean-icon");
-      if (icon) icon.classList.add("animate-spin");
+      const btn = document.getElementById("trash-clean-btn");
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i><span>Cleaning...</span>`;
+        if (window.lucide) lucide.createIcons();
+      }
 
       try {
         const res = await fetch('/api/storage/cleanup', { method: 'POST' });
         const data = await res.json();
         const fileWord = data.deleted_count === 1 ? 'file' : 'files';
         showToast(`Cleaned ${data.deleted_count} trash ${fileWord} (${data.deleted_size_str} freed)`, "success");
-        await loadStorage();
-        if (typeof loadLibrary === "function") loadLibrary();
       } catch (err) {
         showToast("Trash cleanup failed: " + err.message, "error");
       } finally {
-        if (icon) {
-          setTimeout(() => icon.classList.remove("animate-spin"), 600);
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = `<i data-lucide="trash-2" id="trash-clean-icon" class="w-3.5 h-3.5"></i><span>Clean Trash Files</span>`;
+          if (window.lucide) lucide.createIcons();
         }
+        await loadStorage();
+        if (typeof loadLibrary === "function") await loadLibrary();
       }
     }
   });

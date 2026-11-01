@@ -24,8 +24,11 @@ async function loadLibrary(manual = false) {
   } catch (e) {
     console.error("Failed to load library:", e);
   } finally {
-    if (manual && icon) {
-      setTimeout(() => icon.classList.remove("animate-spin"), 500);
+    if (manual) {
+      setTimeout(() => {
+        const liveIcon = document.getElementById("library-refresh-icon");
+        if (liveIcon) liveIcon.classList.remove("animate-spin");
+      }, 500);
     }
   }
 }
