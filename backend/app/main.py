@@ -217,7 +217,8 @@ async def get_cookies():
 async def save_cookies_from_text(payload: dict):
     text = payload.get("text", "")
     status = save_cookies_text(text)
-    await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Cookies] Updated cookies file ({status.size_bytes} bytes, YouTube ready: {status.youtube_ready})")
+    services_str = ", ".join(status.detected_services) if status.detected_services else f"{status.domains_count} domains"
+    await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Cookies] Updated cookies ({services_str}, {status.size_bytes} bytes)")
     return status
 
 @app.post("/api/cookies/upload")
@@ -225,7 +226,8 @@ async def upload_cookies_file(file: UploadFile = File(...)):
     content = await file.read()
     text = content.decode("utf-8", errors="ignore")
     status = save_cookies_text(text)
-    await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Cookies] Uploaded cookies: {file.filename} ({status.size_bytes} bytes)")
+    services_str = ", ".join(status.detected_services) if status.detected_services else f"{status.domains_count} domains"
+    await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Cookies] Uploaded cookies: {file.filename} ({services_str}, {status.size_bytes} bytes)")
     return status
 
 @app.delete("/api/cookies")

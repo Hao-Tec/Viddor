@@ -34,6 +34,8 @@ class CookieStatus(BaseModel):
     present: bool
     size_bytes: int = 0
     domains: List[str] = []
+    detected_services: List[str] = []
+    domains_count: int = 0
     youtube_ready: bool = False
     last_modified: Optional[str] = None
 

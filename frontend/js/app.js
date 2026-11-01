@@ -15,9 +15,12 @@ function initTheme() {
 }
 
 function toggleTheme() {
+  document.documentElement.classList.add('switching-theme');
   const isDark = document.documentElement.classList.toggle('dark');
   localStorage.setItem('viddor-theme', isDark ? 'dark' : 'light');
   if (window.lucide) lucide.createIcons();
+  void document.documentElement.offsetHeight;
+  document.documentElement.classList.remove('switching-theme');
 }
 
 // ================= CUSTOM TOAST & DIALOG SYSTEM =================
@@ -277,16 +280,42 @@ async function loadCookiesStatus() {
     const dot = document.getElementById('cookie-status-dot');
     const text = document.getElementById('cookie-status-text');
     const modalBadge = document.getElementById('cookies-modal-badge');
+    const servicesContainer = document.getElementById('cookies-detected-container');
+    const servicesList = document.getElementById('cookies-detected-services');
 
     if (data.present) {
       if (dot) {
         dot.classList.remove('bg-rose-500');
         dot.classList.add('bg-emerald-500');
       }
-      if (text) text.textContent = data.youtube_ready ? 'YouTube Cookies: Active' : 'Cookies Loaded';
+
+      const services = data.detected_services || [];
+      const serviceSummary = services.length > 0
+        ? services.join(', ')
+        : (data.domains_count > 0 ? `${data.domains_count} domains` : 'Active');
+
+      if (text) {
+        if (services.length > 0) {
+          text.textContent = `Cookies: ${services.slice(0, 2).join(', ')}${services.length > 2 ? ` +${services.length - 2}` : ''}`;
+        } else {
+          text.textContent = `Cookies: ${serviceSummary}`;
+        }
+      }
+
       if (modalBadge) {
         modalBadge.className = "font-mono text-emerald-600 dark:text-emerald-400 font-semibold";
-        modalBadge.textContent = `Active (${(data.size_bytes / 1024).toFixed(1)} KB${data.youtube_ready ? ', YouTube Ready' : ''})`;
+        modalBadge.textContent = `Active (${(data.size_bytes / 1024).toFixed(1)} KB, ${data.domains_count || 0} domains)`;
+      }
+
+      if (servicesContainer && servicesList) {
+        if (services.length > 0) {
+          servicesContainer.classList.remove('hidden');
+          servicesList.innerHTML = services.map(s => 
+            `<span class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">${s}</span>`
+          ).join('');
+        } else {
+          servicesContainer.classList.add('hidden');
+        }
       }
     } else {
       if (dot) {
@@ -295,8 +324,11 @@ async function loadCookiesStatus() {
       }
       if (text) text.textContent = 'No Cookies (Public Only)';
       if (modalBadge) {
-        modalBadge.className = "font-mono text-rose-500";
+        modalBadge.className = "font-mono text-rose-500 font-semibold";
         modalBadge.textContent = "No cookies loaded";
+      }
+      if (servicesContainer) {
+        servicesContainer.classList.add('hidden');
       }
     }
   } catch (e) {
@@ -335,7 +367,7 @@ async function handleSaveCookiesText() {
       if (textarea) textarea.value = '';
       await loadCookiesStatus();
       closeCookiesModal();
-      showToast("YouTube cookies saved successfully", "success");
+      showToast("Authentication cookies saved successfully", "success");
     } else {
       showToast("Failed to save cookies", "error");
     }
@@ -371,7 +403,7 @@ async function handleCookieFileUpload(event) {
 function promptDeleteCookies() {
   showConfirm({
     title: 'Delete Stored Cookies',
-    message: 'Are you sure you want to delete your stored YouTube authentication cookies?',
+    message: 'Are you sure you want to delete your stored authentication cookies?',
     okText: 'Delete Cookies',
     okColor: 'rose',
     onConfirm: async () => {

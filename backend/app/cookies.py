@@ -1,41 +1,112 @@
 import os
 from datetime import datetime
 from pathlib import Path
+from typing import List, Set, Tuple
 from .config import COOKIES_FILE
 from .models import CookieStatus
 
+KNOWN_SERVICES = [
+    ("YouTube", ["youtube.com", "googlevideo.com", "google.com", "youtu.be"]),
+    ("Bilibili", ["bilibili.com", "bilibili.tv", "bilivideo.com"]),
+    ("Instagram", ["instagram.com"]),
+    ("TikTok", ["tiktok.com", "byteoversea.com", "ibytedtos.com"]),
+    ("Twitter/X", ["twitter.com", "x.com", "twimg.com"]),
+    ("Facebook", ["facebook.com", "fbcdn.net"]),
+    ("Twitch", ["twitch.tv"]),
+    ("Reddit", ["reddit.com"]),
+    ("Crunchyroll", ["crunchyroll.com", "vrv.co"]),
+    ("Vimeo", ["vimeo.com"]),
+    ("Patreon", ["patreon.com"]),
+    ("SoundCloud", ["soundcloud.com"]),
+    ("Dailymotion", ["dailymotion.com"]),
+    ("Niconico", ["nicovideo.jp"]),
+    ("Weibo", ["weibo.com", "weibo.cn"]),
+    ("Douyin", ["douyin.com"]),
+    ("Pinterest", ["pinterest.com"]),
+    ("Threads", ["threads.net"]),
+    ("VK", ["vk.com"]),
+    ("Spotify", ["spotify.com"]),
+]
+
+def extract_cookie_domains_and_services(file_path: Path) -> Tuple[Set[str], Set[str]]:
+    domains: Set[str] = set()
+    services: Set[str] = set()
+    
+    if not file_path.exists():
+        return domains, services
+
+    with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            # Handle curl / yt-dlp HttpOnly prefix
+            if line.startswith("#HttpOnly_"):
+                line = line[len("#HttpOnly_"):]
+            elif line.startswith("#"):
+                continue
+                
+            parts = line.split("\t")
+            if len(parts) >= 1:
+                raw_domain = parts[0].strip()
+                if not raw_domain:
+                    continue
+                clean_domain = raw_domain.lstrip(".").lower()
+                domains.add(clean_domain)
+                
+                matched = False
+                for service_name, patterns in KNOWN_SERVICES:
+                    for pat in patterns:
+                        if pat in clean_domain:
+                            services.add(service_name)
+                            matched = True
+                            break
+                    if matched:
+                        break
+
+    # If no known service recognized, surface the primary domain names
+    if not services and domains:
+        for d in sorted(domains)[:3]:
+            services.add(d)
+
+    return domains, services
+
 def get_cookies_status() -> CookieStatus:
     if not COOKIES_FILE.exists() or COOKIES_FILE.stat().st_size == 0:
-        return CookieStatus(present=False, size_bytes=0, domains=[], youtube_ready=False)
+        return CookieStatus(
+            present=False,
+            size_bytes=0,
+            domains=[],
+            detected_services=[],
+            domains_count=0,
+            youtube_ready=False
+        )
     
     try:
         size = COOKIES_FILE.stat().st_size
         mtime = datetime.fromtimestamp(COOKIES_FILE.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
-        domains = set()
-        has_youtube = False
+        domains, services = extract_cookie_domains_and_services(COOKIES_FILE)
         
-        with open(COOKIES_FILE, "r", encoding="utf-8", errors="ignore") as f:
-            for line in f:
-                line = line.strip()
-                if not line or line.startswith("#"):
-                    continue
-                parts = line.split("\t")
-                if len(parts) >= 1:
-                    domain = parts[0].strip()
-                    if domain:
-                        domains.add(domain)
-                        if "youtube.com" in domain or "google.com" in domain:
-                            has_youtube = True
-                            
+        has_youtube = "YouTube" in services
+        
         return CookieStatus(
             present=True,
             size_bytes=size,
-            domains=sorted(list(domains))[:10],
+            domains=sorted(list(domains))[:15],
+            detected_services=sorted(list(services)),
+            domains_count=len(domains),
             youtube_ready=has_youtube,
             last_modified=mtime
         )
-    except Exception as e:
-        return CookieStatus(present=False, size_bytes=0, domains=[], youtube_ready=False)
+    except Exception:
+        return CookieStatus(
+            present=False,
+            size_bytes=0,
+            domains=[],
+            detected_services=[],
+            domains_count=0,
+            youtube_ready=False
+        )
 
 def save_cookies_text(text: str) -> CookieStatus:
     COOKIES_FILE.parent.mkdir(parents=True, exist_ok=True)

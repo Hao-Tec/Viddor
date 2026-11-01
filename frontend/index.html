@@ -4,10 +4,9 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Viddor - Universal Video Downloader</title>
-  <!-- Tailwind CSS CDN -->
-  <script src="https://cdn.tailwindcss.com"></script>
-  <!-- Lucide Icons -->
-  <script src="https://unpkg.com/lucide@latest"></script>
+  <!-- Local Vendor Scripts (Offline & Independent) -->
+  <script src="/vendor/tailwind.min.js"></script>
+  <script src="/vendor/lucide.min.js"></script>
   <!-- Custom CSS -->
   <link rel="stylesheet" href="/css/styles.css">
   <script>
@@ -67,10 +66,10 @@
 
       <!-- Action Buttons -->
       <div class="flex items-center space-x-2">
-        <!-- YouTube Cookies Status Button -->
-        <button onclick="openCookiesModal()" class="flex items-center space-x-2 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700/80 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 transition">
+        <!-- Platform Cookies Status Button -->
+        <button onclick="openCookiesModal()" id="btn-cookies-status" title="Authentication Cookies" class="flex items-center space-x-2 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700/80 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 transition-colors">
           <span id="cookie-status-dot" class="w-2 h-2 rounded-full bg-rose-500"></span>
-          <span id="cookie-status-text">YouTube Cookies</span>
+          <span id="cookie-status-text">Cookies: None</span>
         </button>
 
         <!-- Theme Toggle (Dark / Light) -->
@@ -465,33 +464,41 @@
       <div class="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-800/40">
         <div class="flex items-center space-x-2">
           <i data-lucide="shield-check" class="w-4 h-4 text-emerald-600 dark:text-emerald-400"></i>
-          <h3 class="text-sm font-semibold text-slate-900 dark:text-white">YouTube Authentication Cookies</h3>
+          <h3 class="text-sm font-semibold text-slate-900 dark:text-white">Authentication & Session Cookies</h3>
         </div>
-        <button onclick="closeCookiesModal()" class="p-1 rounded text-slate-400 hover:text-slate-600 dark:hover:text-white transition">
+        <button onclick="closeCookiesModal()" class="p-1 rounded text-slate-400 hover:text-slate-600 dark:hover:text-white transition-colors">
           <i data-lucide="x" class="w-4 h-4"></i>
         </button>
       </div>
 
       <div class="p-6 space-y-4">
         <div class="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-300 space-y-1">
-          <p class="font-semibold text-slate-900 dark:text-white">Why Import YouTube Cookies?</p>
-          <p>Importing your browser cookies enables downloading <strong>private videos, channel memberships, and age-restricted content</strong> without verification blocks.</p>
-          <p class="text-slate-500 dark:text-slate-400 pt-1">Export cookies using the <em>"Get cookies.txt LOCALLY"</em> browser extension while logged into YouTube.</p>
+          <p class="font-semibold text-slate-900 dark:text-white">Why Import Authentication Cookies?</p>
+          <p>Importing cookies enables downloading <strong>private videos, age-restricted clips, subscriber-only content, and member streams</strong> across supported platforms (YouTube, Bilibili, Instagram, TikTok, Twitter/X, and more).</p>
+          <p class="text-slate-500 dark:text-slate-400 pt-1">Export cookies using browser extensions like <em>"Get cookies.txt LOCALLY"</em> while logged in.</p>
         </div>
 
-        <div id="cookies-modal-status" class="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs">
-          <span class="text-slate-500 dark:text-slate-400">Current Status:</span>
-          <span id="cookies-modal-badge" class="font-mono text-rose-500">No cookies loaded</span>
+        <div id="cookies-modal-status" class="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
+          <div class="flex items-center justify-between">
+            <span class="text-slate-500 dark:text-slate-400">Current Status:</span>
+            <span id="cookies-modal-badge" class="font-mono text-rose-500 font-semibold">No cookies loaded</span>
+          </div>
+          <div id="cookies-detected-container" class="hidden pt-2 border-t border-slate-200 dark:border-slate-700/60">
+            <span class="text-slate-500 dark:text-slate-400 block mb-1.5 font-medium">Detected Platforms:</span>
+            <div id="cookies-detected-services" class="flex flex-wrap gap-1.5">
+              <!-- Dynamically rendered platform badges -->
+            </div>
+          </div>
         </div>
 
         <div>
           <label class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Paste Netscape Cookies Content</label>
-          <textarea id="cookies-textarea" rows="6" placeholder="# Netscape HTTP Cookie File&#10;.youtube.com&#9;TRUE&#9;/&#9;TRUE&#9;1740000000&#9;VISITOR_INFO1_LIVE&#9;...&#10;.youtube.com&#9;TRUE&#9;/&#9;TRUE&#9;1740000000&#9;SID&#9;..." class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg p-3 text-xs text-slate-900 dark:text-white placeholder-slate-400 font-mono focus:outline-none focus:border-emerald-500"></textarea>
+          <textarea id="cookies-textarea" rows="6" placeholder="# Netscape HTTP Cookie File&#10;.youtube.com&#9;TRUE&#9;/&#9;TRUE&#9;1740000000&#9;VISITOR_INFO1_LIVE&#9;...&#10;.bilibili.com&#9;TRUE&#9;/&#9;TRUE&#9;1740000000&#9;SESSDATA&#9;...&#10;.instagram.com&#9;TRUE&#9;/&#9;TRUE&#9;1740000000&#9;sessionid&#9;..." class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg p-3 text-xs text-slate-900 dark:text-white placeholder-slate-400 font-mono focus:outline-none focus:border-emerald-500"></textarea>
         </div>
 
         <div class="flex items-center space-x-3">
           <span class="text-xs text-slate-500">Or upload file:</span>
-          <label class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 text-xs text-slate-700 dark:text-slate-300 cursor-pointer transition flex items-center space-x-1.5">
+          <label class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 text-xs text-slate-700 dark:text-slate-300 cursor-pointer transition-colors flex items-center space-x-1.5">
             <i data-lucide="upload" class="w-3.5 h-3.5"></i>
             <span>Select cookies.txt</span>
             <input type="file" id="cookies-file-input" accept=".txt" onchange="handleCookieFileUpload(event)" class="hidden">
@@ -499,14 +506,14 @@
         </div>
 
         <div class="pt-2 flex items-center justify-between border-t border-slate-200 dark:border-slate-800">
-          <button onclick="promptDeleteCookies()" class="px-3 py-2 rounded-lg text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/20 transition">
+          <button onclick="promptDeleteCookies()" class="px-3 py-2 rounded-lg text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/20 transition-colors">
             Delete Cookies
           </button>
           <div class="flex space-x-2">
-            <button onclick="closeCookiesModal()" class="px-4 py-2 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition">
+            <button onclick="closeCookiesModal()" class="px-4 py-2 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors">
               Cancel
             </button>
-            <button onclick="handleSaveCookiesText()" class="px-4 py-2 rounded-lg text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 transition">
+            <button onclick="handleSaveCookiesText()" class="px-4 py-2 rounded-lg text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 transition-colors">
               Save Cookies
             </button>
           </div>
