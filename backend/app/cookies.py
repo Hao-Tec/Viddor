@@ -1,7 +1,7 @@
 import os
 from datetime import datetime
 from pathlib import Path
-from typing import List, Set, Tuple
+from typing import List, Set, Tuple, Dict
 from .config import COOKIES_FILE
 from .models import CookieStatus
 
@@ -108,12 +108,60 @@ def get_cookies_status() -> CookieStatus:
             youtube_ready=False
         )
 
-def save_cookies_text(text: str) -> CookieStatus:
+def merge_netscape_cookies(existing_text: str, new_text: str) -> str:
+    cookies_map: Dict[Tuple[str, str, str], str] = {}
+    keys_order: List[Tuple[str, str, str]] = []
+
+    def parse_and_accumulate(text: str):
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            if line.startswith("#") and not line.startswith("#HttpOnly_"):
+                continue
+            parts = line.split("\t")
+            if len(parts) >= 7:
+                domain = parts[0]
+                clean_domain = domain
+                if clean_domain.startswith("#HttpOnly_"):
+                    clean_domain = clean_domain[len("#HttpOnly_"):]
+                clean_domain = clean_domain.lstrip(".").lower()
+                path = parts[2]
+                name = parts[5]
+                key = (clean_domain, path, name)
+                if key not in cookies_map:
+                    keys_order.append(key)
+                cookies_map[key] = line
+            else:
+                key = (line, "", "")
+                if key not in cookies_map:
+                    keys_order.append(key)
+                cookies_map[key] = line
+
+    if existing_text:
+        parse_and_accumulate(existing_text)
+    if new_text:
+        parse_and_accumulate(new_text)
+
+    header = "# Netscape HTTP Cookie File\n# Multi-platform authentication cookies managed by Viddor\n\n"
+    merged_lines = [cookies_map[k] for k in keys_order]
+    return header + "\n".join(merged_lines) + "\n"
+
+def save_cookies_text(text: str, merge: bool = True) -> CookieStatus:
     COOKIES_FILE.parent.mkdir(parents=True, exist_ok=True)
-    # Normalize line endings to UNIX format
-    cleaned_text = "\n".join(line for line in text.splitlines()) + "\n"
+    
+    if merge and COOKIES_FILE.exists() and COOKIES_FILE.stat().st_size > 0:
+        try:
+            with open(COOKIES_FILE, "r", encoding="utf-8", errors="ignore") as f:
+                existing_text = f.read()
+            final_text = merge_netscape_cookies(existing_text, text)
+        except Exception:
+            final_text = merge_netscape_cookies("", text)
+    else:
+        final_text = merge_netscape_cookies("", text)
+
     with open(COOKIES_FILE, "w", encoding="utf-8") as f:
-        f.write(cleaned_text)
+        f.write(final_text)
     return get_cookies_status()
 
 def delete_cookies() -> bool:

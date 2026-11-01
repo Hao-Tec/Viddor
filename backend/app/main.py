@@ -216,20 +216,23 @@ async def get_cookies():
 @app.post("/api/cookies/text")
 async def save_cookies_from_text(payload: dict):
     text = payload.get("text", "")
-    status = save_cookies_text(text)
+    merge = bool(payload.get("merge", True))
+    status = save_cookies_text(text, merge=merge)
+    action_word = "Merged" if merge else "Updated"
     domain_str = f"{status.domains_count} {'domain' if status.domains_count == 1 else 'domains'}"
     services_str = ", ".join(status.detected_services) if status.detected_services else domain_str
-    await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Cookies] Updated cookies ({services_str}, {status.size_bytes} bytes)")
+    await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Cookies] {action_word} cookies ({services_str}, {status.size_bytes} bytes)")
     return status
 
 @app.post("/api/cookies/upload")
-async def upload_cookies_file(file: UploadFile = File(...)):
+async def upload_cookies_file(file: UploadFile = File(...), merge: bool = Form(True)):
     content = await file.read()
     text = content.decode("utf-8", errors="ignore")
-    status = save_cookies_text(text)
+    status = save_cookies_text(text, merge=merge)
+    action_word = "Merged" if merge else "Uploaded"
     domain_str = f"{status.domains_count} {'domain' if status.domains_count == 1 else 'domains'}"
     services_str = ", ".join(status.detected_services) if status.detected_services else domain_str
-    await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Cookies] Uploaded cookies: {file.filename} ({services_str}, {status.size_bytes} bytes)")
+    await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Cookies] {action_word} cookies: {file.filename} ({services_str}, {status.size_bytes} bytes)")
     return status
 
 @app.delete("/api/cookies")

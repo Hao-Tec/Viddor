@@ -364,17 +364,20 @@ async function handleSaveCookiesText() {
     return;
   }
 
+  const merge = document.getElementById('cookies-merge-checkbox')?.checked ?? true;
+
   try {
     const res = await fetch('/api/cookies/text', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: text })
+      body: JSON.stringify({ text: text, merge: merge })
     });
     if (res.ok) {
       if (textarea) textarea.value = '';
       await loadCookiesStatus();
       closeCookiesModal();
-      showToast("Authentication cookies saved successfully", "success");
+      const successMsg = merge ? "Cookies merged with existing platforms" : "Cookies updated successfully";
+      showToast(successMsg, "success");
     } else {
       showToast("Failed to save cookies", "error");
     }
@@ -387,8 +390,10 @@ async function handleCookieFileUpload(event) {
   const file = event.target.files?.[0];
   if (!file) return;
 
+  const merge = document.getElementById('cookies-merge-checkbox')?.checked ?? true;
   const formData = new FormData();
   formData.append('file', file);
+  formData.append('merge', merge.toString());
 
   try {
     const res = await fetch('/api/cookies/upload', {
@@ -398,7 +403,8 @@ async function handleCookieFileUpload(event) {
     if (res.ok) {
       await loadCookiesStatus();
       closeCookiesModal();
-      showToast("Cookies file uploaded successfully", "success");
+      const successMsg = merge ? "Cookies file merged successfully" : "Cookies file uploaded successfully";
+      showToast(successMsg, "success");
     } else {
       showToast("Failed to upload cookie file", "error");
     }
