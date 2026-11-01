@@ -3,9 +3,13 @@ import json
 import os
 import re
 import shutil
+import ssl
 import sys
 import uuid
+import urllib.request
+from urllib.parse import urljoin
 from datetime import datetime
+from pathlib import Path
 from typing import Dict, List, Optional, Set
 from .config import DOWNLOAD_DIR, COOKIES_FILE, MAX_CONCURRENT
 from .models import DownloadRequest, JobInfo
@@ -18,6 +22,97 @@ PROGRESS_PATTERN = re.compile(r'\[download\]\s+(\d+\.?\d*)%\s+of\s+(?:~?\s*)(\S+
 DESTINATION_PATTERN = re.compile(r'\[download\] Destination:\s+(.+)')
 ALREADY_DOWNLOADED_PATTERN = re.compile(r'\[download\]\s+(.+)\s+has already been downloaded')
 MERGER_PATTERN = re.compile(r'\[Merger\] Merging formats into "(.+)"')
+
+def sanitize_media_container(file_path: Path) -> bool:
+    """
+    Inspects downloaded media file for common streaming disguise tricks
+    (such as fake 1x1 PNG headers prepended to MPEG-TS streams by CDNs)
+    and ensures proper moov atom placement (faststart) for instant browser playback.
+    """
+    if not file_path.exists() or not file_path.is_file():
+        return False
+    
+    try:
+        with open(file_path, "rb") as f:
+            head = f.read(512)
+        
+        # Check for disguised MPEG-TS starting with fake PNG header (\x89PNG ... IEND ... 0x47)
+        if head.startswith(b"\x89PNG\r\n\x1a\n"):
+            iend = head.find(b"IEND")
+            if iend != -1:
+                ts_offset = iend + 8
+                if ts_offset < len(head) and head[ts_offset] == 0x47:
+                    temp_out = file_path.with_name(file_path.stem + "_web.mp4")
+                    import subprocess
+                    # Stream pure TS stream starting at ts_offset into ffmpeg
+                    with open(file_path, "rb") as src:
+                        src.seek(ts_offset)
+                        proc = subprocess.Popen([
+                            "ffmpeg", "-y", "-f", "mpegts", "-i", "-",
+                            "-c", "copy", "-movflags", "+faststart",
+                            str(temp_out)
+                        ], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        
+                        while True:
+                            chunk = src.read(1024 * 1024 * 8)
+                            if not chunk:
+                                break
+                            try:
+                                proc.stdin.write(chunk)
+                            except (BrokenPipeError, OSError):
+                                break
+                        if proc.stdin and not proc.stdin.closed:
+                            proc.stdin.close()
+                        proc.wait()
+                    
+                    if proc.returncode == 0 and temp_out.exists() and temp_out.stat().st_size > 1000:
+                        os.replace(temp_out, file_path)
+                        return True
+                    else:
+                        if temp_out.exists():
+                            temp_out.unlink()
+    except Exception:
+        pass
+    return False
+
+async def extract_embedded_media_url(page_url: str, referer: Optional[str] = None) -> Optional[dict]:
+    """
+    Scrapes an HTML webpage for direct video sources (<source src="...">, <video src="...">, .m3u8, .mkv)
+    when standard yt-dlp extractors fail on client-side or generic embed portals (like VidNest, Vidcore, Streamflix).
+    """
+    try:
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+        }
+        if referer:
+            headers["Referer"] = referer
+
+        req = urllib.request.Request(page_url, headers=headers)
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+
+        loop = asyncio.get_running_loop()
+        def _fetch():
+            with urllib.request.urlopen(req, timeout=10, context=ctx) as resp:
+                return resp.read().decode('utf-8', errors='ignore')
+        
+        html = await loop.run_in_executor(None, _fetch)
+
+        # 1. Regex search for <source src="..." or <video src="..."
+        src_match = re.search(r'<(?:source|video)[^>]+src=["\']([^"\']+\.(?:mkv|mp4|webm|m3u8)[^"\']*)["\']', html, re.IGNORECASE)
+        if src_match:
+            media_url = src_match.group(1)
+            return {"url": urljoin(page_url, media_url), "referer": page_url}
+
+        # 2. Search for any direct .m3u8 or .mkv or .mp4 URL in page scripts or JSON data
+        m3u8_match = re.search(r'["\'](https?://[^"\']+\.(?:m3u8|mkv|mp4)[^"\']*)["\']', html, re.IGNORECASE)
+        if m3u8_match:
+            return {"url": m3u8_match.group(1), "referer": page_url}
+    except Exception:
+        pass
+    return None
 
 class DownloadManager:
     def __init__(self):
@@ -107,7 +202,6 @@ class DownloadManager:
                 status="queued",
                 created_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             )
-            # Store metadata on job object
             setattr(job, "_request", request)
             self.jobs[job_id] = job
             job_ids.append(job_id)
@@ -122,7 +216,7 @@ class DownloadManager:
             proc = self.active_processes[job_id]
             try:
                 proc.terminate()
-                await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Queue] Job #{job_id} process terminated.")
+                await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Queue] Job #{job_id} cancelled.")
             except Exception:
                 pass
             del self.active_processes[job_id]
@@ -130,6 +224,40 @@ class DownloadManager:
         if job_id in self.jobs:
             self.jobs[job_id].status = "cancelled"
             await self.broadcast_status()
+            return True
+        return False
+
+    async def pause_job(self, job_id: str) -> bool:
+        """Gracefully pauses an in-progress or queued download preserving .part files."""
+        if job_id in self.active_processes:
+            proc = self.active_processes[job_id]
+            try:
+                proc.terminate()
+                await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Queue] Job #{job_id} paused. Partial progress saved.")
+            except Exception:
+                pass
+            del self.active_processes[job_id]
+        
+        if job_id in self.jobs:
+            job = self.jobs[job_id]
+            job.status = "paused"
+            job.speed = "--"
+            job.eta = "Paused"
+            await self.broadcast_status()
+            return True
+        return False
+
+    async def resume_job(self, job_id: str) -> bool:
+        """Resumes a paused download, picking up exactly where it stopped without corruption."""
+        if job_id in self.jobs and self.jobs[job_id].status == "paused":
+            job = self.jobs[job_id]
+            job.status = "queued"
+            job.speed = "0 KiB/s"
+            job.eta = "--:--"
+            job.error = None
+            await self.queue.put(job_id)
+            await self.broadcast_status()
+            await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Queue] Job #{job_id} resumed.")
             return True
         return False
 
@@ -154,7 +282,6 @@ class DownloadManager:
         await self.broadcast_status()
 
     def _build_command(self, job: JobInfo, req: DownloadRequest) -> List[str]:
-        # Using yt-dlp executable or python -m yt_dlp
         cmd = [sys.executable, "-m", "yt_dlp", "--newline", "--no-colors"]
 
         # Output template
@@ -167,8 +294,11 @@ class DownloadManager:
         else:
             cmd.append("--no-playlist")
 
-        # Fault tolerance: continue downloading other items if one has an error (e.g., private video or missing subtitle)
+        # Fault tolerance: continue downloading other items if one has an error
         cmd.extend(["--ignore-errors", "--no-abort-on-error"])
+
+        # Resume partially downloaded files without corruption
+        cmd.append("--continue")
 
         # Custom Referer / Origin header (for anti-hotlinking CDN streams like OpenResty / Cloudflare)
         if req.custom_referer and req.custom_referer.strip():
@@ -179,12 +309,15 @@ class DownloadManager:
         if req.cookies_enabled and COOKIES_FILE.exists() and COOKIES_FILE.stat().st_size > 0:
             cmd.extend(["--cookies", str(COOKIES_FILE)])
 
-        # Anti-detection & network resiliency options
+        # Bulletproof network resiliency and timeout recovery options
         cmd.extend([
             "--user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
             "--socket-timeout", "30",
-            "--retries", "10",
-            "--fragment-retries", "10",
+            "--retries", "30",
+            "--fragment-retries", "30",
+            "--retry-sleep", "exp=1:20",
+            "--file-access-retries", "10",
+            "--hls-use-mpegts",
             "--concurrent-fragments", "4"
         ])
 
@@ -192,7 +325,6 @@ class DownloadManager:
         if req.player_client and req.player_client != "default":
             cmd.extend(["--extractor-args", f"youtube:player_client={req.player_client}"])
         else:
-            # Fallback chain to ensure robustness
             cmd.extend(["--extractor-args", "youtube:player_client=android,web"])
 
         # Container & Format validation
@@ -200,7 +332,6 @@ class DownloadManager:
         is_audio = quality.startswith("audio-")
 
         if is_audio:
-            # Map or validate audio container format
             audio_fmt = "mp3" if quality == "audio-mp3" else "m4a"
             if req.format_container.lower() in ["mp3", "m4a", "wav", "flac", "opus"]:
                 audio_fmt = req.format_container.lower()
@@ -210,7 +341,6 @@ class DownloadManager:
                 "--audio-quality", "0" if audio_fmt != "mp3" else "320K"
             ])
         else:
-            # Validate video container format
             video_fmt = req.format_container.lower() if req.format_container.lower() in ["mp4", "mkv", "webm"] else "mp4"
             if quality in ["2160", "1440", "1080", "720", "480"]:
                 cmd.extend([
@@ -218,10 +348,16 @@ class DownloadManager:
                     "--merge-output-format", video_fmt
                 ])
             else:
-                # Best available video + audio
                 cmd.extend([
                     "-f", "bestvideo+bestaudio/best",
                     "--merge-output-format", video_fmt
+                ])
+
+            # Ensure faststart (moov atom at beginning) so MP4 files stream and play immediately in browsers
+            if video_fmt == "mp4":
+                cmd.extend([
+                    "--remux-video", "mp4",
+                    "--postprocessor-args", "ffmpeg:-movflags +faststart"
                 ])
 
         # Thumbnails & Subtitles
@@ -247,7 +383,7 @@ class DownloadManager:
                 continue
 
             job = self.jobs[job_id]
-            if job.status == "cancelled":
+            if job.status in ("cancelled", "paused"):
                 self.queue.task_done()
                 continue
 
@@ -257,6 +393,7 @@ class DownloadManager:
             await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [{worker_name}] Starting download for Job #{job_id}: {job.url}")
 
             cmd = self._build_command(job, req)
+            unsupported_url_detected = False
             
             try:
                 proc = await asyncio.create_subprocess_exec(
@@ -277,10 +414,10 @@ class DownloadManager:
                     # Stream line directly to terminal
                     await self.broadcast_log(f"[{job_id}] {line}")
 
-                    # Parse errors for user guidance
+                    # Detect unsupported URL on generic embed pages
                     if "Unsupported URL" in line:
-                        job.error = "Site loads player dynamically via JavaScript. Use direct .m3u8 stream link."
-                        await self.broadcast_log(f"[{job_id}] Tip: This page loads its video player dynamically via JavaScript. To download it with Viddor, open the page in your browser, press F12 -> Network tab, filter for 'm3u8', and paste the stream URL.")
+                        unsupported_url_detected = True
+
                     prog_match = PROGRESS_PATTERN.search(line)
                     if prog_match:
                         pct, total_str, spd, eta = prog_match.groups()
@@ -300,6 +437,15 @@ class DownloadManager:
                         job.filepath = raw_dest
                         job.title = job.filename
 
+                        # Check for live preview availability
+                        part_file = Path(raw_dest + ".part")
+                        if part_file.exists() and part_file.stat().st_size > 1024 * 1024:
+                            job.can_preview = True
+                            job.part_filepath = os.path.basename(raw_dest)
+                        elif Path(raw_dest).exists() and Path(raw_dest).stat().st_size > 1024 * 1024:
+                            job.can_preview = True
+                            job.part_filepath = os.path.basename(raw_dest)
+
                     already_match = ALREADY_DOWNLOADED_PATTERN.search(line)
                     if already_match:
                         raw_dest = already_match.group(1).strip()
@@ -307,6 +453,7 @@ class DownloadManager:
                         job.filepath = raw_dest
                         job.title = job.filename
                         job.progress = 100.0
+                        job.can_preview = True
 
                     merger_match = MERGER_PATTERN.search(line)
                     if merger_match:
@@ -327,19 +474,25 @@ class DownloadManager:
                 if job_id in self.active_processes:
                     del self.active_processes[job_id]
 
-                if job.status == "cancelled":
-                    await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Cancelled by user.")
+                if job.status in ("cancelled", "paused"):
+                    # Process was stopped intentionally by user
+                    pass
                 elif return_code == 0:
                     job.status = "completed"
                     job.progress = 100.0
                     job.eta = "Done"
                     job.completed_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-                    # Automatically clean up intermediate subtitle and temporary part files
+                    # Sanitize any disguised CDN headers & ensure web compliance (faststart)
                     if job.filepath:
                         try:
                             fp = Path(job.filepath)
                             if fp.exists():
+                                was_sanitized = sanitize_media_container(fp)
+                                if was_sanitized:
+                                    await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Sanitized disguised streaming headers & applied FastStart for instant browser playback.")
+
+                                # Clean up intermediate subtitle and temporary part files
                                 parent = fp.parent
                                 prefix = fp.stem + "."
                                 for item in parent.iterdir():
@@ -354,15 +507,35 @@ class DownloadManager:
                             pass
 
                     await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Download finished successfully.")
+                elif unsupported_url_detected:
+                    # Attempt automatic fallback extraction from page HTML
+                    await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Attempting automatic embedded video source extraction from webpage...")
+                    extracted = await extract_embedded_media_url(job.url, req.custom_referer)
+                    if extracted and extracted.get("url") and extracted.get("url") != job.url:
+                        media_link = extracted["url"]
+                        page_ref = extracted["referer"]
+                        await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Extracted direct stream: {media_link}")
+                        job.url = media_link
+                        req.custom_referer = page_ref
+                        job.status = "queued"
+                        job.error = None
+                        await self.queue.put(job_id)
+                        await self.broadcast_status()
+                        continue
+                    else:
+                        job.status = "failed"
+                        job.error = "Site loads player dynamically via JavaScript. To download, open browser DevTools -> Network -> search '.m3u8' and paste the stream link."
+                        await self.broadcast_log(f"[{job_id}] Tip: Site loads player dynamically. Inspect browser Network tab for '.m3u8' or direct video link.")
                 else:
                     job.status = "failed"
                     job.error = f"yt-dlp exited with code {return_code}"
                     await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Download failed with exit code {return_code}")
 
             except Exception as e:
-                job.status = "failed"
-                job.error = str(e)
-                await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Exception: {str(e)}")
+                if job.status not in ("cancelled", "paused"):
+                    job.status = "failed"
+                    job.error = str(e)
+                    await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Exception: {str(e)}")
             finally:
                 if job_id in self.active_processes:
                     del self.active_processes[job_id]

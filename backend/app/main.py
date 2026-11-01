@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import DOWNLOAD_DIR, PORT, HOST
 from .models import DownloadRequest
-from .downloader import manager
+from .downloader import manager, sanitize_media_container
 from .storage import get_storage_info, list_downloaded_files, delete_downloaded_file, cleanup_trash_files
 from .cookies import get_cookies_status, save_cookies_text, delete_cookies
 
@@ -60,6 +60,16 @@ async def cancel_job(job_id: str):
     success = await manager.cancel_job(job_id)
     return {"success": success}
 
+@app.post("/api/queue/pause/{job_id}")
+async def pause_job(job_id: str):
+    success = await manager.pause_job(job_id)
+    return {"success": success}
+
+@app.post("/api/queue/resume/{job_id}")
+async def resume_job(job_id: str):
+    success = await manager.resume_job(job_id)
+    return {"success": success}
+
 @app.post("/api/queue/retry/{job_id}")
 async def retry_job(job_id: str):
     success = await manager.retry_job(job_id)
@@ -99,18 +109,38 @@ async def delete_file(path: str):
         raise HTTPException(status_code=404, detail="File could not be found or deleted")
     return {"success": True}
 
-# Range-supporting video streaming endpoint for instant HTML5 scrubbing
-@app.get("/api/files/stream/{file_path:path}")
+# Range-supporting video streaming endpoint for instant HTML5 scrubbing & live preview
+@app.api_route("/api/files/stream/{file_path:path}", methods=["GET", "HEAD"])
 async def stream_file(file_path: str, request: Request):
     target = (DOWNLOAD_DIR / file_path).resolve()
-    if not str(target).startswith(str(DOWNLOAD_DIR.resolve())) or not target.exists() or not target.is_file():
-        raise HTTPException(status_code=404, detail="Media file not found")
+    
+    # If the target file doesn't exist, check if an in-progress .part file exists for live preview
+    if not target.exists() or not target.is_file():
+        part_target = Path(str(target) + ".part")
+        if part_target.exists() and part_target.is_file():
+            target = part_target
+        else:
+            raise HTTPException(status_code=404, detail="Media file not found")
+
+    if not str(target).startswith(str(DOWNLOAD_DIR.resolve())):
+        raise HTTPException(status_code=403, detail="Access denied")
 
     file_size = target.stat().st_size
     range_header = request.headers.get("range")
-    content_type, _ = mimetypes.guess_type(target)
+    
+    # Guess mime type based on actual extension or base video format
+    base_name = target.name[:-5] if target.name.endswith(".part") else target.name
+    content_type, _ = mimetypes.guess_type(base_name)
     if not content_type:
         content_type = "video/mp4"
+
+    if request.method == "HEAD":
+        headers = {
+            "Accept-Ranges": "bytes",
+            "Content-Length": str(file_size),
+            "Content-Type": content_type,
+        }
+        return Response(status_code=200, headers=headers)
 
     if range_header:
         # Format: bytes=start-end
@@ -142,6 +172,19 @@ async def stream_file(file_path: str, request: Request):
         return StreamingResponse(iterfile(), status_code=206, headers=headers)
 
     return FileResponse(target, media_type=content_type, headers={"Accept-Ranges": "bytes"})
+
+# Repair endpoint to strip disguised CDN headers and fix browser playback
+@app.post("/api/files/repair")
+async def repair_file(path: str):
+    target = (DOWNLOAD_DIR / path).resolve()
+    if not str(target).startswith(str(DOWNLOAD_DIR.resolve())) or not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    
+    repaired = sanitize_media_container(target)
+    if repaired:
+        await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Media] Repaired and optimized '{target.name}' for browser playback.")
+        return {"success": True, "message": "File repaired and optimized for web playback"}
+    return {"success": False, "message": "No repairs needed or file could not be remuxed"}
 
 # Direct browser download endpoint
 @app.get("/api/files/download/{file_path:path}")
@@ -218,8 +261,13 @@ async def websocket_terminal(websocket: WebSocket):
     await websocket.accept()
     q = manager.subscribe_terminal()
     try:
-        # Send recent history to new connection
-        for line in manager.recent_logs[-50:]:
+        # On reload/reconnect, send clean active status rather than replaying ancient dead job logs
+        active_jobs = [j for j in manager.jobs.values() if j.status in ("downloading", "merging")]
+        if active_jobs:
+            for aj in active_jobs:
+                await websocket.send_text(f"[Viddor Active Task] Job #{aj.id}: {aj.progress:.1f}% of {aj.total_bytes_str} at {aj.speed} (ETA: {aj.eta})")
+        # Only send recent active logs (last 10 lines)
+        for line in manager.recent_logs[-10:]:
             await websocket.send_text(line)
         
         while True:

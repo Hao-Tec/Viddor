@@ -421,7 +421,11 @@
       <div class="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-800/50">
         <h3 id="player-title" class="text-xs font-semibold text-slate-900 dark:text-white truncate max-w-lg">Playing Media</h3>
         <div class="flex items-center space-x-2">
-          <a id="player-download-btn" href="#" download class="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium flex items-center space-x-1 transition">
+          <button id="player-repair-btn" onclick="repairCurrentPlayerFile()" class="hidden px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-600 text-white text-xs font-medium flex items-center space-x-1 transition" title="Fix disguised streaming headers or moov atom for web playback">
+            <i data-lucide="wrench" class="w-3.5 h-3.5"></i>
+            <span>Repair for Web</span>
+          </button>
+          <a id="player-download-btn" href="#" download class="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium flex items-center space-x-1 transition" title="Save file to disk (supports VLC / MPV / MPC-HC)">
             <i data-lucide="download" class="w-3.5 h-3.5"></i>
             <span>Save</span>
           </a>
@@ -432,6 +436,25 @@
       </div>
       <div class="relative bg-black flex items-center justify-center aspect-video">
         <video id="player-video" controls class="w-full h-full max-h-[70vh] focus:outline-none" preload="metadata"></video>
+        <div id="player-error-banner" class="hidden absolute inset-0 bg-slate-900/95 flex flex-col items-center justify-center p-6 text-center space-y-3 z-10">
+          <div class="w-12 h-12 rounded-full bg-rose-500/20 text-rose-400 flex items-center justify-center">
+            <i data-lucide="alert-triangle" class="w-6 h-6"></i>
+          </div>
+          <div class="max-w-md">
+            <h4 class="text-sm font-semibold text-white">Browser Playback Incompatibility</h4>
+            <p class="text-xs text-slate-400 mt-1">This file has disguised CDN headers or an audio/video codec not supported natively by HTML5 browsers (such as AC3 audio or incomplete stream headers).</p>
+          </div>
+          <div class="flex items-center space-x-2 pt-2">
+            <button onclick="repairCurrentPlayerFile()" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium flex items-center space-x-1.5 transition">
+              <i data-lucide="wrench" class="w-3.5 h-3.5"></i>
+              <span>Auto-Repair for Web Playback</span>
+            </button>
+            <a id="player-error-download-btn" href="#" download class="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium flex items-center space-x-1.5 transition">
+              <i data-lucide="download" class="w-3.5 h-3.5"></i>
+              <span>Save & Play in VLC</span>
+            </a>
+          </div>
+        </div>
       </div>
     </div>
   </div>

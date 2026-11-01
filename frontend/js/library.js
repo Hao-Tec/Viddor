@@ -120,28 +120,85 @@ function renderLibrary(files) {
   if (window.lucide) lucide.createIcons();
 }
 
+let currentPlayerPath = null;
+let currentPlayerTitle = null;
+
 function openPlayerModal(encodedPath, title) {
   const modal = document.getElementById("player-modal");
   const video = document.getElementById("player-video");
   const titleEl = document.getElementById("player-title");
   const dlBtn = document.getElementById("player-download-btn");
+  const errDlBtn = document.getElementById("player-error-download-btn");
+  const errBanner = document.getElementById("player-error-banner");
+  const repairBtn = document.getElementById("player-repair-btn");
 
   if (!modal || !video) return;
+
+  currentPlayerPath = encodedPath;
+  currentPlayerTitle = title;
 
   const streamUrl = `/api/files/stream/${encodedPath}`;
   const downloadUrl = `/api/files/download/${encodedPath}`;
 
   titleEl.textContent = title;
   dlBtn.href = downloadUrl;
+  if (errDlBtn) errDlBtn.href = downloadUrl;
+  if (errBanner) errBanner.classList.add("hidden");
+  if (repairBtn) repairBtn.classList.add("hidden");
+
+  video.onerror = () => {
+    if (errBanner) errBanner.classList.remove("hidden");
+    if (repairBtn) repairBtn.classList.remove("hidden");
+    if (window.lucide) lucide.createIcons();
+  };
+
   video.src = streamUrl;
   modal.classList.remove("hidden");
   video.play().catch(() => {});
 }
 
+async function repairCurrentPlayerFile() {
+  if (!currentPlayerPath) return;
+  const decodedPath = decodeURIComponent(currentPlayerPath);
+  showToast("Repairing & optimizing video for web playback...", "info");
+
+  try {
+    const res = await fetch(`/api/files/repair?path=${encodeURIComponent(decodedPath)}`, {
+      method: 'POST'
+    });
+    const data = await res.json();
+    if (data.success) {
+      showToast("Video repaired! Reloading player...", "success");
+      const errBanner = document.getElementById("player-error-banner");
+      if (errBanner) errBanner.classList.add("hidden");
+      
+      const video = document.getElementById("player-video");
+      if (video) {
+        // Add cache busting param to reload repaired file
+        video.src = `/api/files/stream/${currentPlayerPath}?t=${Date.now()}`;
+        video.play().catch(() => {});
+      }
+      await loadLibrary();
+    } else {
+      showToast(data.message || "Repair could not be completed automatically. Use 'Save' to play in VLC.", "error");
+    }
+  } catch (e) {
+    showToast("Repair error: " + e.message, "error");
+  }
+}
+
 function closePlayerModal() {
   const modal = document.getElementById("player-modal");
   const video = document.getElementById("player-video");
+  const errBanner = document.getElementById("player-error-banner");
+  const repairBtn = document.getElementById("player-repair-btn");
+
   if (!modal || !video) return;
+
+  if (errBanner) errBanner.classList.add("hidden");
+  if (repairBtn) repairBtn.classList.add("hidden");
+  currentPlayerPath = null;
+  currentPlayerTitle = null;
 
   video.pause();
   video.removeAttribute("src");

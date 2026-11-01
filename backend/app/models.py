@@ -16,13 +16,15 @@ class JobInfo(BaseModel):
     id: str
     url: str
     title: str = "Fetching details..."
-    status: str = "queued"  # queued, downloading, merging, completed, failed, cancelled
+    status: str = "queued"  # queued, downloading, merging, paused, completed, failed, cancelled
     progress: float = 0.0
     speed: str = "0 KiB/s"
     eta: str = "--:--"
     total_bytes_str: str = "--"
     filename: Optional[str] = None
     filepath: Optional[str] = None
+    part_filepath: Optional[str] = None
+    can_preview: bool = False
     thumbnail: Optional[str] = None
     error: Optional[str] = None
     created_at: str
