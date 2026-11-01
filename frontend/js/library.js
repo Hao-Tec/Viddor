@@ -147,11 +147,9 @@ function openPlayerModal(encodedPath, title) {
   dlBtn.href = downloadUrl;
   if (errDlBtn) errDlBtn.href = downloadUrl;
   if (errBanner) errBanner.classList.add("hidden");
-  if (repairBtn) repairBtn.classList.add("hidden");
 
   video.onerror = () => {
     if (errBanner) errBanner.classList.remove("hidden");
-    if (repairBtn) repairBtn.classList.remove("hidden");
     if (window.lucide) lucide.createIcons();
   };
 
@@ -199,7 +197,6 @@ function closePlayerModal() {
   if (!modal || !video) return;
 
   if (errBanner) errBanner.classList.add("hidden");
-  if (repairBtn) repairBtn.classList.add("hidden");
   currentPlayerPath = null;
   currentPlayerTitle = null;
 
