@@ -290,13 +290,15 @@ async function loadCookiesStatus() {
       }
 
       const services = data.detected_services || [];
+      const domainCount = data.domains_count || 0;
+      const domainWord = domainCount === 1 ? 'domain' : 'domains';
       const serviceSummary = services.length > 0
         ? services.join(', ')
-        : (data.domains_count > 0 ? `${data.domains_count} domains` : 'Active');
+        : (domainCount > 0 ? `${domainCount} ${domainWord}` : 'Active');
 
       if (text) {
         if (services.length > 0) {
-          text.textContent = `Cookies: ${services.slice(0, 2).join(', ')}${services.length > 2 ? ` +${services.length - 2}` : ''}`;
+          text.textContent = `Cookies: ${services.slice(0, 2).join(', ')}${services.length > 2 ? ` +${services.length - 2} more` : ''}`;
         } else {
           text.textContent = `Cookies: ${serviceSummary}`;
         }
@@ -304,7 +306,12 @@ async function loadCookiesStatus() {
 
       if (modalBadge) {
         modalBadge.className = "font-mono text-emerald-600 dark:text-emerald-400 font-semibold";
-        modalBadge.textContent = `Active (${(data.size_bytes / 1024).toFixed(1)} KB, ${data.domains_count || 0} domains)`;
+        modalBadge.textContent = `Active (${(data.size_bytes / 1024).toFixed(1)} KB, ${domainCount} ${domainWord})`;
+      }
+
+      const servicesLabel = document.getElementById('cookies-detected-label');
+      if (servicesLabel) {
+        servicesLabel.textContent = services.length === 1 ? 'Detected Platform:' : 'Detected Platforms:';
       }
 
       if (servicesContainer && servicesList) {
