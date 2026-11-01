@@ -169,7 +169,11 @@ function renderQueue(jobs) {
     `;
   }).join("");
 
-  if (window.lucide) lucide.createIcons();
+  if (window.lucide) {
+    const qList = document.getElementById("queue-list");
+    if (qList) lucide.createIcons({ root: qList });
+    else lucide.createIcons();
+  }
 }
 
 async function cancelJob(jobId) {

@@ -94,9 +94,14 @@ function closeConfirmModal(confirmed) {
 // ================= TAB ROUTER =================
 
 function switchTab(tabName) {
+  // Clear any residual browser focus rings
+  if (document.activeElement && typeof document.activeElement.blur === 'function') {
+    document.activeElement.blur();
+  }
+
   document.querySelectorAll('.tab-content').forEach(el => el.classList.remove('active'));
   document.querySelectorAll('.nav-tab').forEach(el => {
-    el.classList.remove('bg-white', 'dark:bg-slate-900', 'text-slate-900', 'dark:text-white', 'shadow-sm', 'border', 'border-slate-200', 'dark:border-slate-700');
+    el.classList.remove('active');
     el.classList.add('text-slate-600', 'dark:text-slate-400');
   });
 
@@ -105,11 +110,12 @@ function switchTab(tabName) {
   if (targetTab) targetTab.classList.add('active');
   if (targetNav) {
     targetNav.classList.remove('text-slate-600', 'dark:text-slate-400');
-    targetNav.classList.add('bg-white', 'dark:bg-slate-900', 'text-slate-900', 'dark:text-white', 'shadow-sm', 'border', 'border-slate-200', 'dark:border-slate-700');
+    targetNav.classList.add('active');
   }
 
   if (tabName === 'library') loadLibrary();
   else if (tabName === 'storage') loadStorage();
+  else if (tabName === 'queue') loadQueue();
 }
 
 function setDownloadMode(mode) {

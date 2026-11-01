@@ -120,7 +120,11 @@ function renderLibrary(files) {
     `;
   }).join("");
 
-  if (window.lucide) lucide.createIcons();
+  if (window.lucide) {
+    const grid = document.getElementById("library-grid");
+    if (grid) lucide.createIcons({ root: grid });
+    else lucide.createIcons();
+  }
 }
 
 let currentPlayerPath = null;
@@ -149,8 +153,10 @@ function openPlayerModal(encodedPath, title) {
   if (errBanner) errBanner.classList.add("hidden");
 
   video.onerror = () => {
-    if (errBanner) errBanner.classList.remove("hidden");
-    if (window.lucide) lucide.createIcons();
+    if (errBanner) {
+      errBanner.classList.remove("hidden");
+      if (window.lucide) lucide.createIcons({ root: errBanner });
+    }
   };
 
   video.src = streamUrl;
