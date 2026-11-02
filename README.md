@@ -48,6 +48,9 @@ Most web frontends for `yt-dlp` spawn a subprocess and hope the resulting file p
 - **RFC-Keyed Multi-Platform Cookie Vault**  
   Browser extensions export cookies tab-by-tab, causing naive implementations to wipe YouTube authentication the moment Bilibili or Instagram cookies are uploaded. Viddor parses Netscape cookie databases (including `#HttpOnly_` lines), identifies 20+ platforms automatically, and merges entries by RFC 6265 identity `(domain, path, name)` — refreshing expired session tokens while preserving all other authenticated services.
 
+- **BitTorrent & Magnet Swarm Ingestion (`aria2c`)**  
+  Bridges client-server web streaming and decentralized peer-to-peer distribution. Paste magnet links (`magnet:?xt=urn:btih:...`) or `.torrent` URLs directly into the ingestion bar. Viddor parses the torrent display name (`dn`) and info hash automatically, activates DHT peer discovery (`--enable-dht=true`), streams real-time swarm telemetry, and deposits complete media files directly into your structured library.
+
 - **Collection Routing & Library Category Pills**  
   Route downloads into dedicated subfolders (`Courses`, `Music`, `Lectures`, `Podcasts`, `Movies`) at queue time. The media library scans subdirectories recursively, automatically generating dynamic category filter pills for rapid collection management.
 
@@ -69,6 +72,7 @@ Most web frontends for `yt-dlp` spawn a subprocess and hope the resulting file p
 - **Dynamic Format Matrix**: Intelligently couples resolutions (`Best`, `4K`, `2K`, `1080p`, `720p`, `480p`) with target containers (`MP4`, `MKV`, `WebM`) or audio extraction (`MP3 320kbps`, `M4A`, `FLAC`, `WAV`, `OPUS`).
 - **Bot Mitigation Engine**: Selectable extractor client profiles (`android`, `ios`, `web`, `android,web`) paired with exponential retry backoff (`exp=1:20`), 30 socket/fragment retries, and 4x concurrent HLS fetching.
 - **Anti-Throttling Subtitles**: Scopes subtitle downloads (`en,en-US,en-GB`) to prevent platform `HTTP 429` rate limiting.
+- **BitTorrent & Magnet Swarm Transport**: Direct P2P media acquisition via `aria2c` with DHT peer discovery, seed-time shutdown, and live swarm progress parsing.
 - **1-Click Browser Bookmarklet & Deep-Linking**: Send any video link directly to Viddor via `/?url=...` from any desktop or mobile browser.
 
 ### Queue Management & Diagnostics
@@ -97,6 +101,7 @@ Most web frontends for `yt-dlp` spawn a subprocess and hope the resulting file p
 | **High-Quality Audio Archiving** | Extracts lossless audio (`FLAC`, `WAV`) or 320kbps `MP3` with embedded metadata and artwork from YouTube, SoundCloud, or Bilibili. |
 | **Long-Form Conference Slicing** | Extracts only relevant 5-minute technical demonstrations using timestamp clipping without downloading multi-gigabyte source streams. |
 | **Private & Member Streams** | Imports and merges Netscape session cookies so subscriber-only, unlisted, and age-restricted videos download seamlessly. |
+| **BitTorrent & Magnet Swarms** | Ingests `magnet:?xt=urn:btih:...` links and `.torrent` URLs directly via `aria2c` peer-to-peer transport with real-time swarm telemetry. |
 | **Instant 1-Click Ingestion** | Click the browser bookmarklet while browsing YouTube, TikTok, or Twitter to immediately open Viddor with the stream inspected and ready. |
 
 ---

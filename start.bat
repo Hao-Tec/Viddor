@@ -14,8 +14,12 @@ if %errorlevel% neq 0 (
     exit /b 1
 )
 
-echo [*] Building and launching Viddor container...
+echo [*] Launching Viddor container...
 docker compose up -d --build
+if %errorlevel% neq 0 (
+    echo [*] Docker Hub lookup skipped/offline. Starting from existing local image...
+    docker compose up -d
+)
 
 if %errorlevel% equ 0 (
     echo.

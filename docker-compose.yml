@@ -3,6 +3,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    pull_policy: if_not_present
     container_name: viddor
     restart: unless-stopped
     ports:
