@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import DOWNLOAD_DIR, PORT, HOST, COOKIES_FILE
 from .models import DownloadRequest, InspectRequest, InspectResponse, MediaFormatInfo
-from .downloader import manager, sanitize_media_container
+from .downloader import manager, sanitize_media_container, extract_embedded_media_url
 from .storage import get_storage_info, list_downloaded_files, delete_downloaded_file, cleanup_trash_files, format_bytes
 from .cookies import get_cookies_status, save_cookies_text, delete_cookies
 
@@ -44,6 +44,30 @@ app.add_middleware(
 # ---------------- API: Downloader & Queue ----------------
 
 def _inspect_sync(url: str, cookies_enabled: bool, player_client: str = "default") -> dict:
+    if url.startswith("magnet:?"):
+        from urllib.parse import parse_qs, urlparse, unquote
+        parsed = urlparse(url)
+        qs = parse_qs(parsed.query)
+        dn_list = qs.get("dn", [])
+        title = unquote(dn_list[0]).replace("+", " ") if dn_list else "BitTorrent Magnet Stream"
+        xt_list = qs.get("xt", ["urn:btih:unknown"])
+        xt = xt_list[0].replace("urn:btih:", "")
+        return {
+            "id": xt,
+            "title": title,
+            "uploader": "BitTorrent Swarm",
+            "channel": "P2P Network",
+            "extractor_key": "BitTorrent",
+            "description": f"BitTorrent magnet stream: {xt}",
+            "formats": [{
+                "format_id": "torrent",
+                "ext": "media",
+                "format_note": "P2P Torrent Swarm via aria2c",
+                "vcodec": "source",
+                "acodec": "source"
+            }]
+        }
+
     import yt_dlp
     ydl_opts = {
         'skip_download': True,
@@ -51,11 +75,14 @@ def _inspect_sync(url: str, cookies_enabled: bool, player_client: str = "default
         'no_warnings': True,
         'extract_flat': False,
         'socket_timeout': 15,
+        'user_agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36',
     }
     if cookies_enabled and COOKIES_FILE.exists() and COOKIES_FILE.stat().st_size > 0:
         ydl_opts['cookiefile'] = str(COOKIES_FILE)
+    
     if player_client and player_client != "default":
-        ydl_opts['extractor_args'] = {'youtube': {'player_client': [player_client]}}
+        clients = [c.strip() for c in player_client.split(",") if c.strip()]
+        ydl_opts['extractor_args'] = {'youtube': {'player_client': clients}}
     else:
         ydl_opts['extractor_args'] = {'youtube': {'player_client': ['android', 'web']}}
 
@@ -71,18 +98,36 @@ async def start_download(req: DownloadRequest):
 
 @app.post("/api/inspect", response_model=InspectResponse)
 async def inspect_url(req: InspectRequest):
-    if not req.url or not req.url.strip():
+    target_url = req.url.strip() if req.url else ""
+    if not target_url:
         raise HTTPException(status_code=400, detail="No URL provided for inspection")
     
+    info = None
     try:
-        info = await asyncio.to_thread(_inspect_sync, req.url.strip(), req.cookies_enabled, req.player_client or "default")
+        info = await asyncio.to_thread(_inspect_sync, target_url, req.cookies_enabled, req.player_client or "default")
     except Exception as e:
         err_msg = str(e)
-        if "HTTP Error 429" in err_msg:
-            err_msg = "Platform rate limit reached (HTTP 429). Please wait or update cookies."
-        elif "Sign in to confirm" in err_msg:
-            err_msg = "Site authentication required. Please save active session cookies in the Cookies tab."
-        raise HTTPException(status_code=400, detail=f"Inspection failed: {err_msg}")
+        # Attempt embed scraping if yt-dlp reports unsupported URL
+        if "Unsupported URL" in err_msg:
+            scraped = await extract_embedded_media_url(target_url)
+            if scraped and scraped.get("url"):
+                try:
+                    info = await asyncio.to_thread(_inspect_sync, scraped["url"], req.cookies_enabled, req.player_client or "default")
+                except Exception:
+                    pass
+            if not info:
+                err_msg = (
+                    "Unsupported web page. For client-side embedded video players (like Vidcore or Streamflix), "
+                    "open browser DevTools -> Network, filter by '.m3u8' or '.mp4', and paste that direct stream URL "
+                    "with this page as the Custom Referer."
+                )
+
+        if not info:
+            if "HTTP Error 429" in err_msg:
+                err_msg = "Platform rate limit reached (HTTP 429). Please wait or update cookies."
+            elif "Sign in to confirm" in err_msg:
+                err_msg = "Site authentication required. Please save active session cookies in the Cookies tab."
+            raise HTTPException(status_code=400, detail=f"Inspection failed: {err_msg}")
     
     if not info:
         raise HTTPException(status_code=404, detail="No stream or metadata could be extracted")

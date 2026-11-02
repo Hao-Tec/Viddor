@@ -20,6 +20,7 @@ ANSI_ESCAPE = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
 # Regex patterns for parsing yt-dlp output
 PROGRESS_PATTERN = re.compile(r'\[download\]\s+(\d+\.?\d*)%\s+of\s+(?:~?\s*)(\S+)\s+at\s+(\S+)\s+ETA\s+(\S+)')
 ARIA2_PROGRESS_PATTERN = re.compile(r'\[#\w+\s+(\S+?)/(\S+?)\((\d+)%\)\s+CN:\d+\s+DL:(\S+?)(?:\s+ETA:(\S+?))?\]')
+ARIA2_COMPLETE_PATTERN = re.compile(r'\[NOTICE\]\s+Download complete:\s+(.+)')
 DESTINATION_PATTERN = re.compile(r'\[download\] Destination:\s+(.+)')
 ALREADY_DOWNLOADED_PATTERN = re.compile(r'\[download\]\s+(.+)\s+has already been downloaded')
 MERGER_PATTERN = re.compile(r'\[Merger\] Merging formats into "(.+)"')
@@ -310,10 +311,21 @@ class DownloadManager:
             if not url or url.startswith("#"):
                 continue
             job_id = str(uuid.uuid4())[:8]
+            title = f"Queued: {url[:50]}..."
+            if url.startswith("magnet:?"):
+                try:
+                    from urllib.parse import parse_qs, urlparse, unquote
+                    qs = parse_qs(urlparse(url).query)
+                    dn = qs.get("dn")
+                    if dn:
+                        title = unquote(dn[0]).replace("+", " ")
+                except Exception:
+                    pass
+
             job = JobInfo(
                 id=job_id,
                 url=url,
-                title=f"Queued: {url[:50]}...",
+                title=title,
                 status="queued",
                 created_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 request_params=req_params
@@ -404,6 +416,28 @@ class DownloadManager:
         await self.broadcast_status()
 
     def _build_command(self, job: JobInfo, req: DownloadRequest) -> List[str]:
+        # BitTorrent / Magnet stream ingestion via aria2c
+        is_torrent = job.url.startswith("magnet:?") or job.url.lower().endswith(".torrent") or ".torrent?" in job.url.lower()
+        if is_torrent:
+            if req.category and req.category.strip():
+                safe_cat = "".join(c for c in req.category.strip() if c.isalnum() or c in (' ', '_', '-')).strip()
+                cat_dir = DOWNLOAD_DIR / safe_cat if safe_cat else DOWNLOAD_DIR
+            else:
+                cat_dir = DOWNLOAD_DIR
+            cat_dir.mkdir(parents=True, exist_ok=True)
+            return [
+                "aria2c",
+                f"--dir={cat_dir}",
+                "--seed-time=0",
+                "--summary-interval=1",
+                "--max-connection-per-server=16",
+                "--bt-stop-timeout=600",
+                "--bt-enable-hook-after-hash-check=false",
+                "--enable-dht=true",
+                "--enable-dht6=true",
+                job.url
+            ]
+
         cmd = [sys.executable, "-m", "yt_dlp", "--newline", "--no-colors"]
 
         # Output template (with optional category subfolder routing)
@@ -621,6 +655,15 @@ class DownloadManager:
                         elif Path(raw_dest).exists() and Path(raw_dest).stat().st_size > 1024 * 1024:
                             job.can_preview = True
                             job.part_filepath = os.path.basename(raw_dest)
+
+                    aria2_dest_match = ARIA2_COMPLETE_PATTERN.search(line)
+                    if aria2_dest_match:
+                        raw_dest = aria2_dest_match.group(1).strip()
+                        job.filename = os.path.basename(raw_dest)
+                        job.filepath = raw_dest
+                        job.title = job.filename
+                        job.progress = 100.0
+                        job.can_preview = True
 
                     already_match = ALREADY_DOWNLOADED_PATTERN.search(line)
                     if already_match:

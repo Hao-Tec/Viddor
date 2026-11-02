@@ -500,17 +500,16 @@ async function inspectCurrentUrl() {
   const input = document.getElementById('input-url');
   const url = input?.value.trim();
   if (!url) {
-    showToast("Please enter a URL to inspect", "error");
+    showToast("Please enter a URL or magnet link to inspect", "error");
     return;
   }
 
   const btnInspect = document.getElementById('btn-inspect');
-  const inspectIcon = document.getElementById('inspect-icon');
-  const inspectText = document.getElementById('inspect-text');
-  
-  if (btnInspect) btnInspect.disabled = true;
-  if (inspectText) inspectText.textContent = "Inspecting...";
-  if (inspectIcon) inspectIcon.classList.add("animate-spin");
+  if (btnInspect) {
+    btnInspect.disabled = true;
+    btnInspect.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i><span>Inspecting...</span>`;
+    if (window.lucide) lucide.createIcons({ root: btnInspect });
+  }
 
   try {
     const player_client = document.getElementById('select-player-client')?.value || 'android,web';
@@ -538,10 +537,11 @@ async function inspectCurrentUrl() {
     showToast(err.message, "error");
     appendTerminalLine(`[Inspector Error] ${err.message}`);
   } finally {
-    if (btnInspect) btnInspect.disabled = false;
-    if (inspectText) inspectText.textContent = "Inspect";
-    if (inspectIcon) inspectIcon.classList.remove("animate-spin");
-    if (window.lucide) lucide.createIcons();
+    if (btnInspect) {
+      btnInspect.disabled = false;
+      btnInspect.innerHTML = `<i data-lucide="scan" class="w-3.5 h-3.5"></i><span>Inspect</span>`;
+      if (window.lucide) lucide.createIcons({ root: btnInspect });
+    }
   }
 }
 
