@@ -29,6 +29,7 @@ class JobInfo(BaseModel):
     error: Optional[str] = None
     created_at: str
     completed_at: Optional[str] = None
+    request_params: Optional[dict] = None
 
 class CookieStatus(BaseModel):
     present: bool

@@ -10,6 +10,7 @@ DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads" if IN_DOCKER els
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/app/data" if IN_DOCKER else str(BASE_DIR / "data"))).resolve()
 COOKIES_FILE = DATA_DIR / "cookies.txt"
 CONFIG_FILE = DATA_DIR / "config.json"
+QUEUE_FILE = DATA_DIR / "queue.json"
 
 DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
 DATA_DIR.mkdir(parents=True, exist_ok=True)

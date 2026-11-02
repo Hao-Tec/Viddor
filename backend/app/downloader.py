@@ -11,7 +11,7 @@ from urllib.parse import urljoin
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Set
-from .config import DOWNLOAD_DIR, COOKIES_FILE, MAX_CONCURRENT
+from .config import DOWNLOAD_DIR, COOKIES_FILE, QUEUE_FILE, MAX_CONCURRENT
 from .models import DownloadRequest, JobInfo
 
 # ANSI escape sequence stripper for clean logs
@@ -176,14 +176,77 @@ class DownloadManager:
         self.worker_tasks: List[asyncio.Task] = []
         self._running = False
 
+    def _save_queue(self):
+        """Persists all job metadata and request parameters to disk atomically."""
+        try:
+            QUEUE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            jobs_data = []
+            for j in self.jobs.values():
+                req = getattr(j, "_request", None)
+                if req and hasattr(req, "model_dump"):
+                    j.request_params = req.model_dump()
+                jobs_data.append(j.model_dump())
+
+            temp_file = QUEUE_FILE.with_suffix(".tmp")
+            with open(temp_file, "w", encoding="utf-8") as f:
+                json.dump(jobs_data, f, indent=2)
+            os.replace(temp_file, QUEUE_FILE)
+        except Exception:
+            pass
+
+    def _load_queue(self):
+        """Recovers stored jobs upon startup, gracefully marking unfinished jobs as paused."""
+        if not QUEUE_FILE.exists() or QUEUE_FILE.stat().st_size == 0:
+            return
+        try:
+            with open(QUEUE_FILE, "r", encoding="utf-8", errors="ignore") as f:
+                data = json.load(f)
+
+            recovered_count = 0
+            for item in data:
+                try:
+                    job = JobInfo(**item)
+                    if job.request_params:
+                        try:
+                            req = DownloadRequest(**job.request_params)
+                            setattr(job, "_request", req)
+                        except Exception:
+                            setattr(job, "_request", DownloadRequest(urls=[job.url]))
+                    else:
+                        setattr(job, "_request", DownloadRequest(urls=[job.url]))
+
+                    # If server stopped mid-download or queued, preserve state as paused
+                    if job.status in ("downloading", "merging", "queued"):
+                        job.status = "paused"
+                        job.speed = "--"
+                        job.eta = "Paused (Recovered)"
+                        recovered_count += 1
+
+                        if job.filepath:
+                            p_file = Path(job.filepath + ".part")
+                            if p_file.exists() and p_file.stat().st_size > 1024 * 512:
+                                job.can_preview = True
+                                job.part_filepath = p_file.name
+
+                    self.jobs[job.id] = job
+                except Exception:
+                    continue
+
+            if recovered_count > 0:
+                self._save_queue()
+        except Exception:
+            pass
+
     async def start(self):
         if self._running:
             return
         self._running = True
+        self._load_queue()
         for i in range(MAX_CONCURRENT):
             task = asyncio.create_task(self._worker(f"worker-{i+1}"))
             self.worker_tasks.append(task)
-        await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [System] Viddor core engine initialized. {MAX_CONCURRENT} workers ready.")
+        await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [System] Viddor core engine initialized. {len(self.jobs)} jobs loaded from persistent queue.")
+        await self.broadcast_status()
 
     async def stop(self):
         self._running = False
@@ -240,6 +303,7 @@ class DownloadManager:
 
     async def add_jobs(self, request: DownloadRequest) -> List[str]:
         job_ids = []
+        req_params = request.model_dump()
         for raw_url in request.urls:
             url = raw_url.strip()
             if not url or url.startswith("#"):
@@ -250,7 +314,8 @@ class DownloadManager:
                 url=url,
                 title=f"Queued: {url[:50]}...",
                 status="queued",
-                created_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                created_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                request_params=req_params
             )
             setattr(job, "_request", request)
             self.jobs[job_id] = job
@@ -258,6 +323,7 @@ class DownloadManager:
             await self.queue.put(job_id)
             await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Queue] Job #{job_id} queued: {url}")
         
+        self._save_queue()
         await self.broadcast_status()
         return job_ids
 
@@ -273,6 +339,7 @@ class DownloadManager:
         
         if job_id in self.jobs:
             self.jobs[job_id].status = "cancelled"
+            self._save_queue()
             await self.broadcast_status()
             return True
         return False
@@ -293,6 +360,7 @@ class DownloadManager:
             job.status = "paused"
             job.speed = "--"
             job.eta = "Paused"
+            self._save_queue()
             await self.broadcast_status()
             return True
         return False
@@ -305,6 +373,7 @@ class DownloadManager:
             job.speed = "0 KiB/s"
             job.eta = "--:--"
             job.error = None
+            self._save_queue()
             await self.queue.put(job_id)
             await self.broadcast_status()
             await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Queue] Job #{job_id} resumed.")
@@ -319,6 +388,7 @@ class DownloadManager:
             job.speed = "0 KiB/s"
             job.eta = "--:--"
             job.error = None
+            self._save_queue()
             await self.queue.put(job_id)
             await self.broadcast_status()
             await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Queue] Job #{job_id} requeued.")
@@ -329,6 +399,7 @@ class DownloadManager:
         to_del = [jid for jid, j in self.jobs.items() if j.status in ("completed", "failed", "cancelled")]
         for jid in to_del:
             del self.jobs[jid]
+        self._save_queue()
         await self.broadcast_status()
 
     def _build_command(self, job: JobInfo, req: DownloadRequest) -> List[str]:
@@ -437,8 +508,18 @@ class DownloadManager:
                 self.queue.task_done()
                 continue
 
-            req = getattr(job, "_request", DownloadRequest(urls=[job.url]))
+            req = getattr(job, "_request", None)
+            if req is None and job.request_params:
+                try:
+                    req = DownloadRequest(**job.request_params)
+                    setattr(job, "_request", req)
+                except Exception:
+                    req = DownloadRequest(urls=[job.url])
+            elif req is None:
+                req = DownloadRequest(urls=[job.url])
+
             job.status = "downloading"
+            self._save_queue()
             await self.broadcast_status()
             await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [{worker_name}] Starting download for Job #{job_id}: {job.url}")
 
@@ -538,6 +619,7 @@ class DownloadManager:
                     job.progress = 100.0
                     job.eta = "Done"
                     job.completed_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    self._save_queue()
 
                     # Sanitize any disguised CDN headers & ensure web compliance (faststart)
                     if job.filepath:
@@ -575,23 +657,27 @@ class DownloadManager:
                         req.custom_referer = page_ref
                         job.status = "queued"
                         job.error = None
+                        self._save_queue()
                         await self.queue.put(job_id)
                         await self.broadcast_status()
                         continue
                     else:
                         job.status = "failed"
                         job.error = "Site loads player dynamically via JavaScript. To download, open browser DevTools -> Network -> search '.m3u8' and paste the stream link."
+                        self._save_queue()
                         await self.broadcast_log(f"[{job_id}] Tip: Site loads player dynamically. Inspect browser Network tab for '.m3u8' or direct video link.")
                 else:
                     clean_err = extract_clean_error_message(captured_output_lines, return_code)
                     job.status = "failed"
                     job.error = clean_err
+                    self._save_queue()
                     await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Download failed: {clean_err}")
 
             except Exception as e:
                 if job.status not in ("cancelled", "paused"):
                     job.status = "failed"
                     job.error = str(e)
+                    self._save_queue()
                     await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Exception: {str(e)}")
             finally:
                 if job_id in self.active_processes:
