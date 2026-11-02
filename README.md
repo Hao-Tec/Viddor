@@ -30,13 +30,19 @@ Most web frontends for `yt-dlp` spawn a subprocess and hope the resulting file p
 ## Core Capabilities
 
 ### Extraction & Network Resiliency
+- **Pre-Download Stream Inspector**: Interrogate any media URL prior to downloading (`POST /api/inspect`) to retrieve verified metadata, title, duration, uploader, channel, thumbnail, and an interactive list of available video/audio format profiles with one-click profile preselection.
+- **Turbo Multi-Connection Acceleration (`aria2c`)**: Activate 16 parallel socket streams (`-x 16 -s 16 -k 1M -j 16`) for HTTP/HTTPS file transport, paired with custom real-time regex parsing for aria2 transfer speeds and progress bars.
+- **Timestamp Clip Trimmer**: Extract targeted video segments (`--download-sections "*HH:MM:SS-HH:MM:SS"` with `--force-keyframes-at-cuts`) directly during ingestion, eliminating the need to download multi-gigabyte source files when only a short excerpt is needed.
+- **SponsorBlock & Chapter Integration**: Strip promotional and sponsor segments automatically via the SponsorBlock API (`sponsor,selfpromo,interaction,intro,outro`) and embed original video chapters into the media container.
 - **Single & Batch Ingestion**: Submit individual URLs or switch to multi-line batch mode with live URL counting and `#` comment filtering.
 - **Strict Playlist Isolation**: Explicitly scopes URLs containing `&list=` parameters to the single target video unless full-playlist extraction is enabled.
 - **Dynamic Quality-to-Container Matrix**: Couples resolution targets (`Best`, `2160p`, `1440p`, `1080p`, `720p`, `480p` -> `MP4`, `MKV`, `WebM`) and audio extraction (`MP3 320kbps`, `M4A`, `FLAC`, `WAV`, `OPUS`) so incompatible stream-merger flags are never emitted.
 - **Bot-Challenge Mitigation**: Configurable YouTube extractor client profiles (`android`, `ios`, `web`, or hybrid `android,web`) alongside exponential retry backoff (`exp=1:20`), 30 socket/fragment retries, and 4x concurrent HLS fragment fetching.
-- **Scoped Subtitle & Metadata Embedding**: Embeds English subtitles (`en.*`) without triggering `HTTP 429` multi-locale rate limits, converts companion thumbnails to JPEG, and excludes live-chat replay bloat.
+- **Scoped Subtitle & Metadata Embedding**: Embeds English subtitles (`en,en-US,en-GB`) without triggering `HTTP 429` multi-locale rate limits, converts companion thumbnails to JPEG, and excludes live-chat replay bloat.
+- **1-Click Browser Bookmarklet & Deep-Link Dispatch**: Ingest and inspect any web video from Chrome, Firefox, Edge, or Safari with a single bookmarklet click via query parameter dispatch (`/?url=...`).
 
 ### Queue Lifecycle & Live Telemetry
+- **Crash-Resilient State Persistence (`data/queue.json`)**: All queue states, progress, metadata, and custom request parameters persist to disk atomically via temporary file replacement; interrupted jobs gracefully recover into a paused state on restart without losing partial `.part` bytes.
 - **Bounded Async Worker Pool**: Configurable `asyncio` worker concurrency (`MAX_CONCURRENT`) managing subprocess lifecycles cleanly across container restarts.
 - **Non-Destructive Pause & Resume**: Terminates active transfers cleanly on pause while preserving `.part` state on disk, resuming from the exact byte offset via `--continue`.
 - **Contextual Error Diagnostics**: Replaces raw subprocess exit codes with actionable diagnosis — automatically distinguishing network offline/DNS failures, platform bot challenges, 403 anti-hotlink blocks, private video restrictions, and missing session cookies.
@@ -45,8 +51,9 @@ Most web frontends for `yt-dlp` spawn a subprocess and hope the resulting file p
   - `/ws/terminal`: Unbuffered, ANSI-stripped real-time `stdout`/`stderr` stream with scroll-lock, clipboard export, and buffer clearing.
 
 ### Media Library & Storage Hygiene
+- **Subfolder / Collection Routing**: Route downloads into custom collections (e.g., `Courses`, `Music`, `Lectures`, `Movies`) directly at download time, with recursive disk discovery and instant category filter pills in the Library.
 - **Built-In Range Player & Direct Export**: Instant in-browser HTML5 playback with byte-range seeking, web-playback repair controls, and one-click local file download.
-- **Stem-Aware Deletion**: Deleting a media file from the library automatically purges companion thumbnails, subtitle sidecars, and leftover partial fragments sharing its filename stem.
+- **Stem-Aware Deletion**: Deleting a media file from the library automatically purges companion thumbnails, subtitle sidecars, and leftover partial fragments sharing its filename stem across root and subfolder paths.
 - **Disk Telemetry & Trash Sweeper**: Real-time volume capacity breakdown (system used, Viddor media footprint, free space) paired with a one-click cleanup pass that removes orphaned thumbnails, standalone `.vtt`/`.srt` files, and incomplete `.part`/`.ytdl`/`.aria2` artifacts.
 - **In-App Core Updater**: Upgrades `yt-dlp` inside the running environment directly from the UI, streaming `pip` output to the live terminal.
 

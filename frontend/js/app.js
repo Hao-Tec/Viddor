@@ -228,6 +228,12 @@ async function handleDownloadSubmit(event) {
   const download_playlist = document.getElementById('check-playlist')?.checked ?? false;
   const embed_thumbnail = document.getElementById('check-thumbnail')?.checked ?? true;
   const embed_subtitles = document.getElementById('check-subtitles')?.checked ?? true;
+  const turbo_mode = document.getElementById('check-turbo')?.checked ?? false;
+  const sponsorblock_remove = document.getElementById('check-sponsorblock')?.checked ?? false;
+  const embed_chapters = document.getElementById('check-chapters')?.checked ?? true;
+  const category = document.getElementById('input-category')?.value.trim() || null;
+  const start_time = document.getElementById('input-clip-start')?.value.trim() || null;
+  const end_time = document.getElementById('input-clip-end')?.value.trim() || null;
   const custom_referer = document.getElementById('input-referer')?.value.trim() || null;
 
   const payload = {
@@ -238,6 +244,12 @@ async function handleDownloadSubmit(event) {
     player_client: player_client,
     embed_thumbnail: embed_thumbnail,
     embed_subtitles: embed_subtitles,
+    turbo_mode: turbo_mode,
+    sponsorblock_remove: sponsorblock_remove,
+    embed_chapters: embed_chapters,
+    category: category,
+    start_time: start_time,
+    end_time: end_time,
     custom_referer: custom_referer,
     cookies_enabled: true
   };
@@ -260,6 +272,7 @@ async function handleDownloadSubmit(event) {
       if (currentMode === 'single') {
         const inp = document.getElementById('input-url');
         if (inp) inp.value = '';
+        closeInspectionCard();
       } else {
         const area = document.getElementById('input-batch-urls');
         if (area) area.value = '';
@@ -479,6 +492,201 @@ function promptUpdateCore() {
   });
 }
 
+// ================= PRE-DOWNLOAD STREAM INSPECTOR =================
+
+let currentInspectionData = null;
+
+async function inspectCurrentUrl() {
+  const input = document.getElementById('input-url');
+  const url = input?.value.trim();
+  if (!url) {
+    showToast("Please enter a URL to inspect", "error");
+    return;
+  }
+
+  const btnInspect = document.getElementById('btn-inspect');
+  const inspectIcon = document.getElementById('inspect-icon');
+  const inspectText = document.getElementById('inspect-text');
+  
+  if (btnInspect) btnInspect.disabled = true;
+  if (inspectText) inspectText.textContent = "Inspecting...";
+  if (inspectIcon) inspectIcon.classList.add("animate-spin");
+
+  try {
+    const player_client = document.getElementById('select-player-client')?.value || 'android,web';
+    const res = await fetch('/api/inspect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        url: url,
+        cookies_enabled: true,
+        player_client: player_client
+      })
+    });
+
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || "Inspection failed");
+    }
+
+    const data = await res.json();
+    currentInspectionData = data;
+    renderInspectionCard(data);
+    showToast("Metadata & streams extracted successfully", "success");
+    appendTerminalLine(`[Inspector] Extracted metadata for: "${data.title}" (${data.formats?.length || 0} stream profiles).`);
+  } catch (err) {
+    showToast(err.message, "error");
+    appendTerminalLine(`[Inspector Error] ${err.message}`);
+  } finally {
+    if (btnInspect) btnInspect.disabled = false;
+    if (inspectText) inspectText.textContent = "Inspect";
+    if (inspectIcon) inspectIcon.classList.remove("animate-spin");
+    if (window.lucide) lucide.createIcons();
+  }
+}
+
+function renderInspectionCard(data) {
+  const card = document.getElementById('container-inspection');
+  if (!card) return;
+
+  const titleEl = document.getElementById('inspect-title');
+  const thumbEl = document.getElementById('inspect-thumb');
+  const durEl = document.getElementById('inspect-duration');
+  const uploaderEl = document.getElementById('inspect-uploader');
+  const extEl = document.getElementById('inspect-extractor');
+  const playlistBadge = document.getElementById('inspect-playlist-badge');
+  const formatsContainer = document.getElementById('inspect-formats-pills');
+
+  if (titleEl) titleEl.textContent = data.title;
+  if (thumbEl) {
+    if (data.thumbnail) {
+      thumbEl.src = data.thumbnail;
+      thumbEl.style.display = 'block';
+    } else {
+      thumbEl.style.display = 'none';
+    }
+  }
+  if (durEl) durEl.textContent = data.duration_str || (data.duration ? `${data.duration}s` : '');
+  if (uploaderEl) uploaderEl.textContent = data.uploader || data.channel || 'Unknown Creator';
+  if (extEl) extEl.textContent = data.extractor || 'Web';
+
+  if (playlistBadge) {
+    if (data.is_playlist) {
+      playlistBadge.classList.remove('hidden');
+      playlistBadge.textContent = `Playlist (${data.playlist_count || 'Multi'} items)`;
+    } else {
+      playlistBadge.classList.add('hidden');
+    }
+  }
+
+  // Populate format profile pills
+  if (formatsContainer) {
+    formatsContainer.innerHTML = '';
+    if (data.formats && data.formats.length > 0) {
+      data.formats.forEach(f => {
+        const pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = 'px-2 py-1 rounded text-[11px] font-mono bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:border-emerald-500 hover:text-emerald-500 transition text-slate-700 dark:text-slate-300 flex items-center space-x-1';
+        const label = `${f.resolution || f.ext.toUpperCase()} ${f.ext.toUpperCase()}${f.filesize_str ? ' (' + f.filesize_str + ')' : ''}`;
+        pill.textContent = label;
+        pill.title = `Codecs: ${f.vcodec || 'none'}/${f.acodec || 'none'}`;
+        pill.onclick = () => selectInspectedFormat(f);
+        formatsContainer.appendChild(pill);
+      });
+    } else {
+      formatsContainer.innerHTML = '<span class="text-xs text-slate-400">Default auto best stream will be downloaded</span>';
+    }
+  }
+
+  card.classList.remove('hidden');
+  if (window.lucide) lucide.createIcons();
+}
+
+function selectInspectedFormat(f) {
+  const qualitySelect = document.getElementById('select-quality');
+  const formatSelect = document.getElementById('select-format');
+
+  if (f.resolution && f.resolution.includes('p')) {
+    const height = f.resolution.replace('p', '');
+    if (qualitySelect) {
+      if (['2160', '1440', '1080', '720', '480'].includes(height)) {
+        qualitySelect.value = height;
+      } else {
+        qualitySelect.value = 'best';
+      }
+      onQualityChanged();
+    }
+  } else if (!f.vcodec || f.vcodec === 'none') {
+    if (qualitySelect) {
+      qualitySelect.value = 'audio-mp3';
+      onQualityChanged();
+    }
+  }
+
+  if (formatSelect && f.ext) {
+    for (let opt of formatSelect.options) {
+      if (opt.value === f.ext) {
+        formatSelect.value = f.ext;
+        break;
+      }
+    }
+  }
+  showToast(`Preselected ${f.resolution || f.ext.toUpperCase()} (${f.ext})`, "info");
+}
+
+function closeInspectionCard() {
+  const card = document.getElementById('container-inspection');
+  if (card) card.classList.add('hidden');
+}
+
+// ================= BOOKMARKLET & DEEP-LINK INGESTION =================
+
+function openBookmarkletModal() {
+  const modal = document.getElementById('bookmarklet-modal');
+  if (modal) {
+    const btn = document.getElementById('bookmarklet-button');
+    if (btn) {
+      const host = window.location.host;
+      const code = `javascript:(function(){var%20u=encodeURIComponent(window.location.href);window.open('http://${host}/?url='+u,'_blank');})();`;
+      btn.setAttribute('href', code);
+    }
+    modal.classList.remove('hidden');
+  }
+}
+
+function closeBookmarkletModal() {
+  const modal = document.getElementById('bookmarklet-modal');
+  if (modal) modal.classList.add('hidden');
+}
+
+async function copyBookmarkletCode() {
+  const host = window.location.host;
+  const code = `javascript:(function(){var u=encodeURIComponent(window.location.href);window.open('http://${host}/?url='+u,'_blank');})();`;
+  try {
+    await navigator.clipboard.writeText(code);
+    showToast("Bookmarklet JavaScript copied to clipboard", "success");
+  } catch (err) {
+    showToast("Failed to copy code to clipboard", "error");
+  }
+}
+
+function handleDeepLinkQuery() {
+  const params = new URLSearchParams(window.location.search);
+  const targetUrl = params.get('url') || params.get('download');
+  if (targetUrl) {
+    switchTab('downloader');
+    const input = document.getElementById('input-url');
+    if (input) {
+      input.value = decodeURIComponent(targetUrl);
+      showToast("Link ingested from browser bookmarklet", "info");
+      // Auto-trigger inspection for instant preview
+      setTimeout(() => {
+        inspectCurrentUrl();
+      }, 350);
+    }
+  }
+}
+
 // ================= INITIALIZATION =================
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -489,6 +697,7 @@ document.addEventListener("DOMContentLoaded", () => {
   loadCookiesStatus();
   loadLibrary();
   loadStorage();
+  handleDeepLinkQuery();
 
   setInterval(loadStorage, 30000);
 });

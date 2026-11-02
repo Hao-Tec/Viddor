@@ -19,6 +19,7 @@ ANSI_ESCAPE = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
 
 # Regex patterns for parsing yt-dlp output
 PROGRESS_PATTERN = re.compile(r'\[download\]\s+(\d+\.?\d*)%\s+of\s+(?:~?\s*)(\S+)\s+at\s+(\S+)\s+ETA\s+(\S+)')
+ARIA2_PROGRESS_PATTERN = re.compile(r'\[#\w+\s+(\S+?)/(\S+?)\((\d+)%\)\s+CN:\d+\s+DL:(\S+?)(?:\s+ETA:(\S+?))?\]')
 DESTINATION_PATTERN = re.compile(r'\[download\] Destination:\s+(.+)')
 ALREADY_DOWNLOADED_PATTERN = re.compile(r'\[download\]\s+(.+)\s+has already been downloaded')
 MERGER_PATTERN = re.compile(r'\[Merger\] Merging formats into "(.+)"')
@@ -405,8 +406,14 @@ class DownloadManager:
     def _build_command(self, job: JobInfo, req: DownloadRequest) -> List[str]:
         cmd = [sys.executable, "-m", "yt_dlp", "--newline", "--no-colors"]
 
-        # Output template
-        output_tmpl = str(DOWNLOAD_DIR / "%(title)s [%(id)s].%(ext)s")
+        # Output template (with optional category subfolder routing)
+        if req.category and req.category.strip():
+            safe_cat = "".join(c for c in req.category.strip() if c.isalnum() or c in (' ', '_', '-')).strip()
+            cat_dir = DOWNLOAD_DIR / safe_cat if safe_cat else DOWNLOAD_DIR
+            cat_dir.mkdir(parents=True, exist_ok=True)
+            output_tmpl = str(cat_dir / "%(title)s [%(id)s].%(ext)s")
+        else:
+            output_tmpl = str(DOWNLOAD_DIR / "%(title)s [%(id)s].%(ext)s")
         cmd.extend(["-o", output_tmpl])
 
         # Playlist mode: only download whole playlist if explicitly checked
@@ -441,6 +448,27 @@ class DownloadManager:
             "--hls-use-mpegts",
             "--concurrent-fragments", "4"
         ])
+
+        # Turbo Multi-Connection Accelerator via aria2c (16 parallel socket streams)
+        is_clip = bool((req.start_time and req.start_time.strip()) or (req.end_time and req.end_time.strip()))
+        if req.turbo_mode and not is_clip:
+            cmd.extend([
+                "--downloader", "dash,m3u8:native",
+                "--downloader", "http,https,ftp:aria2c",
+                "--downloader-args", "aria2c:-x 16 -s 16 -k 1M -j 16 --summary-interval=1"
+            ])
+
+        # Timestamp Clip Trimmer (partial segment extraction)
+        if is_clip:
+            start_ts = req.start_time.strip() if req.start_time and req.start_time.strip() else "00:00:00"
+            end_ts = req.end_time.strip() if req.end_time and req.end_time.strip() else "inf"
+            cmd.extend(["--download-sections", f"*{start_ts}-{end_ts}", "--force-keyframes-at-cuts"])
+
+        # SponsorBlock & Chapter Processing
+        if req.sponsorblock_remove:
+            cmd.extend(["--sponsorblock-remove", "sponsor,selfpromo,interaction,intro,outro"])
+        if req.embed_chapters:
+            cmd.append("--embed-chapters")
 
         # YouTube extractor client selection for bypassing bot checks
         if req.player_client and req.player_client != "default":
@@ -565,6 +593,17 @@ class DownloadManager:
                             job.eta = eta
                         except ValueError:
                             pass
+                    else:
+                        aria2_match = ARIA2_PROGRESS_PATTERN.search(line)
+                        if aria2_match:
+                            done_b, total_b, pct_val, spd_val, eta_val = aria2_match.groups()
+                            try:
+                                job.progress = float(pct_val)
+                                job.total_bytes_str = total_b
+                                job.speed = spd_val if spd_val.endswith("/s") else f"{spd_val}/s"
+                                job.eta = eta_val if eta_val else "--"
+                            except ValueError:
+                                pass
 
                     # Parse destination / filename
                     dest_match = DESTINATION_PATTERN.search(line)

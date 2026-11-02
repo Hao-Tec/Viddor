@@ -12,10 +12,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from .config import DOWNLOAD_DIR, PORT, HOST
-from .models import DownloadRequest
+from .config import DOWNLOAD_DIR, PORT, HOST, COOKIES_FILE
+from .models import DownloadRequest, InspectRequest, InspectResponse, MediaFormatInfo
 from .downloader import manager, sanitize_media_container
-from .storage import get_storage_info, list_downloaded_files, delete_downloaded_file, cleanup_trash_files
+from .storage import get_storage_info, list_downloaded_files, delete_downloaded_file, cleanup_trash_files, format_bytes
 from .cookies import get_cookies_status, save_cookies_text, delete_cookies
 
 @asynccontextmanager
@@ -43,12 +43,106 @@ app.add_middleware(
 
 # ---------------- API: Downloader & Queue ----------------
 
+def _inspect_sync(url: str, cookies_enabled: bool, player_client: str = "default") -> dict:
+    import yt_dlp
+    ydl_opts = {
+        'skip_download': True,
+        'quiet': True,
+        'no_warnings': True,
+        'extract_flat': False,
+        'socket_timeout': 15,
+    }
+    if cookies_enabled and COOKIES_FILE.exists() and COOKIES_FILE.stat().st_size > 0:
+        ydl_opts['cookiefile'] = str(COOKIES_FILE)
+    if player_client and player_client != "default":
+        ydl_opts['extractor_args'] = {'youtube': {'player_client': [player_client]}}
+    else:
+        ydl_opts['extractor_args'] = {'youtube': {'player_client': ['android', 'web']}}
+
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        return ydl.extract_info(url, download=False)
+
 @app.post("/api/download")
 async def start_download(req: DownloadRequest):
     if not req.urls:
         raise HTTPException(status_code=400, detail="No URLs provided")
     job_ids = await manager.add_jobs(req)
     return {"success": True, "job_ids": job_ids, "count": len(job_ids)}
+
+@app.post("/api/inspect", response_model=InspectResponse)
+async def inspect_url(req: InspectRequest):
+    if not req.url or not req.url.strip():
+        raise HTTPException(status_code=400, detail="No URL provided for inspection")
+    
+    try:
+        info = await asyncio.to_thread(_inspect_sync, req.url.strip(), req.cookies_enabled, req.player_client or "default")
+    except Exception as e:
+        err_msg = str(e)
+        if "HTTP Error 429" in err_msg:
+            err_msg = "Platform rate limit reached (HTTP 429). Please wait or update cookies."
+        elif "Sign in to confirm" in err_msg:
+            err_msg = "Site authentication required. Please save active session cookies in the Cookies tab."
+        raise HTTPException(status_code=400, detail=f"Inspection failed: {err_msg}")
+    
+    if not info:
+        raise HTTPException(status_code=404, detail="No stream or metadata could be extracted")
+
+    duration = info.get("duration")
+    duration_str = info.get("duration_string")
+    if not duration_str and duration:
+        m, s = divmod(int(duration), 60)
+        h, m = divmod(m, 60)
+        duration_str = f"{h:d}:{m:02d}:{s:02d}" if h > 0 else f"{m:02d}:{s:02d}"
+
+    raw_formats = info.get("formats", []) or []
+    clean_formats = []
+    seen_res = set()
+
+    for f in reversed(raw_formats):
+        fid = str(f.get("format_id", ""))
+        ext = f.get("ext", "mp4")
+        height = f.get("height")
+        width = f.get("width")
+        res = f"{width}x{height}" if width and height else (f"{height}p" if height else f.get("format_note", "audio"))
+        vcodec = f.get("vcodec", "none")
+        acodec = f.get("acodec", "none")
+        fps = f.get("fps")
+        tbr = f.get("tbr")
+        note = f.get("format_note") or f.get("resolution") or ""
+
+        fsize = f.get("filesize") or f.get("filesize_approx")
+        fsize_str = format_bytes(fsize) if fsize else None
+
+        key = (height, ext) if height else (ext, acodec)
+        if key not in seen_res:
+            seen_res.add(key)
+            clean_formats.append(MediaFormatInfo(
+                format_id=fid,
+                ext=ext,
+                resolution=str(res),
+                vcodec=str(vcodec) if vcodec != "none" else None,
+                acodec=str(acodec) if acodec != "none" else None,
+                filesize_str=fsize_str,
+                fps=float(fps) if fps else None,
+                tbr=float(tbr) if tbr else None,
+                note=str(note) if note else None
+            ))
+
+    return InspectResponse(
+        id=str(info.get("id", "")),
+        url=req.url.strip(),
+        title=str(info.get("title", "Unknown Title")),
+        uploader=info.get("uploader") or info.get("creator") or info.get("channel"),
+        channel=info.get("channel"),
+        duration=duration,
+        duration_str=duration_str,
+        thumbnail=info.get("thumbnail"),
+        description=(info.get("description") or "")[:280],
+        extractor=info.get("extractor_key") or info.get("extractor"),
+        is_playlist=info.get("_type") == "playlist",
+        playlist_count=len(info.get("entries", [])) if info.get("_type") == "playlist" else None,
+        formats=clean_formats[:20]
+    )
 
 @app.get("/api/queue")
 async def get_queue():
@@ -101,6 +195,12 @@ async def cleanup_storage():
 async def get_files():
     files = list_downloaded_files()
     return {"files": [f.model_dump() for f in files]}
+
+@app.get("/api/categories")
+async def get_categories():
+    files = list_downloaded_files()
+    cats = sorted(list({f.category for f in files if f.category}))
+    return {"categories": cats}
 
 @app.delete("/api/files")
 async def delete_file(path: str):

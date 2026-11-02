@@ -86,6 +86,11 @@ def list_downloaded_files() -> List[FileItem]:
                        "audio/mpeg" if suffix == ".mp3" else \
                        "audio/mp4" if suffix == ".m4a" else "application/octet-stream"
                 
+                # Determine category from subfolder
+                category = None
+                if filepath.parent != DOWNLOAD_DIR:
+                    category = filepath.parent.relative_to(DOWNLOAD_DIR).as_posix()
+
                 items.append(FileItem(
                     name=file,
                     relative_path=rel_path,
@@ -95,7 +100,8 @@ def list_downloaded_files() -> List[FileItem]:
                     is_video=is_video,
                     is_audio=is_audio,
                     mime_type=mime,
-                    thumbnail_url=thumb_url
+                    thumbnail_url=thumb_url,
+                    category=category
                 ))
             except Exception:
                 continue

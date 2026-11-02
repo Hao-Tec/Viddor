@@ -11,6 +11,12 @@ class DownloadRequest(BaseModel):
     cookies_enabled: bool = True
     player_client: Optional[str] = Field(default="default", description="android, ios, web, default")
     custom_referer: Optional[str] = Field(default=None, description="Optional Referer header for protected streams")
+    turbo_mode: bool = Field(default=False, description="Use aria2c 16-connection turbo accelerator")
+    start_time: Optional[str] = Field(default=None, description="Optional clip start timestamp (HH:MM:SS or SS)")
+    end_time: Optional[str] = Field(default=None, description="Optional clip end timestamp (HH:MM:SS or SS)")
+    category: Optional[str] = Field(default=None, description="Optional subfolder / collection category name")
+    sponsorblock_remove: bool = Field(default=False, description="Remove sponsored / promotional segments via SponsorBlock")
+    embed_chapters: bool = Field(default=True, description="Embed chapter marks into video file")
 
 class JobInfo(BaseModel):
     id: str
@@ -63,3 +69,35 @@ class FileItem(BaseModel):
     is_audio: bool
     mime_type: str
     thumbnail_url: Optional[str] = None
+    category: Optional[str] = None
+
+class InspectRequest(BaseModel):
+    url: str
+    cookies_enabled: bool = True
+    player_client: Optional[str] = "default"
+
+class MediaFormatInfo(BaseModel):
+    format_id: str
+    ext: str
+    resolution: Optional[str] = None
+    vcodec: Optional[str] = None
+    acodec: Optional[str] = None
+    filesize_str: Optional[str] = None
+    fps: Optional[float] = None
+    tbr: Optional[float] = None
+    note: Optional[str] = None
+
+class InspectResponse(BaseModel):
+    id: str
+    url: str
+    title: str
+    uploader: Optional[str] = None
+    channel: Optional[str] = None
+    duration: Optional[int] = None
+    duration_str: Optional[str] = None
+    thumbnail: Optional[str] = None
+    description: Optional[str] = None
+    extractor: Optional[str] = None
+    is_playlist: bool = False
+    playlist_count: Optional[int] = None
+    formats: List[MediaFormatInfo] = []

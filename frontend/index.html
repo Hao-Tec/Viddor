@@ -66,6 +66,11 @@
 
       <!-- Action Buttons -->
       <div class="flex items-center space-x-1.5 sm:space-x-2">
+        <!-- Browser Bookmarklet Button -->
+        <button onclick="openBookmarkletModal()" id="btn-bookmarklet" title="Browser Bookmarklet (1-Click Ingestion)" class="p-1.5 sm:p-2 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 transition">
+          <i data-lucide="bookmark" class="w-4 h-4"></i>
+        </button>
+
         <!-- Platform Cookies Status Button -->
         <button onclick="openCookiesModal()" id="btn-cookies-status" title="Authentication Cookies" class="flex items-center space-x-1.5 sm:space-x-2 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700/80 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 transition-colors">
           <span id="cookie-status-dot" class="w-2 h-2 rounded-full bg-rose-500 flex-shrink-0"></span>
@@ -142,11 +147,45 @@
           <div id="container-single-input">
             <label class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Media URL</label>
             <div class="relative flex items-center">
-              <input type="url" id="input-url" placeholder="Paste link here (e.g. https://www.youtube.com/watch?v=...)" class="w-full bg-slate-50 dark:bg-slate-800/80 border border-slate-300 dark:border-slate-700 rounded-lg px-4 py-2.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/50 focus:border-emerald-500 transition">
-              <button type="button" onclick="pasteFromClipboard()" class="absolute right-2 px-2.5 py-1 text-xs bg-white dark:bg-slate-700 hover:bg-slate-100 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-300 rounded border border-slate-300 dark:border-slate-600 transition flex items-center space-x-1">
-                <i data-lucide="clipboard" class="w-3.5 h-3.5"></i>
-                <span>Paste</span>
-              </button>
+              <input type="url" id="input-url" placeholder="Paste link here (e.g. https://www.youtube.com/watch?v=...)" class="w-full bg-slate-50 dark:bg-slate-800/80 border border-slate-300 dark:border-slate-700 rounded-lg pl-4 pr-36 py-2.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/50 focus:border-emerald-500 transition">
+              <div class="absolute right-2 flex items-center space-x-1.5">
+                <button type="button" onclick="inspectCurrentUrl()" id="btn-inspect" title="Inspect metadata, duration and stream codecs" class="px-2.5 py-1 text-xs bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/80 text-emerald-700 dark:text-emerald-300 rounded border border-emerald-300 dark:border-emerald-700 transition flex items-center space-x-1">
+                  <i data-lucide="scan" id="inspect-icon" class="w-3.5 h-3.5"></i>
+                  <span id="inspect-text">Inspect</span>
+                </button>
+                <button type="button" onclick="pasteFromClipboard()" class="px-2.5 py-1 text-xs bg-white dark:bg-slate-700 hover:bg-slate-100 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-300 rounded border border-slate-300 dark:border-slate-600 transition flex items-center space-x-1">
+                  <i data-lucide="clipboard" class="w-3.5 h-3.5"></i>
+                  <span>Paste</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Inspection Metadata & Format Preview Card -->
+          <div id="container-inspection" class="hidden rounded-xl border border-emerald-500/30 bg-emerald-500/5 dark:bg-emerald-950/20 p-4 transition-all">
+            <div class="flex flex-col sm:flex-row gap-4 items-start">
+              <div id="inspect-thumb-wrapper" class="relative w-full sm:w-44 aspect-video rounded-lg overflow-hidden bg-slate-800 flex-shrink-0 border border-slate-200 dark:border-slate-700">
+                <img id="inspect-thumb" src="" alt="Thumbnail" class="w-full h-full object-cover">
+                <span id="inspect-duration" class="absolute bottom-1 right-1 text-[10px] font-mono bg-black/80 text-white px-1.5 py-0.5 rounded"></span>
+              </div>
+              <div class="flex-1 min-w-0">
+                <div class="flex items-start justify-between gap-2">
+                  <h3 id="inspect-title" class="text-sm font-semibold text-slate-900 dark:text-white line-clamp-2"></h3>
+                  <button type="button" onclick="closeInspectionCard()" class="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1">
+                    <i data-lucide="x" class="w-4 h-4"></i>
+                  </button>
+                </div>
+                <div class="flex flex-wrap items-center gap-2 mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+                  <span id="inspect-uploader" class="font-medium text-slate-700 dark:text-slate-300"></span>
+                  <span class="text-slate-300 dark:text-slate-600">•</span>
+                  <span id="inspect-extractor" class="uppercase font-mono text-[10px] bg-slate-200 dark:bg-slate-800 px-1.5 py-0.5 rounded"></span>
+                  <span id="inspect-playlist-badge" class="hidden uppercase font-mono text-[10px] bg-amber-500/20 text-amber-600 dark:text-amber-400 px-1.5 py-0.5 rounded"></span>
+                </div>
+                <div class="mt-3">
+                  <span class="text-[11px] font-medium text-slate-600 dark:text-slate-400 block mb-1">Available Profiles (Click to preselect):</span>
+                  <div id="inspect-formats-pills" class="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto"></div>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -160,7 +199,7 @@
           </div>
 
           <!-- Download Options Grid -->
-          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-2">
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2">
             <!-- Quality Selection -->
             <div>
               <label class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Quality</label>
@@ -193,15 +232,48 @@
                 <option value="web">Standard Web</option>
               </select>
             </div>
+
+            <!-- Collection / Subfolder Routing -->
+            <div>
+              <label class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Subfolder / Collection</label>
+              <input type="text" id="input-category" list="category-datalist" placeholder="e.g. Courses, Music, Movies" class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-emerald-500 font-sans">
+              <datalist id="category-datalist">
+                <option value="Courses"></option>
+                <option value="Music"></option>
+                <option value="Lectures"></option>
+                <option value="Movies"></option>
+                <option value="Podcasts"></option>
+              </datalist>
+            </div>
           </div>
 
-          <!-- Feature Switches & Playlist Checkbox -->
-          <div class="pt-2 flex flex-wrap items-center gap-6 border-t border-slate-200 dark:border-slate-800">
+          <!-- Feature Switches & Performance Accelerators -->
+          <div class="pt-2 flex flex-wrap items-center gap-4 sm:gap-6 border-t border-slate-200 dark:border-slate-800">
+            <!-- Turbo Multi-Connection Switch -->
+            <label class="flex items-center space-x-2 text-xs font-semibold text-emerald-600 dark:text-emerald-400 cursor-pointer" title="Enable 16 parallel socket connections via aria2c for maximum speed">
+              <input type="checkbox" id="check-turbo" class="rounded bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-0">
+              <span class="flex items-center space-x-1">
+                <i data-lucide="zap" class="w-3.5 h-3.5"></i>
+                <span>Turbo Download (aria2c 16x)</span>
+              </span>
+            </label>
+
+            <!-- SponsorBlock Switch -->
+            <label class="flex items-center space-x-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer" title="Automatically strip sponsor segments, self-promos, and intros via SponsorBlock API">
+              <input type="checkbox" id="check-sponsorblock" class="rounded bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-0">
+              <span>SponsorBlock (Auto-Skip Ads)</span>
+            </label>
+
+            <!-- Chapters Switch -->
+            <label class="flex items-center space-x-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer" title="Embed original video chapter markers into media container">
+              <input type="checkbox" id="check-chapters" checked class="rounded bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-0">
+              <span>Embed Chapters</span>
+            </label>
+
             <!-- Playlist Switch -->
             <label class="flex items-center space-x-2 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer">
               <input type="checkbox" id="check-playlist" class="rounded bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-0">
               <span>Download Entire Playlist</span>
-              <span class="text-[11px] text-slate-400 font-normal">(Leave unchecked for single video)</span>
             </label>
 
             <!-- Subtitles Switch -->
@@ -217,16 +289,40 @@
             </label>
           </div>
 
-          <!-- Optional Custom Referer Header -->
+          <!-- Advanced: Timestamp Clip Trimmer & Referer Header -->
           <div class="pt-1">
             <details class="group">
               <summary class="text-xs font-medium text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer list-none flex items-center space-x-1 select-none">
                 <i data-lucide="chevron-right" class="w-3.5 h-3.5 group-open:rotate-90 transition-transform"></i>
-                <span>Advanced: Custom Referer / Source Page URL (Optional)</span>
+                <span>Advanced Controls: Timestamp Clip Trimmer & Custom Headers</span>
               </summary>
-              <div class="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                <label class="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Source Page URL (Bypasses 403 Forbidden on protected streams like Vidcore, Goldenkite, etc.)</label>
-                <input type="text" id="input-referer" placeholder="e.g. https://vidcore.io/" class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-emerald-500 font-mono">
+              <div class="mt-2 pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                <!-- Clip Trimmer -->
+                <div>
+                  <div class="flex items-center justify-between mb-1">
+                    <span class="text-xs font-medium text-slate-700 dark:text-slate-300 flex items-center space-x-1">
+                      <i data-lucide="scissors" class="w-3.5 h-3.5"></i>
+                      <span>Clip Trimmer (Extract specific video segment)</span>
+                    </span>
+                    <span class="text-[11px] text-slate-400">Format: HH:MM:SS or SS</span>
+                  </div>
+                  <div class="grid grid-cols-2 gap-3">
+                    <div>
+                      <label class="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Start Time (e.g. 00:01:30)</label>
+                      <input type="text" id="input-clip-start" placeholder="00:00:00" class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-400 font-mono">
+                    </div>
+                    <div>
+                      <label class="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">End Time (e.g. 00:04:15)</label>
+                      <input type="text" id="input-clip-end" placeholder="Leave empty for end of video" class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-400 font-mono">
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Custom Referer / Source Page URL -->
+                <div>
+                  <label class="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Source Page URL (Bypasses 403 Forbidden on protected streams like Vidcore, Goldenkite, etc.)</label>
+                  <input type="text" id="input-referer" placeholder="e.g. https://vidcore.io/" class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-emerald-500 font-mono">
+                </div>
               </div>
             </details>
           </div>
@@ -294,6 +390,11 @@
               <span>Refresh</span>
             </button>
           </div>
+        </div>
+
+        <!-- Collection / Category Filter Pills -->
+        <div id="library-category-bar" class="flex items-center space-x-2 pt-3 pb-1 overflow-x-auto no-scrollbar">
+          <button onclick="selectCategoryFilter(null)" class="category-pill active px-3 py-1 rounded-full text-xs font-semibold bg-emerald-600 text-white shadow-sm transition">All</button>
         </div>
 
         <!-- Files Grid Container -->
@@ -557,6 +658,53 @@
           </button>
           <button id="confirm-btn-ok" onclick="closeConfirmModal(true)" class="px-3.5 py-1.5 rounded-lg text-xs font-medium text-white bg-rose-600 hover:bg-rose-500 transition">
             Confirm
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= BROWSER BOOKMARKLET MODAL ================= -->
+  <div id="bookmarklet-modal" class="fixed inset-0 z-50 hidden modal-backdrop-solid flex items-center justify-center p-3 sm:p-4">
+    <div class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-xl w-full max-w-lg overflow-hidden shadow-2xl">
+      <div class="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-800/40">
+        <div class="flex items-center space-x-2">
+          <i data-lucide="bookmark" class="w-4 h-4 text-emerald-600 dark:text-emerald-400"></i>
+          <h3 class="text-sm font-semibold text-slate-900 dark:text-white">1-Click Browser Bookmarklet</h3>
+        </div>
+        <button onclick="closeBookmarkletModal()" class="p-1 rounded text-slate-400 hover:text-slate-600 dark:hover:text-white">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+
+      <div class="p-5 space-y-4 text-xs text-slate-600 dark:text-slate-300">
+        <p>Send any online video or stream straight into Viddor directly from Chrome, Firefox, Safari, Edge, or Brave in a single click:</p>
+
+        <!-- Draggable Button -->
+        <div class="p-4 rounded-xl bg-slate-100 dark:bg-slate-800 border-2 border-dashed border-emerald-500/40 flex flex-col items-center justify-center space-y-2">
+          <span class="text-[11px] text-slate-500 dark:text-slate-400">Drag this button to your Bookmarks Bar:</span>
+          <a id="bookmarklet-button" href="javascript:(function(){var%20u=encodeURIComponent(window.location.href);window.open('http://'+window.location.host+'/?url='+u,'_blank');})();" onclick="return false;" class="px-4 py-2 rounded-lg font-semibold text-white bg-emerald-600 hover:bg-emerald-500 shadow-md cursor-grab flex items-center space-x-2">
+            <i data-lucide="download" class="w-4 h-4"></i>
+            <span>Send to Viddor</span>
+          </a>
+        </div>
+
+        <div class="space-y-1.5 pt-1">
+          <p class="font-semibold text-slate-800 dark:text-slate-200">How to use:</p>
+          <ol class="list-decimal pl-5 space-y-1 text-slate-500 dark:text-slate-400">
+            <li>Ensure your browser bookmarks bar is visible (<kbd class="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 font-mono text-[10px]">Ctrl+Shift+B</kbd> or <kbd class="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 font-mono text-[10px]">Cmd+Shift+B</kbd>).</li>
+            <li>Drag and drop the green button above into your bookmarks bar.</li>
+            <li>When browsing any video page, click the bookmarklet to open Viddor with the URL loaded instantly.</li>
+          </ol>
+        </div>
+
+        <div class="pt-2 flex justify-between items-center border-t border-slate-200 dark:border-slate-800">
+          <button onclick="copyBookmarkletCode()" class="text-xs text-emerald-600 dark:text-emerald-400 hover:underline flex items-center space-x-1">
+            <i data-lucide="copy" class="w-3.5 h-3.5"></i>
+            <span>Copy Bookmarklet JavaScript</span>
+          </button>
+          <button onclick="closeBookmarkletModal()" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white">
+            Close
           </button>
         </div>
       </div>

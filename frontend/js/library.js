@@ -1,6 +1,7 @@
 // Viddor Media Library & In-Browser Player
 
 let libraryFiles = [];
+let selectedCategoryFilter = null;
 
 async function loadLibrary(manual = false) {
   const icon = document.getElementById("library-refresh-icon");
@@ -10,7 +11,8 @@ async function loadLibrary(manual = false) {
     const res = await fetch('/api/files');
     const data = await res.json();
     libraryFiles = data.files || [];
-    renderLibrary(libraryFiles);
+    renderCategoryPills(libraryFiles);
+    filterLibrary();
 
     const badge = document.getElementById("badge-library-count");
     const mobileBadge = document.getElementById("badge-mobile-library");
@@ -38,13 +40,73 @@ async function loadLibrary(manual = false) {
   }
 }
 
-function filterLibrary() {
-  const query = (document.getElementById("library-search")?.value || "").toLowerCase().trim();
-  if (!query) {
-    renderLibrary(libraryFiles);
+function renderCategoryPills(files) {
+  const bar = document.getElementById("library-category-bar");
+  if (!bar) return;
+
+  const categories = {};
+  let uncategorizedCount = 0;
+
+  files.forEach(f => {
+    if (f.category) {
+      categories[f.category] = (categories[f.category] || 0) + 1;
+    } else {
+      uncategorizedCount++;
+    }
+  });
+
+  const catNames = Object.keys(categories).sort();
+  if (catNames.length === 0) {
+    bar.innerHTML = '';
     return;
   }
-  const filtered = libraryFiles.filter(f => f.name.toLowerCase().includes(query));
+
+  let html = `
+    <button onclick="selectCategoryFilter(null)" class="category-pill ${selectedCategoryFilter === null ? 'active bg-emerald-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'} px-3 py-1 rounded-full text-xs font-semibold shadow-sm transition whitespace-nowrap">
+      All (${files.length})
+    </button>
+  `;
+
+  if (uncategorizedCount > 0) {
+    html += `
+      <button onclick="selectCategoryFilter('__uncategorized__')" class="category-pill ${selectedCategoryFilter === '__uncategorized__' ? 'active bg-emerald-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'} px-3 py-1 rounded-full text-xs font-semibold shadow-sm transition whitespace-nowrap">
+        General (${uncategorizedCount})
+      </button>
+    `;
+  }
+
+  catNames.forEach(cat => {
+    const isAct = selectedCategoryFilter === cat;
+    html += `
+      <button onclick="selectCategoryFilter('${cat.replace(/'/g, "\\'")}')" class="category-pill ${isAct ? 'active bg-emerald-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'} px-3 py-1 rounded-full text-xs font-semibold shadow-sm transition whitespace-nowrap">
+        ${cat} (${categories[cat]})
+      </button>
+    `;
+  });
+
+  bar.innerHTML = html;
+}
+
+function selectCategoryFilter(category) {
+  selectedCategoryFilter = category;
+  renderCategoryPills(libraryFiles);
+  filterLibrary();
+}
+
+function filterLibrary() {
+  const query = (document.getElementById("library-search")?.value || "").toLowerCase().trim();
+  let filtered = libraryFiles;
+
+  if (selectedCategoryFilter === '__uncategorized__') {
+    filtered = filtered.filter(f => !f.category);
+  } else if (selectedCategoryFilter !== null) {
+    filtered = filtered.filter(f => f.category === selectedCategoryFilter);
+  }
+
+  if (query) {
+    filtered = filtered.filter(f => f.name.toLowerCase().includes(query) || (f.category && f.category.toLowerCase().includes(query)));
+  }
+
   renderLibrary(filtered);
 }
 
@@ -92,7 +154,14 @@ function renderLibrary(files) {
         <!-- Info Area -->
         <div class="p-4 flex-1 flex flex-col justify-between space-y-3">
           <div>
-            <h4 class="text-xs font-semibold text-slate-900 dark:text-white line-clamp-2 leading-relaxed" title="${safeTitle}">${file.name}</h4>
+            <div class="flex items-start justify-between gap-2">
+              <h4 class="text-xs font-semibold text-slate-900 dark:text-white line-clamp-2 leading-relaxed" title="${safeTitle}">${file.name}</h4>
+              ${file.category ? `
+                <span class="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[10px] font-medium font-mono uppercase flex-shrink-0">
+                  ${file.category}
+                </span>
+              ` : ''}
+            </div>
             <div class="flex items-center space-x-1.5 text-[11px] text-slate-500 mt-1.5 font-mono">
               <i data-lucide="calendar" class="w-3 h-3"></i>
               <span>${file.modified}</span>
