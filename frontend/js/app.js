@@ -874,6 +874,15 @@ function handleDeepLinkQuery() {
     if (input) {
       input.value = decodeURIComponent(targetUrl);
       showToast("Link ingested from browser bookmarklet", "info");
+
+      // Clean query string from browser address bar immediately so subsequent reloads don't re-ingest!
+      try {
+        const cleanUrl = window.location.pathname + window.location.hash;
+        window.history.replaceState({}, document.title, cleanUrl);
+      } catch (e) {
+        console.warn("Could not clean url query param:", e);
+      }
+
       // Auto-trigger inspection for instant preview
       setTimeout(() => {
         inspectCurrentUrl();

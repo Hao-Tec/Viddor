@@ -381,6 +381,11 @@ async def create_category(req: CategoryCreateRequest):
     if not safe_name:
         raise HTTPException(status_code=400, detail="Invalid folder name")
     
+    # Check if folder already exists (case-insensitive check against disk)
+    for item in DOWNLOAD_DIR.iterdir():
+        if item.is_dir() and item.name.lower() == safe_name.lower():
+            raise HTTPException(status_code=409, detail=f"Collection folder '{item.name}' already exists.")
+
     cat_dir = DOWNLOAD_DIR / safe_name
     cat_dir.mkdir(parents=True, exist_ok=True)
     return {"success": True, "category": safe_name}
