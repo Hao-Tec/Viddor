@@ -47,20 +47,19 @@ function showToast(message, type = 'info') {
   }
 
   toast.innerHTML = `
-    <div class="flex items-center space-x-1.5">
-      <i data-lucide="${type === 'error' ? 'alert-circle' : type === 'success' ? 'check-circle' : 'info'}" class="w-3.5 h-3.5 flex-shrink-0"></i>
-      <span class="truncate">${message}</span>
-    </div>
+    <i data-lucide="${type === 'error' ? 'alert-circle' : type === 'success' ? 'check-circle' : 'info'}" class="w-4 h-4 mt-0.5 flex-shrink-0"></i>
+    <div class="flex-1 min-w-0 leading-snug">${message}</div>
   `;
 
   container.appendChild(toast);
-  if (window.lucide) lucide.createIcons();
+  if (window.lucide) lucide.createIcons({ root: toast });
 
+  const duration = type === 'error' ? 4000 : 2500;
   toastTimeout = setTimeout(() => {
     toast.style.opacity = '0';
     toast.style.transform = 'translateY(-12px)';
     setTimeout(() => toast.remove(), 200);
-  }, 2200);
+  }, duration);
 }
 
 function showConfirm(options) {
@@ -205,8 +204,8 @@ async function pasteFromClipboard() {
 
 // ================= DOWNLOAD SUBMISSION =================
 
-async function handleDownloadSubmit(event) {
-  event.preventDefault();
+async function handleDownloadSubmit(event, bypassDuplicateCheck = false) {
+  if (event && event.preventDefault) event.preventDefault();
 
   let urls = [];
   if (currentMode === 'batch') {
@@ -220,6 +219,33 @@ async function handleDownloadSubmit(event) {
   if (urls.length === 0) {
     showToast("Please enter at least one valid video URL", "error");
     return;
+  }
+
+  // Accurate Duplicate Check against existing disk storage
+  if (!bypassDuplicateCheck) {
+    try {
+      const dupRes = await fetch('/api/check-duplicate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ urls: urls })
+      });
+      const dupData = await dupRes.json();
+      if (dupData.has_duplicates && dupData.duplicates.length > 0) {
+        const firstDup = dupData.duplicates[0];
+        showConfirm({
+          title: 'Duplicate File Found on Disk',
+          message: `This video was already downloaded and is currently stored on disk:\n\n"${firstDup.filename}" (${firstDup.size_str})\nSaved in: ${firstDup.category || 'Downloads'}\n\nDo you want to download a duplicate copy anyway?`,
+          okText: 'Download Duplicate',
+          okColor: 'emerald',
+          onConfirm: () => {
+            handleDownloadSubmit(null, true);
+          }
+        });
+        return;
+      }
+    } catch (e) {
+      console.warn("Duplicate check failed to reach server:", e);
+    }
   }
 
   const quality = document.getElementById('select-quality')?.value || 'best';
@@ -598,8 +624,76 @@ function renderInspectionCard(data) {
     }
   }
 
+  // Handle Multi-Stream Detection on page
+  const multiContainer = document.getElementById('inspect-multi-streams');
+  const multiList = document.getElementById('inspect-multi-streams-list');
+  if (multiContainer && multiList) {
+    if (data.has_multiple_streams && data.detected_streams && data.detected_streams.length > 1) {
+      multiContainer.classList.remove('hidden');
+      multiList.innerHTML = data.detected_streams.map(s => `
+        <button type="button" onclick="selectDetectedStream('${encodeURIComponent(s.url)}')" class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:border-emerald-500 hover:text-emerald-500 text-slate-800 dark:text-slate-200 text-left transition flex items-center justify-between gap-2 shadow-sm">
+          <span class="truncate flex items-center space-x-1.5">
+            <i data-lucide="${s.media_type === 'hls' ? 'play-circle' : 'video'}" class="w-3.5 h-3.5 text-emerald-500 flex-shrink-0"></i>
+            <span class="truncate">${s.title}</span>
+          </span>
+          <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 uppercase">${s.media_type}</span>
+        </button>
+      `).join('');
+      if (window.lucide) lucide.createIcons({ root: multiContainer });
+    } else {
+      multiContainer.classList.add('hidden');
+      multiList.innerHTML = '';
+    }
+  }
+
   card.classList.remove('hidden');
   if (window.lucide) lucide.createIcons();
+}
+
+function selectDetectedStream(encodedUrl) {
+  const url = decodeURIComponent(encodedUrl);
+  const input = document.getElementById('input-url');
+  if (input) input.value = url;
+  showToast("Selected stream loaded into input", "info");
+  inspectCurrentUrl();
+}
+
+async function promptCreateCategory() {
+  const name = prompt("Enter new collection folder name (e.g. Courses, Music, Movies, Lectures):");
+  if (!name || !name.trim()) return;
+
+  try {
+    const res = await fetch('/api/categories', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: name.trim() })
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      showToast(`Created collection folder: "${data.category}"`, "success");
+      const catInput = document.getElementById('input-category');
+      if (catInput) catInput.value = data.category;
+      loadCategoriesList();
+      loadLibrary();
+    } else {
+      showToast(data.detail || "Failed to create folder", "error");
+    }
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+async function loadCategoriesList() {
+  try {
+    const res = await fetch('/api/categories');
+    const data = await res.json();
+    const datalist = document.getElementById('category-datalist');
+    if (datalist && data.categories) {
+      datalist.innerHTML = data.categories.map(c => `<option value="${c}"></option>`).join('');
+    }
+  } catch (e) {
+    console.warn("Could not load categories list:", e);
+  }
 }
 
 function selectInspectedFormat(f) {
@@ -697,6 +791,7 @@ document.addEventListener("DOMContentLoaded", () => {
   loadCookiesStatus();
   loadLibrary();
   loadStorage();
+  loadCategoriesList();
   handleDeepLinkQuery();
 
   setInterval(loadStorage, 30000);

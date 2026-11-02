@@ -87,6 +87,13 @@ class MediaFormatInfo(BaseModel):
     tbr: Optional[float] = None
     note: Optional[str] = None
 
+class DetectedStream(BaseModel):
+    index: int
+    url: str
+    title: str
+    media_type: str  # hls, video, audio, embed
+    note: Optional[str] = None
+
 class InspectResponse(BaseModel):
     id: str
     url: str
@@ -101,3 +108,24 @@ class InspectResponse(BaseModel):
     is_playlist: bool = False
     playlist_count: Optional[int] = None
     formats: List[MediaFormatInfo] = []
+    has_multiple_streams: bool = False
+    detected_streams: List[DetectedStream] = []
+
+class CategoryCreateRequest(BaseModel):
+    name: str
+
+class DuplicateCheckRequest(BaseModel):
+    urls: List[str]
+
+class ExistingFileInfo(BaseModel):
+    filename: str
+    filepath: str
+    relative_path: str
+    size_str: str
+    modified: str
+    category: Optional[str] = None
+    original_url: Optional[str] = None
+
+class DuplicateCheckResponse(BaseModel):
+    has_duplicates: bool
+    duplicates: List[ExistingFileInfo] = []

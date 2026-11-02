@@ -185,6 +185,15 @@
                   <span class="text-[11px] font-medium text-slate-600 dark:text-slate-400 block mb-1">Available Profiles (Click to preselect):</span>
                   <div id="inspect-formats-pills" class="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto"></div>
                 </div>
+
+                <!-- Multi-Video Streams on Page Section -->
+                <div id="inspect-multi-streams" class="hidden mt-3 pt-3 border-t border-emerald-500/20">
+                  <span class="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 flex items-center space-x-1 mb-1.5">
+                    <i data-lucide="layers" class="w-3.5 h-3.5"></i>
+                    <span>Multiple Media Streams Detected on Page:</span>
+                  </span>
+                  <div id="inspect-multi-streams-list" class="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-36 overflow-y-auto pr-1"></div>
+                </div>
               </div>
             </div>
           </div>
@@ -235,7 +244,13 @@
 
             <!-- Collection / Subfolder Routing -->
             <div>
-              <label class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Subfolder / Collection</label>
+              <div class="flex items-center justify-between mb-1.5">
+                <label class="block text-xs font-medium text-slate-700 dark:text-slate-300">Subfolder / Collection</label>
+                <button type="button" onclick="promptCreateCategory()" class="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline flex items-center space-x-1" title="Create new subfolder on disk">
+                  <i data-lucide="folder-plus" class="w-3 h-3"></i>
+                  <span>+ Folder</span>
+                </button>
+              </div>
               <input type="text" id="input-category" list="category-datalist" placeholder="e.g. Courses, Music, Movies" class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-emerald-500 font-sans">
               <datalist id="category-datalist">
                 <option value="Courses"></option>

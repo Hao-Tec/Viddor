@@ -77,12 +77,15 @@ def sanitize_media_container(file_path: Path) -> bool:
         pass
     return False
 
-async def extract_embedded_media_url(page_url: str, referer: Optional[str] = None) -> Optional[dict]:
+async def extract_page_media_streams(page_url: str, referer: Optional[str] = None) -> List[dict]:
     """
-    Scrapes an HTML webpage for direct video sources (<source src="...">, <video src="...">, .m3u8, .mkv)
-    when standard yt-dlp extractors fail on client-side or generic embed portals (like VidNest, Vidcore, Streamflix).
+    Scrapes an HTML webpage for ALL embedded media sources (<video>, <source>, iframes, direct .m3u8/.mp4).
+    Returns list of dicts: [{"url": ..., "title": ..., "media_type": ..., "referer": ...}]
     """
+    streams = []
+    seen_urls = set()
     try:
+        from urllib.parse import urljoin, urlparse, unquote
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
@@ -102,19 +105,55 @@ async def extract_embedded_media_url(page_url: str, referer: Optional[str] = Non
         
         html = await loop.run_in_executor(None, _fetch)
 
-        # 1. Regex search for <source src="..." or <video src="..."
-        src_match = re.search(r'<(?:source|video)[^>]+src=["\']([^"\']+\.(?:mkv|mp4|webm|m3u8)[^"\']*)["\']', html, re.IGNORECASE)
-        if src_match:
-            media_url = src_match.group(1)
-            return {"url": urljoin(page_url, media_url), "referer": page_url}
+        # 1. Regex find all <video> or <source> tags
+        for m in re.finditer(r'<(?:source|video)[^>]+src=["\']([^"\']+\.(?:mkv|mp4|webm|m3u8)[^"\']*)["\']', html, re.IGNORECASE):
+            raw = m.group(1).strip()
+            full_url = urljoin(page_url, raw)
+            if full_url not in seen_urls:
+                seen_urls.add(full_url)
+                mtype = "hls" if ".m3u8" in full_url.lower() else "video"
+                fname = Path(urlparse(full_url).path).name or f"Stream {len(streams) + 1}"
+                streams.append({
+                    "url": full_url,
+                    "title": unquote(fname),
+                    "media_type": mtype,
+                    "referer": page_url
+                })
 
-        # 2. Search for any direct .m3u8 or .mkv or .mp4 URL in page scripts or JSON data
-        m3u8_match = re.search(r'["\'](https?://[^"\']+\.(?:m3u8|mkv|mp4)[^"\']*)["\']', html, re.IGNORECASE)
-        if m3u8_match:
-            return {"url": m3u8_match.group(1), "referer": page_url}
+        # 2. Regex find all video iframe embeds (YouTube, Vimeo, Dailymotion, Bilibili)
+        for m in re.finditer(r'<iframe[^>]+src=["\']([^"\']*(?:youtube|vimeo|dailymotion|bilibili|player)[^"\']*)["\']', html, re.IGNORECASE):
+            raw = m.group(1).strip()
+            if raw.startswith("//"):
+                raw = "https:" + raw
+            full_url = urljoin(page_url, raw)
+            if full_url not in seen_urls:
+                seen_urls.add(full_url)
+                streams.append({
+                    "url": full_url,
+                    "title": f"Embedded Player ({urlparse(full_url).netloc})",
+                    "media_type": "embed",
+                    "referer": page_url
+                })
+
+        # 3. Find any inline direct .m3u8 manifests in page scripts
+        for m in re.finditer(r'["\'](https?://[^"\']+\.(?:m3u8)[^"\']*)["\']', html, re.IGNORECASE):
+            full_url = m.group(1).strip()
+            if full_url not in seen_urls:
+                seen_urls.add(full_url)
+                fname = Path(urlparse(full_url).path).stem or f"HLS Stream {len(streams) + 1}"
+                streams.append({
+                    "url": full_url,
+                    "title": unquote(fname),
+                    "media_type": "hls",
+                    "referer": page_url
+                })
     except Exception:
         pass
-    return None
+    return streams
+
+async def extract_embedded_media_url(page_url: str, referer: Optional[str] = None) -> Optional[dict]:
+    streams = await extract_page_media_streams(page_url, referer)
+    return streams[0] if streams else None
 
 def extract_clean_error_message(lines: List[str], exit_code: int) -> str:
     """

@@ -13,8 +13,14 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from .config import DOWNLOAD_DIR, PORT, HOST, COOKIES_FILE
-from .models import DownloadRequest, InspectRequest, InspectResponse, MediaFormatInfo
-from .downloader import manager, sanitize_media_container, extract_embedded_media_url
+from .models import (
+    DownloadRequest, InspectRequest, InspectResponse, MediaFormatInfo, DetectedStream,
+    CategoryCreateRequest, DuplicateCheckRequest, DuplicateCheckResponse, ExistingFileInfo
+)
+from .downloader import (
+    manager, sanitize_media_container, extract_embedded_media_url,
+    extract_page_media_streams, extract_clean_error_message
+)
 from .storage import get_storage_info, list_downloaded_files, delete_downloaded_file, cleanup_trash_files, format_bytes
 from .cookies import get_cookies_status, save_cookies_text, delete_cookies
 
@@ -54,6 +60,7 @@ def _inspect_sync(url: str, cookies_enabled: bool, player_client: str = "default
         xt = xt_list[0].replace("urn:btih:", "")
         return {
             "id": xt,
+            "url": url,
             "title": title,
             "uploader": "BitTorrent Swarm",
             "channel": "P2P Network",
@@ -68,12 +75,24 @@ def _inspect_sync(url: str, cookies_enabled: bool, player_client: str = "default
             }]
         }
 
+    # If YouTube URL contains both v= and &list=, strip list= so single video inspection doesn't fail on private playlist items
+    clean_url = url
+    if ("youtube.com" in url or "youtu.be" in url) and ("v=" in url or "youtu.be/" in url) and "&list=" in url:
+        from urllib.parse import urlparse, parse_qs, urlencode, urlunparse
+        parsed = urlparse(url)
+        qs = parse_qs(parsed.query)
+        if "v" in qs:
+            qs.pop("list", None)
+            qs.pop("index", None)
+            clean_url = urlunparse(parsed._replace(query=urlencode(qs, doseq=True)))
+
     import yt_dlp
     ydl_opts = {
         'skip_download': True,
         'quiet': True,
         'no_warnings': True,
         'extract_flat': False,
+        'noplaylist': True,
         'socket_timeout': 15,
         'user_agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36',
     }
@@ -87,7 +106,7 @@ def _inspect_sync(url: str, cookies_enabled: bool, player_client: str = "default
         ydl_opts['extractor_args'] = {'youtube': {'player_client': ['android', 'web']}}
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        return ydl.extract_info(url, download=False)
+        return ydl.extract_info(clean_url, download=False)
 
 @app.post("/api/download")
 async def start_download(req: DownloadRequest):
@@ -96,6 +115,73 @@ async def start_download(req: DownloadRequest):
     job_ids = await manager.add_jobs(req)
     return {"success": True, "job_ids": job_ids, "count": len(job_ids)}
 
+@app.post("/api/check-duplicate", response_model=DuplicateCheckResponse)
+async def check_duplicate_download(req: DuplicateCheckRequest):
+    if not req.urls:
+        return DuplicateCheckResponse(has_duplicates=False, duplicates=[])
+    
+    current_files = list_downloaded_files()
+    duplicates: List[ExistingFileInfo] = []
+
+    for url in req.urls:
+        target_url = url.strip()
+        if not target_url:
+            continue
+        
+        # 1. Check if URL matches any completed job where file still exists on disk
+        for job in manager.jobs.values():
+            if job.url == target_url and job.status == "completed" and job.filepath:
+                fp = Path(job.filepath)
+                if fp.exists() and fp.is_file():
+                    stat = fp.stat()
+                    try:
+                        rel = fp.relative_to(DOWNLOAD_DIR).as_posix()
+                    except ValueError:
+                        rel = fp.name
+                    cat = fp.parent.name if fp.parent != DOWNLOAD_DIR else None
+                    if not any(d.filepath == str(fp) for d in duplicates):
+                        duplicates.append(ExistingFileInfo(
+                            filename=fp.name,
+                            filepath=str(fp),
+                            relative_path=rel,
+                            size_str=format_bytes(stat.st_size),
+                            modified=datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+                            category=cat,
+                            original_url=target_url
+                        ))
+                    break
+
+        # 2. Check if YouTube video ID is contained in existing file stems on disk
+        if ("youtube.com" in target_url or "youtu.be" in target_url):
+            from urllib.parse import urlparse, parse_qs
+            v_id = None
+            if "youtu.be/" in target_url:
+                v_id = target_url.split("youtu.be/")[1].split("?")[0].split("&")[0]
+            elif "v=" in target_url:
+                qs = parse_qs(urlparse(target_url).query)
+                v_id = qs.get("v", [None])[0]
+            
+            if v_id and len(v_id) >= 6:
+                for file_item in current_files:
+                    if f"[{v_id}]" in file_item.name or v_id in file_item.name:
+                        full_p = DOWNLOAD_DIR / file_item.relative_path
+                        if full_p.exists() and full_p.is_file():
+                            if not any(d.filename == file_item.name for d in duplicates):
+                                duplicates.append(ExistingFileInfo(
+                                    filename=file_item.name,
+                                    filepath=str(full_p),
+                                    relative_path=file_item.relative_path,
+                                    size_str=file_item.size_str,
+                                    modified=file_item.modified,
+                                    category=file_item.category,
+                                    original_url=target_url
+                                ))
+
+    return DuplicateCheckResponse(
+        has_duplicates=len(duplicates) > 0,
+        duplicates=duplicates
+    )
+
 @app.post("/api/inspect", response_model=InspectResponse)
 async def inspect_url(req: InspectRequest):
     target_url = req.url.strip() if req.url else ""
@@ -103,31 +189,30 @@ async def inspect_url(req: InspectRequest):
         raise HTTPException(status_code=400, detail="No URL provided for inspection")
     
     info = None
+    detected_page_streams = []
+
+    # Check for multiple embedded media streams on generic web pages
+    if not target_url.startswith("magnet:?") and not any(k in target_url for k in ["youtube.com", "youtu.be", "tiktok.com", "instagram.com"]):
+        try:
+            detected_page_streams = await extract_page_media_streams(target_url)
+        except Exception:
+            pass
+
     try:
         info = await asyncio.to_thread(_inspect_sync, target_url, req.cookies_enabled, req.player_client or "default")
     except Exception as e:
-        err_msg = str(e)
+        raw_err = str(e)
         # Attempt embed scraping if yt-dlp reports unsupported URL
-        if "Unsupported URL" in err_msg:
-            scraped = await extract_embedded_media_url(target_url)
-            if scraped and scraped.get("url"):
-                try:
-                    info = await asyncio.to_thread(_inspect_sync, scraped["url"], req.cookies_enabled, req.player_client or "default")
-                except Exception:
-                    pass
-            if not info:
-                err_msg = (
-                    "Unsupported web page. For client-side embedded video players (like Vidcore or Streamflix), "
-                    "open browser DevTools -> Network, filter by '.m3u8' or '.mp4', and paste that direct stream URL "
-                    "with this page as the Custom Referer."
-                )
+        if "Unsupported URL" in raw_err and detected_page_streams:
+            first_stream = detected_page_streams[0]
+            try:
+                info = await asyncio.to_thread(_inspect_sync, first_stream["url"], req.cookies_enabled, req.player_client or "default")
+            except Exception:
+                pass
 
         if not info:
-            if "HTTP Error 429" in err_msg:
-                err_msg = "Platform rate limit reached (HTTP 429). Please wait or update cookies."
-            elif "Sign in to confirm" in err_msg:
-                err_msg = "Site authentication required. Please save active session cookies in the Cookies tab."
-            raise HTTPException(status_code=400, detail=f"Inspection failed: {err_msg}")
+            clean_diag = extract_clean_error_message([raw_err], exit_code=1)
+            raise HTTPException(status_code=400, detail=clean_diag)
     
     if not info:
         raise HTTPException(status_code=404, detail="No stream or metadata could be extracted")
@@ -173,9 +258,20 @@ async def inspect_url(req: InspectRequest):
                 note=str(note) if note else None
             ))
 
+    detected_items = []
+    if len(detected_page_streams) > 1:
+        for idx, s in enumerate(detected_page_streams):
+            detected_items.append(DetectedStream(
+                index=idx + 1,
+                url=s["url"],
+                title=s.get("title", f"Video {idx + 1}"),
+                media_type=s.get("media_type", "video"),
+                note=s.get("media_type", "").upper()
+            ))
+
     return InspectResponse(
         id=str(info.get("id", "")),
-        url=req.url.strip(),
+        url=target_url,
         title=str(info.get("title", "Unknown Title")),
         uploader=info.get("uploader") or info.get("creator") or info.get("channel"),
         channel=info.get("channel"),
@@ -186,7 +282,9 @@ async def inspect_url(req: InspectRequest):
         extractor=info.get("extractor_key") or info.get("extractor"),
         is_playlist=info.get("_type") == "playlist",
         playlist_count=len(info.get("entries", [])) if info.get("_type") == "playlist" else None,
-        formats=clean_formats[:20]
+        formats=clean_formats[:20],
+        has_multiple_streams=len(detected_items) > 1,
+        detected_streams=detected_items
     )
 
 @app.get("/api/queue")
@@ -244,8 +342,25 @@ async def get_files():
 @app.get("/api/categories")
 async def get_categories():
     files = list_downloaded_files()
-    cats = sorted(list({f.category for f in files if f.category}))
-    return {"categories": cats}
+    disk_cats = {f.category for f in files if f.category}
+    # Also discover any empty subdirectories in DOWNLOAD_DIR
+    for item in DOWNLOAD_DIR.iterdir():
+        if item.is_dir() and not item.name.startswith("."):
+            disk_cats.add(item.name)
+    return {"categories": sorted(list(disk_cats))}
+
+@app.post("/api/categories")
+async def create_category(req: CategoryCreateRequest):
+    raw_name = req.name.strip()
+    if not raw_name:
+        raise HTTPException(status_code=400, detail="Folder name cannot be empty")
+    safe_name = "".join(c for c in raw_name if c.isalnum() or c in (' ', '_', '-')).strip()
+    if not safe_name:
+        raise HTTPException(status_code=400, detail="Invalid folder name")
+    
+    cat_dir = DOWNLOAD_DIR / safe_name
+    cat_dir.mkdir(parents=True, exist_ok=True)
+    return {"success": True, "category": safe_name}
 
 @app.delete("/api/files")
 async def delete_file(path: str):

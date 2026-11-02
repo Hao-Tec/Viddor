@@ -84,7 +84,15 @@ function renderCategoryPills(files) {
     `;
   });
 
+  html += `
+    <button onclick="promptCreateCategory()" class="px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-emerald-600 dark:text-emerald-400 border border-dashed border-emerald-500/40 flex items-center space-x-1 flex-shrink-0 whitespace-nowrap transition" title="Create new collection folder">
+      <i data-lucide="folder-plus" class="w-3 h-3"></i>
+      <span>+ Folder</span>
+    </button>
+  `;
+
   bar.innerHTML = html;
+  if (window.lucide) lucide.createIcons({ root: bar });
 }
 
 function selectCategoryFilter(category) {
