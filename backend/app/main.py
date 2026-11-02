@@ -230,26 +230,35 @@ async def inspect_url(req: InspectRequest):
 
     for f in reversed(raw_formats):
         fid = str(f.get("format_id", ""))
-        ext = f.get("ext", "mp4")
+        ext = str(f.get("ext", "mp4")).lower()
         height = f.get("height")
         width = f.get("width")
-        res = f"{width}x{height}" if width and height else (f"{height}p" if height else f.get("format_note", "audio"))
         vcodec = f.get("vcodec", "none")
         acodec = f.get("acodec", "none")
+        note = f.get("format_note") or f.get("resolution") or ""
+
+        # Filter out MHTML storyboards and non-media formats
+        if ext in ["mhtml", "json", "none"] or "storyboard" in str(note).lower() or fid.startswith("sb"):
+            continue
+        if vcodec == "none" and acodec == "none":
+            continue
+
+        h_val = int(height) if height and str(height).isdigit() else (int(height) if isinstance(height, (int, float)) else None)
+        res = f"{h_val}p" if h_val else (f"{width}x{height}" if width and height else f.get("format_note", "audio"))
         fps = f.get("fps")
         tbr = f.get("tbr")
-        note = f.get("format_note") or f.get("resolution") or ""
 
         fsize = f.get("filesize") or f.get("filesize_approx")
         fsize_str = format_bytes(fsize) if fsize else None
 
-        key = (height, ext) if height else (ext, acodec)
+        key = (h_val, ext) if h_val else (ext, acodec)
         if key not in seen_res:
             seen_res.add(key)
             clean_formats.append(MediaFormatInfo(
                 format_id=fid,
                 ext=ext,
                 resolution=str(res),
+                height=h_val,
                 vcodec=str(vcodec) if vcodec != "none" else None,
                 acodec=str(acodec) if acodec != "none" else None,
                 filesize_str=fsize_str,
@@ -337,7 +346,14 @@ async def cleanup_storage():
 @app.get("/api/files")
 async def get_files():
     files = list_downloaded_files()
-    return {"files": [f.model_dump() for f in files]}
+    return JSONResponse(
+        content={"files": [f.model_dump() for f in files]},
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Pragma": "no-cache",
+            "Expires": "0"
+        }
+    )
 
 @app.get("/api/categories")
 async def get_categories():
@@ -347,7 +363,14 @@ async def get_categories():
     for item in DOWNLOAD_DIR.iterdir():
         if item.is_dir() and not item.name.startswith("."):
             disk_cats.add(item.name)
-    return {"categories": sorted(list(disk_cats))}
+    return JSONResponse(
+        content={"categories": sorted(list(disk_cats))},
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Pragma": "no-cache",
+            "Expires": "0"
+        }
+    )
 
 @app.post("/api/categories")
 async def create_category(req: CategoryCreateRequest):

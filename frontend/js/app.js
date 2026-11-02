@@ -277,7 +277,8 @@ async function handleDownloadSubmit(event, bypassDuplicateCheck = false) {
     start_time: start_time,
     end_time: end_time,
     custom_referer: custom_referer,
-    cookies_enabled: true
+    cookies_enabled: true,
+    allow_duplicate: bypassDuplicateCheck
   };
 
   const btnSubmit = document.getElementById('btn-submit');
@@ -613,10 +614,10 @@ function renderInspectionCard(data) {
         const pill = document.createElement('button');
         pill.type = 'button';
         pill.className = 'px-2 py-1 rounded text-[11px] font-mono bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:border-emerald-500 hover:text-emerald-500 transition text-slate-700 dark:text-slate-300 flex items-center space-x-1';
-        const label = `${f.resolution || f.ext.toUpperCase()} ${f.ext.toUpperCase()}${f.filesize_str ? ' (' + f.filesize_str + ')' : ''}`;
+        const label = `${f.resolution || (f.height ? f.height + 'p' : f.ext.toUpperCase())} ${f.ext.toUpperCase()}${f.filesize_str ? ' (' + f.filesize_str + ')' : ''}`;
         pill.textContent = label;
         pill.title = `Codecs: ${f.vcodec || 'none'}/${f.acodec || 'none'}`;
-        pill.onclick = () => selectInspectedFormat(f);
+        pill.onclick = () => selectInspectedFormat(f, pill);
         formatsContainer.appendChild(pill);
       });
     } else {
@@ -658,21 +659,54 @@ function selectDetectedStream(encodedUrl) {
   inspectCurrentUrl();
 }
 
-async function promptCreateCategory() {
-  const name = prompt("Enter new collection folder name (e.g. Courses, Music, Movies, Lectures):");
-  if (!name || !name.trim()) return;
+// ================= CUSTOM FOLDER / CATEGORY CREATION MODAL =================
+
+function openCreateFolderModal() {
+  const modal = document.getElementById('folder-modal');
+  const input = document.getElementById('folder-modal-input');
+  if (modal) {
+    modal.classList.remove('hidden');
+    if (input) {
+      input.value = '';
+      setTimeout(() => input.focus(), 60);
+    }
+  }
+}
+
+function closeFolderModal() {
+  const modal = document.getElementById('folder-modal');
+  if (modal) modal.classList.add('hidden');
+}
+
+async function handleCreateFolderSubmit(e) {
+  if (e && e.preventDefault) e.preventDefault();
+  const input = document.getElementById('folder-modal-input');
+  const name = input?.value.trim();
+  if (!name) {
+    showToast("Please enter a collection folder name", "error");
+    return;
+  }
+
+  const btn = document.getElementById('folder-modal-btn-submit');
+  const origHtml = btn ? btn.innerHTML : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i><span>Creating...</span>`;
+    if (window.lucide) lucide.createIcons({ root: btn });
+  }
 
   try {
     const res = await fetch('/api/categories', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: name.trim() })
+      body: JSON.stringify({ name: name })
     });
     const data = await res.json();
     if (res.ok && data.success) {
       showToast(`Created collection folder: "${data.category}"`, "success");
       const catInput = document.getElementById('input-category');
       if (catInput) catInput.value = data.category;
+      closeFolderModal();
       loadCategoriesList();
       loadLibrary();
     } else {
@@ -680,7 +714,18 @@ async function promptCreateCategory() {
     }
   } catch (err) {
     showToast(err.message, "error");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = origHtml;
+      if (window.lucide) lucide.createIcons({ root: btn });
+    }
   }
+}
+
+// Backward compatibility alias
+function promptCreateCategory() {
+  openCreateFolderModal();
 }
 
 async function loadCategoriesList() {
@@ -696,36 +741,92 @@ async function loadCategoriesList() {
   }
 }
 
-function selectInspectedFormat(f) {
+function selectInspectedFormat(f, btnElement) {
   const qualitySelect = document.getElementById('select-quality');
   const formatSelect = document.getElementById('select-format');
 
-  if (f.resolution && f.resolution.includes('p')) {
-    const height = f.resolution.replace('p', '');
+  // Determine numeric height if video
+  let height = null;
+  if (f.height) {
+    height = parseInt(f.height);
+  } else if (f.resolution) {
+    if (f.resolution.includes('x')) {
+      const parts = f.resolution.split('x');
+      height = parseInt(parts[1]);
+    } else if (f.resolution.includes('p')) {
+      height = parseInt(f.resolution.replace('p', ''));
+    }
+  }
+
+  const isAudioOnly = (!f.vcodec || f.vcodec === 'none') && f.acodec && f.acodec !== 'none';
+
+  if (isAudioOnly) {
     if (qualitySelect) {
-      if (['2160', '1440', '1080', '720', '480'].includes(height)) {
-        qualitySelect.value = height;
-      } else {
-        qualitySelect.value = 'best';
-      }
+      qualitySelect.value = (f.ext === 'm4a' || f.ext === 'aac') ? 'audio-m4a' : 'audio-mp3';
       onQualityChanged();
     }
-  } else if (!f.vcodec || f.vcodec === 'none') {
+  } else if (height && !isNaN(height)) {
     if (qualitySelect) {
-      qualitySelect.value = 'audio-mp3';
+      const hStr = height.toString();
+      let exists = false;
+      for (let opt of qualitySelect.options) {
+        if (opt.value === hStr) {
+          exists = true;
+          break;
+        }
+      }
+      if (!exists) {
+        const newOpt = document.createElement('option');
+        newOpt.value = hStr;
+        newOpt.textContent = `${height}p`;
+        let inserted = false;
+        for (let i = 0; i < qualitySelect.options.length; i++) {
+          const val = parseInt(qualitySelect.options[i].value);
+          if (!isNaN(val) && val < height) {
+            qualitySelect.insertBefore(newOpt, qualitySelect.options[i]);
+            inserted = true;
+            break;
+          }
+        }
+        if (!inserted) {
+          qualitySelect.appendChild(newOpt);
+        }
+      }
+      qualitySelect.value = hStr;
+      onQualityChanged();
+    }
+  } else {
+    if (qualitySelect) {
+      qualitySelect.value = 'best';
       onQualityChanged();
     }
   }
 
+  // Adjust container format
   if (formatSelect && f.ext) {
+    const extLower = f.ext.toLowerCase();
     for (let opt of formatSelect.options) {
-      if (opt.value === f.ext) {
-        formatSelect.value = f.ext;
+      if (opt.value.toLowerCase() === extLower) {
+        formatSelect.value = opt.value;
         break;
       }
     }
   }
-  showToast(`Preselected ${f.resolution || f.ext.toUpperCase()} (${f.ext})`, "info");
+
+  // Visually highlight active format pill
+  const allPills = document.querySelectorAll('#inspect-formats-pills button');
+  allPills.forEach(p => {
+    p.classList.remove('border-emerald-500', 'bg-emerald-500/15', 'dark:bg-emerald-500/25', 'text-emerald-700', 'dark:text-emerald-300', 'ring-1', 'ring-emerald-500');
+    p.classList.add('border-slate-300', 'dark:border-slate-700', 'text-slate-700', 'dark:text-slate-300');
+  });
+
+  if (btnElement) {
+    btnElement.classList.remove('border-slate-300', 'dark:border-slate-700', 'text-slate-700', 'dark:text-slate-300');
+    btnElement.classList.add('border-emerald-500', 'bg-emerald-500/15', 'dark:bg-emerald-500/25', 'text-emerald-700', 'dark:text-emerald-300', 'ring-1', 'ring-emerald-500');
+  }
+
+  const resLabel = height ? `${height}p` : (f.resolution || f.ext.toUpperCase());
+  showToast(`Preselected ${resLabel} (${f.ext.toUpperCase()})`, "info");
 }
 
 function closeInspectionCard() {

@@ -483,10 +483,14 @@ class DownloadManager:
         if req.category and req.category.strip():
             safe_cat = "".join(c for c in req.category.strip() if c.isalnum() or c in (' ', '_', '-')).strip()
             cat_dir = DOWNLOAD_DIR / safe_cat if safe_cat else DOWNLOAD_DIR
-            cat_dir.mkdir(parents=True, exist_ok=True)
-            output_tmpl = str(cat_dir / "%(title)s [%(id)s].%(ext)s")
         else:
-            output_tmpl = str(DOWNLOAD_DIR / "%(title)s [%(id)s].%(ext)s")
+            cat_dir = DOWNLOAD_DIR
+        cat_dir.mkdir(parents=True, exist_ok=True)
+
+        if getattr(req, "allow_duplicate", False):
+            output_tmpl = str(cat_dir / "%(title)s [%(id)s] (copy %(epoch)s).%(ext)s")
+        else:
+            output_tmpl = str(cat_dir / "%(title)s [%(id)s].%(ext)s")
         cmd.extend(["-o", output_tmpl])
 
         # Playlist mode: only download whole playlist if explicitly checked
@@ -498,8 +502,11 @@ class DownloadManager:
         # Fault tolerance: continue downloading other items if one has an error
         cmd.extend(["--ignore-errors", "--no-abort-on-error"])
 
-        # Resume partially downloaded files without corruption
-        cmd.append("--continue")
+        # Resume partially downloaded files without corruption (or fresh download for intentional duplicate copies)
+        if getattr(req, "allow_duplicate", False):
+            cmd.append("--no-continue")
+        else:
+            cmd.append("--continue")
 
         # Custom Referer / Origin header (for anti-hotlinking CDN streams like OpenResty / Cloudflare)
         if req.custom_referer and req.custom_referer.strip():

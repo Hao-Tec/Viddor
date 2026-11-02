@@ -17,6 +17,7 @@ class DownloadRequest(BaseModel):
     category: Optional[str] = Field(default=None, description="Optional subfolder / collection category name")
     sponsorblock_remove: bool = Field(default=False, description="Remove sponsored / promotional segments via SponsorBlock")
     embed_chapters: bool = Field(default=True, description="Embed chapter marks into video file")
+    allow_duplicate: bool = Field(default=False, description="Whether to allow downloading duplicate copy")
 
 class JobInfo(BaseModel):
     id: str
@@ -80,6 +81,7 @@ class MediaFormatInfo(BaseModel):
     format_id: str
     ext: str
     resolution: Optional[str] = None
+    height: Optional[int] = None
     vcodec: Optional[str] = None
     acodec: Optional[str] = None
     filesize_str: Optional[str] = None

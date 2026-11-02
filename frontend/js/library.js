@@ -8,7 +8,13 @@ async function loadLibrary(manual = false) {
   if (manual && icon) icon.classList.add("animate-spin");
 
   try {
-    const res = await fetch('/api/files');
+    const res = await fetch(`/api/files?_t=${Date.now()}`, {
+      cache: 'no-store',
+      headers: {
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        'Pragma': 'no-cache'
+      }
+    });
     const data = await res.json();
     libraryFiles = data.files || [];
     renderCategoryPills(libraryFiles);
@@ -57,7 +63,13 @@ function renderCategoryPills(files) {
 
   const catNames = Object.keys(categories).sort();
   if (catNames.length === 0) {
-    bar.innerHTML = '';
+    bar.innerHTML = `
+      <button onclick="promptCreateCategory()" class="px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-emerald-600 dark:text-emerald-400 border border-dashed border-emerald-500/40 flex items-center space-x-1 flex-shrink-0 whitespace-nowrap transition" title="Create new collection folder">
+        <i data-lucide="folder-plus" class="w-3 h-3"></i>
+        <span>+ Folder</span>
+      </button>
+    `;
+    if (window.lucide) lucide.createIcons({ root: bar });
     return;
   }
 
