@@ -114,6 +114,56 @@ async def extract_embedded_media_url(page_url: str, referer: Optional[str] = Non
         pass
     return None
 
+def extract_clean_error_message(lines: List[str], exit_code: int) -> str:
+    """
+    Parses yt-dlp output lines and extracts a human-actionable error explanation
+    instead of opaque shell exit codes.
+    """
+    error_lines = [l for l in lines if "ERROR:" in l or "Error:" in l]
+    if not error_lines:
+        error_lines = [l for l in lines if "Traceback" in l or "Exception:" in l or "Failed" in l or "403" in l]
+
+    if not error_lines:
+        return f"Download failed (exit code {exit_code}). Check terminal logs for raw output."
+
+    raw_err = error_lines[-1].strip()
+    # Strip ERROR: [extractor] id: prefix
+    cleaned = re.sub(r'^ERROR:\s*(?:\[[^\]]+\]\s*[^:]+:\s*)?', '', raw_err, flags=re.IGNORECASE).strip()
+
+    lower_err = cleaned.lower()
+    if any(k in lower_err for k in [
+        "getaddrinfo failed", "name or service not known", "network is unreachable",
+        "temporary failure in name resolution", "connection refused", "winerror 10061",
+        "no route to host", "network unreachable"
+    ]):
+        return "Network Offline: Unable to resolve host or connect to internet. Verify connection and retry."
+
+    if "timed out" in lower_err or "timeout" in lower_err:
+        return "Connection Timeout: Server timed out while transferring stream fragments."
+
+    if "private video" in lower_err:
+        return "Private Video: Access restricted. Import your account cookies to download."
+
+    if "sign in to confirm you’re not a bot" in lower_err or "bot verification" in lower_err:
+        return "Bot Challenge: Platform requires verification. Upload Netscape cookies or switch extractor client."
+
+    if "http error 403" in lower_err or "403: forbidden" in lower_err:
+        return "HTTP 403 Forbidden: Stream protected against direct hotlinking. Provide a Custom Referer or valid cookies."
+
+    if "video unavailable" in lower_err:
+        return "Video Unavailable: Content may be deleted, private, or geo-blocked."
+
+    if "members-only" in lower_err or "member-only" in lower_err:
+        return "Members-Only: Requires active channel membership cookies."
+
+    if "login required" in lower_err or "account required" in lower_err:
+        return "Authentication Required: Platform login cookies required."
+
+    if len(cleaned) > 180:
+        cleaned = cleaned[:177] + "..."
+
+    return cleaned if cleaned else f"Download failed (exit code {exit_code})"
+
 class DownloadManager:
     def __init__(self):
         self.jobs: Dict[str, JobInfo] = {}
@@ -364,8 +414,8 @@ class DownloadManager:
         if req.embed_thumbnail:
             cmd.extend(["--write-thumbnail", "--convert-thumbnails", "jpg"])
         if req.embed_subtitles and not is_audio:
-            # Download English subtitles only to prevent 429 rate limit spam
-            cmd.extend(["--write-sub", "--write-auto-sub", "--sub-lang", "en.*,en", "--embed-subs", "--compat-options", "no-live-chat"])
+            # Targeted English subtitles to prevent platform HTTP 429 throttling
+            cmd.extend(["--write-sub", "--sub-lang", "en,en-US,en-GB", "--embed-subs", "--compat-options", "no-live-chat"])
 
         # URL
         cmd.append(job.url)
@@ -394,6 +444,7 @@ class DownloadManager:
 
             cmd = self._build_command(job, req)
             unsupported_url_detected = False
+            captured_output_lines: List[str] = []
             
             try:
                 proc = await asyncio.create_subprocess_exec(
@@ -411,6 +462,11 @@ class DownloadManager:
                         break
                     line = line_bytes.decode('utf-8', errors='replace').rstrip('\r\n')
                     
+                    # Track output lines for error extraction
+                    captured_output_lines.append(line)
+                    if len(captured_output_lines) > 50:
+                        captured_output_lines.pop(0)
+
                     # Stream line directly to terminal
                     await self.broadcast_log(f"[{job_id}] {line}")
 
@@ -527,9 +583,10 @@ class DownloadManager:
                         job.error = "Site loads player dynamically via JavaScript. To download, open browser DevTools -> Network -> search '.m3u8' and paste the stream link."
                         await self.broadcast_log(f"[{job_id}] Tip: Site loads player dynamically. Inspect browser Network tab for '.m3u8' or direct video link.")
                 else:
+                    clean_err = extract_clean_error_message(captured_output_lines, return_code)
                     job.status = "failed"
-                    job.error = f"yt-dlp exited with code {return_code}"
-                    await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Download failed with exit code {return_code}")
+                    job.error = clean_err
+                    await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Download failed: {clean_err}")
 
             except Exception as e:
                 if job.status not in ("cancelled", "paused"):

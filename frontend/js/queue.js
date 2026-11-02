@@ -46,12 +46,20 @@ function renderQueue(jobs) {
   const badge = document.getElementById("badge-queue-count");
 
   const activeJobs = jobs.filter(j => j.status === "downloading" || j.status === "queued" || j.status === "merging" || j.status === "paused");
+  const mobileBadge = document.getElementById("badge-mobile-queue");
   if (badge) {
     if (activeJobs.length > 0) {
       badge.textContent = activeJobs.length;
       badge.classList.remove("hidden");
     } else {
       badge.classList.add("hidden");
+    }
+  }
+  if (mobileBadge) {
+    if (activeJobs.length > 0) {
+      mobileBadge.classList.remove("hidden");
+    } else {
+      mobileBadge.classList.add("hidden");
     }
   }
 

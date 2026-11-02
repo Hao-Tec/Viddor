@@ -39,6 +39,7 @@ Most web frontends for `yt-dlp` spawn a subprocess and hope the resulting file p
 ### Queue Lifecycle & Live Telemetry
 - **Bounded Async Worker Pool**: Configurable `asyncio` worker concurrency (`MAX_CONCURRENT`) managing subprocess lifecycles cleanly across container restarts.
 - **Non-Destructive Pause & Resume**: Terminates active transfers cleanly on pause while preserving `.part` state on disk, resuming from the exact byte offset via `--continue`.
+- **Contextual Error Diagnostics**: Replaces raw subprocess exit codes with actionable diagnosis — automatically distinguishing network offline/DNS failures, platform bot challenges, 403 anti-hotlink blocks, private video restrictions, and missing session cookies.
 - **Dual WebSocket Channels**:
   - `/ws/status`: Throttled (`400ms`) JSON state broadcasts driving progress bars, transfer speeds, ETAs, and job stage badges (`queued`, `downloading`, `merging`, `paused`, `completed`, `failed`).
   - `/ws/terminal`: Unbuffered, ANSI-stripped real-time `stdout`/`stderr` stream with scroll-lock, clipboard export, and buffer clearing.
@@ -205,4 +206,4 @@ Viddor exposes a clean JSON and WebSocket interface suitable for automation, bro
 
 ## Author
 
-Designed and engineered by **[Hao-Tec](https://github.com/Hao-Tec)**.
+Designed and engineered by **[THE TECHMASTER](https://github.com/Hao-Tec)**.

@@ -70,6 +70,27 @@ button:focus-visible,
   color: #f8fafc !important;
 }
 
+/* Mobile Bottom Navigation Bar */
+.mobile-nav-tab {
+  transition: color 0.15s ease, transform 0.1s ease;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.mobile-nav-tab:active {
+  transform: scale(0.92);
+}
+.mobile-nav-tab.active {
+  color: #059669 !important;
+}
+.dark .mobile-nav-tab.active {
+  color: #10b981 !important;
+}
+
+/* Safe bottom inset for mobile navigation */
+.safe-bottom {
+  padding-bottom: max(0.4rem, env(safe-area-inset-bottom));
+}
+
 /* Card Surfaces - Clean solid borders, NO glassmorphism blur */
 .v-card {
   background-color: var(--bg-surface);

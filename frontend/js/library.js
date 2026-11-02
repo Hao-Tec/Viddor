@@ -13,6 +13,7 @@ async function loadLibrary(manual = false) {
     renderLibrary(libraryFiles);
 
     const badge = document.getElementById("badge-library-count");
+    const mobileBadge = document.getElementById("badge-mobile-library");
     if (badge) {
       if (libraryFiles.length > 0) {
         badge.textContent = libraryFiles.length;
@@ -20,6 +21,10 @@ async function loadLibrary(manual = false) {
       } else {
         badge.classList.add("hidden");
       }
+    }
+    if (mobileBadge) {
+      if (libraryFiles.length > 0) mobileBadge.classList.remove("hidden");
+      else mobileBadge.classList.add("hidden");
     }
   } catch (e) {
     console.error("Failed to load library:", e);

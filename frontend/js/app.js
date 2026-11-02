@@ -107,13 +107,23 @@ function switchTab(tabName) {
     el.classList.remove('active');
     el.classList.add('text-slate-600', 'dark:text-slate-400');
   });
+  document.querySelectorAll('.mobile-nav-tab').forEach(el => {
+    el.classList.remove('active', 'text-emerald-600', 'dark:text-emerald-400');
+    el.classList.add('text-slate-500', 'dark:text-slate-400');
+  });
 
   const targetTab = document.getElementById(`tab-${tabName}`);
   const targetNav = document.getElementById(`nav-${tabName}`);
+  const targetMobileNav = document.getElementById(`mobile-nav-${tabName}`);
+
   if (targetTab) targetTab.classList.add('active');
   if (targetNav) {
     targetNav.classList.remove('text-slate-600', 'dark:text-slate-400');
     targetNav.classList.add('active');
+  }
+  if (targetMobileNav) {
+    targetMobileNav.classList.remove('text-slate-500', 'dark:text-slate-400');
+    targetMobileNav.classList.add('active', 'text-emerald-600', 'dark:text-emerald-400');
   }
 
   if (tabName === 'library') loadLibrary();
@@ -296,12 +306,16 @@ async function loadCookiesStatus() {
         ? services.join(', ')
         : (domainCount > 0 ? `${domainCount} ${domainWord}` : 'Active');
 
+      const shortText = document.getElementById('cookie-status-short');
       if (text) {
         if (services.length > 0) {
           text.textContent = `Cookies: ${services.slice(0, 2).join(', ')}${services.length > 2 ? ` +${services.length - 2} more` : ''}`;
         } else {
           text.textContent = `Cookies: ${serviceSummary}`;
         }
+      }
+      if (shortText) {
+        shortText.textContent = services.length > 0 ? services[0] : (data.present ? 'Active' : 'Cookies');
       }
 
       if (modalBadge) {
@@ -330,6 +344,8 @@ async function loadCookiesStatus() {
         dot.classList.add('bg-rose-500');
       }
       if (text) text.textContent = 'No Cookies (Public Only)';
+      const shortText = document.getElementById('cookie-status-short');
+      if (shortText) shortText.textContent = 'Cookies';
       if (modalBadge) {
         modalBadge.className = "font-mono text-rose-500 font-semibold";
         modalBadge.textContent = "No cookies loaded";
