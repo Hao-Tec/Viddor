@@ -19,7 +19,7 @@ from .models import (
 )
 from .downloader import (
     manager, sanitize_media_container, extract_embedded_media_url,
-    extract_page_media_streams, extract_clean_error_message
+    extract_page_media_streams, extract_clean_error_message, is_valid_media_target
 )
 from .storage import get_storage_info, list_downloaded_files, delete_downloaded_file, cleanup_trash_files, format_bytes
 from .cookies import get_cookies_status, save_cookies_text, delete_cookies
@@ -112,6 +112,13 @@ def _inspect_sync(url: str, cookies_enabled: bool, player_client: str = "default
 async def start_download(req: DownloadRequest):
     if not req.urls:
         raise HTTPException(status_code=400, detail="No URLs provided")
+    valid_urls = [u.strip() for u in req.urls if is_valid_media_target(u)]
+    if not valid_urls:
+        raise HTTPException(
+            status_code=400,
+            detail="No valid media links provided. Please enter a valid HTTP/HTTPS streaming link or BitTorrent magnet URI."
+        )
+    req.urls = valid_urls
     job_ids = await manager.add_jobs(req)
     return {"success": True, "job_ids": job_ids, "count": len(job_ids)}
 
@@ -120,13 +127,14 @@ async def check_duplicate_download(req: DuplicateCheckRequest):
     if not req.urls:
         return DuplicateCheckResponse(has_duplicates=False, duplicates=[])
     
+    valid_urls = [u.strip() for u in req.urls if is_valid_media_target(u)]
+    if not valid_urls:
+        return DuplicateCheckResponse(has_duplicates=False, duplicates=[])
+
     current_files = list_downloaded_files()
     duplicates: List[ExistingFileInfo] = []
 
-    for url in req.urls:
-        target_url = url.strip()
-        if not target_url:
-            continue
+    for target_url in valid_urls:
         
         # 1. Check if URL matches any completed job where file still exists on disk
         for job in manager.jobs.values():
@@ -187,6 +195,12 @@ async def inspect_url(req: InspectRequest):
     target_url = req.url.strip() if req.url else ""
     if not target_url:
         raise HTTPException(status_code=400, detail="No URL provided for inspection")
+    
+    if not is_valid_media_target(target_url):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid media link. Please enter a valid HTTP/HTTPS URL or BitTorrent magnet URI."
+        )
     
     info = None
     detected_page_streams = []

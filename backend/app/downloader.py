@@ -7,12 +7,36 @@ import ssl
 import sys
 import uuid
 import urllib.request
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse, unquote
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Set
 from .config import DOWNLOAD_DIR, COOKIES_FILE, QUEUE_FILE, MAX_CONCURRENT
 from .models import DownloadRequest, JobInfo
+
+def is_valid_media_target(url: str) -> bool:
+    """
+    Validates whether an input string is a valid HTTP/HTTPS media stream URL,
+    a BitTorrent magnet URI, or a direct media manifest. Rejects raw arbitrary text,
+    sentences, search queries, or unsupported URI schemes.
+    """
+    if not url or not isinstance(url, str):
+        return False
+    u = url.strip()
+    if u.lower().startswith("magnet:?"):
+        return len(u) > 10 and "xt=" in u.lower()
+    if not (u.lower().startswith("http://") or u.lower().startswith("https://")):
+        return False
+    try:
+        parsed = urlparse(u)
+        hostname = parsed.hostname
+        if not hostname or " " in parsed.scheme or " " in hostname:
+            return False
+        if "." in hostname or hostname == "localhost" or hostname.replace(".", "").isdigit():
+            return True
+        return False
+    except Exception:
+        return False
 
 # ANSI escape sequence stripper for clean logs
 ANSI_ESCAPE = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
@@ -347,7 +371,7 @@ class DownloadManager:
         req_params = request.model_dump()
         for raw_url in request.urls:
             url = raw_url.strip()
-            if not url or url.startswith("#"):
+            if not url or url.startswith("#") or not is_valid_media_target(url):
                 continue
             job_id = str(uuid.uuid4())[:8]
             title = f"Queued: {url[:50]}..."
@@ -571,7 +595,7 @@ class DownloadManager:
             ])
         else:
             video_fmt = req.format_container.lower() if req.format_container.lower() in ["mp4", "mkv", "webm"] else "mp4"
-            if quality in ["2160", "1440", "1080", "720", "480"]:
+            if quality.isdigit():
                 cmd.extend([
                     "-f", f"bestvideo[height<={quality}]+bestaudio/best[height<={quality}]/best",
                     "--merge-output-format", video_fmt

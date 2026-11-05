@@ -157,11 +157,39 @@ function setDownloadMode(mode) {
   }
 }
 
+// ================= URL VALIDATION =================
+
+function isValidMediaUrl(string) {
+  if (!string || typeof string !== 'string') return false;
+  const s = string.trim();
+  if (s.toLowerCase().startsWith('magnet:?')) {
+    return s.length > 10 && s.toLowerCase().includes('xt=');
+  }
+  if (!s.toLowerCase().startsWith('http://') && !s.toLowerCase().startsWith('https://')) {
+    return false;
+  }
+  try {
+    const url = new URL(s);
+    if (!url.hostname || url.hostname.includes(' ')) return false;
+    return url.hostname.includes('.') || url.hostname === 'localhost' || /^\d{1,3}(\.\d{1,3}){3}$/.test(url.hostname);
+  } catch (e) {
+    return false;
+  }
+}
+
 function updateBatchLineCount() {
   const text = document.getElementById('input-batch-urls')?.value || '';
-  const lines = text.split('\n').filter(l => l.trim().length > 0 && !l.trim().startsWith('#'));
+  const lines = text.split('\n').map(l => l.trim()).filter(l => l.length > 0 && !l.startsWith('#'));
+  const valid = lines.filter(l => isValidMediaUrl(l));
   const countEl = document.getElementById('batch-line-count');
-  if (countEl) countEl.textContent = `${lines.length} ${lines.length === 1 ? 'URL' : 'URLs'}`;
+  if (!countEl) return;
+  if (lines.length === 0) {
+    countEl.textContent = "0 URLs";
+  } else if (valid.length === lines.length) {
+    countEl.textContent = `${lines.length} ${lines.length === 1 ? 'URL' : 'URLs'}`;
+  } else {
+    countEl.textContent = `${valid.length} valid / ${lines.length - valid.length} invalid`;
+  }
 }
 
 // ================= DYNAMIC CONTAINER FORMAT ADAPTER =================
@@ -210,15 +238,32 @@ async function handleDownloadSubmit(event, bypassDuplicateCheck = false) {
   let urls = [];
   if (currentMode === 'batch') {
     const raw = document.getElementById('input-batch-urls')?.value || '';
-    urls = raw.split('\n').map(u => u.trim()).filter(u => u.length > 0 && !u.startsWith('#'));
+    const rawLines = raw.split('\n').map(u => u.trim()).filter(u => u.length > 0 && !u.startsWith('#'));
+    if (rawLines.length === 0) {
+      showToast("Please enter at least one URL in the batch list", "error");
+      return;
+    }
+    const validBatch = rawLines.filter(u => isValidMediaUrl(u));
+    if (validBatch.length === 0) {
+      showToast("None of the entered lines are valid HTTP/HTTPS URLs or magnet links", "error");
+      return;
+    }
+    const invalidCount = rawLines.length - validBatch.length;
+    if (invalidCount > 0) {
+      showToast(`Filtered out ${invalidCount} invalid line(s). Proceeding with ${validBatch.length} valid links.`, "info");
+    }
+    urls = validBatch;
   } else {
     const single = document.getElementById('input-url')?.value.trim() || '';
-    if (single) urls = [single];
-  }
-
-  if (urls.length === 0) {
-    showToast("Please enter at least one valid video URL", "error");
-    return;
+    if (!single) {
+      showToast("Please enter a media link or BitTorrent magnet", "error");
+      return;
+    }
+    if (!isValidMediaUrl(single)) {
+      showToast("Invalid link. Please enter a valid HTTP/HTTPS URL or BitTorrent magnet URI.", "error");
+      return;
+    }
+    urls = [single];
   }
 
   // Accurate Duplicate Check against existing disk storage
@@ -527,7 +572,11 @@ async function inspectCurrentUrl() {
   const input = document.getElementById('input-url');
   const url = input?.value.trim();
   if (!url) {
-    showToast("Please enter a URL or magnet link to inspect", "error");
+    showToast("Please enter a media link or BitTorrent magnet to inspect", "error");
+    return;
+  }
+  if (!isValidMediaUrl(url)) {
+    showToast("Invalid link. Please enter a valid HTTP/HTTPS URL or BitTorrent magnet URI.", "error");
     return;
   }
 
@@ -903,6 +952,15 @@ document.addEventListener("DOMContentLoaded", () => {
   loadStorage();
   loadCategoriesList();
   handleDeepLinkQuery();
+
+  const inputUrl = document.getElementById('input-url');
+  if (inputUrl) {
+    inputUrl.addEventListener('input', () => {
+      if (currentInspectionData && inputUrl.value.trim() !== currentInspectionData.url) {
+        closeInspectionCard();
+      }
+    });
+  }
 
   setInterval(loadStorage, 30000);
 });
