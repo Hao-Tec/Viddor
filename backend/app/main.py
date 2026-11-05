@@ -225,7 +225,7 @@ async def inspect_url(req: InspectRequest):
                 pass
 
         if not info:
-            clean_diag = extract_clean_error_message([raw_err], exit_code=1)
+            clean_diag = extract_clean_error_message([raw_err], exit_code=1, target_url=target_url)
             raise HTTPException(status_code=400, detail=clean_diag)
     
     if not info:

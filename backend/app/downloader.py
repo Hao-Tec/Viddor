@@ -179,7 +179,7 @@ async def extract_embedded_media_url(page_url: str, referer: Optional[str] = Non
     streams = await extract_page_media_streams(page_url, referer)
     return streams[0] if streams else None
 
-def extract_clean_error_message(lines: List[str], exit_code: int) -> str:
+def extract_clean_error_message(lines: List[str], exit_code: int, target_url: Optional[str] = None) -> str:
     """
     Parses yt-dlp output lines and extracts a human-actionable error explanation
     instead of opaque shell exit codes.
@@ -194,35 +194,65 @@ def extract_clean_error_message(lines: List[str], exit_code: int) -> str:
     raw_err = error_lines[-1].strip()
     # Strip ERROR: [extractor] id: prefix
     cleaned = re.sub(r'^ERROR:\s*(?:\[[^\]]+\]\s*[^:]+:\s*)?', '', raw_err, flags=re.IGNORECASE).strip()
-
     lower_err = cleaned.lower()
+
+    # Determine target host if possible
+    host = None
+    if target_url:
+        try:
+            parsed = urlparse(target_url)
+            host = parsed.hostname
+        except Exception:
+            pass
+    if not host:
+        m = re.search(r"host=['\"]([^'\"]+)['\"]", cleaned, re.IGNORECASE) or re.search(r"resolve ['\"]([^'\"]+)['\"]", cleaned, re.IGNORECASE)
+        if m:
+            host = m.group(1)
+
+    host_display = f"'{host}'" if host else "the specified website"
+
+    # 1. DNS Resolution / Non-Existent Domain / Typo in URL
     if any(k in lower_err for k in [
-        "getaddrinfo failed", "name or service not known", "network is unreachable",
-        "temporary failure in name resolution", "connection refused", "winerror 10061",
-        "no route to host", "network unreachable"
+        "failed to resolve", "no address associated with hostname", "name or service not known",
+        "getaddrinfo failed", "temporary failure in name resolution", "nodename nor servname provided"
     ]):
-        return "Network Offline: Unable to resolve host or connect to internet. Verify connection and retry."
+        return f"Domain Not Found: Could not resolve {host_display}. The website does not exist or the URL was misspelled."
 
+    # 2. Unsupported Site / Non-Video Webpage (e.g. ollama.com, text blogs, documentation)
+    if "unsupported url" in lower_err or "no video formats found" in lower_err or "no media found" in lower_err:
+        return f"Unsupported Site: {host_display.capitalize() if host else 'This website'} does not host any supported video stream or audio player."
+
+    # 3. Connection Refused / Server Down
+    if "connection refused" in lower_err or "winerror 10061" in lower_err or "connection reset" in lower_err:
+        return f"Connection Refused: Could not connect to {host_display}. The server may be down or blocking automated requests."
+
+    # 4. Connection Timeout
     if "timed out" in lower_err or "timeout" in lower_err:
-        return "Connection Timeout: Server timed out while transferring stream fragments."
+        return f"Connection Timeout: The server at {host_display} took too long to respond."
 
-    if "private video" in lower_err:
-        return "Private Video: Access restricted. Import your account cookies to download."
+    # 5. Local Machine Network Truly Down
+    if any(k in lower_err for k in ["network is unreachable", "no route to host", "winerror 10051", "network unreachable"]):
+        return "Network Unreachable: Local network connection is down. Please verify your internet connection."
 
+    # 6. HTTP 404 Not Found
+    if "404: not found" in lower_err or "http error 404" in lower_err or "not found" in lower_err:
+        return f"Page Not Found (404): The requested media page does not exist on {host_display}."
+
+    # 7. HTTP 403 Forbidden
+    if "http error 403" in lower_err or "403: forbidden" in lower_err or "403 forbidden" in lower_err:
+        return f"Access Denied (403): Media stream on {host_display} is protected against hotlinking. Provide a Custom Referer or valid cookies."
+
+    # 8. Authentication / Login Required
+    if any(k in lower_err for k in ["login required", "account required", "members-only", "member-only", "private video"]):
+        return f"Authentication Required: Access is restricted. Import your account cookies for {host_display} to download."
+
+    # 9. Bot Challenge
     if "sign in to confirm you’re not a bot" in lower_err or "bot verification" in lower_err:
-        return "Bot Challenge: Platform requires verification. Upload Netscape cookies or switch extractor client."
+        return f"Bot Challenge: {host_display.capitalize() if host else 'Platform'} requires verification. Upload Netscape cookies or switch extractor client."
 
-    if "http error 403" in lower_err or "403: forbidden" in lower_err:
-        return "HTTP 403 Forbidden: Stream protected against direct hotlinking. Provide a Custom Referer or valid cookies."
-
-    if "video unavailable" in lower_err:
-        return "Video Unavailable: Content may be deleted, private, or geo-blocked."
-
-    if "members-only" in lower_err or "member-only" in lower_err:
-        return "Members-Only: Requires active channel membership cookies."
-
-    if "login required" in lower_err or "account required" in lower_err:
-        return "Authentication Required: Platform login cookies required."
+    # 10. Video Unavailable / Geo-blocked
+    if "video unavailable" in lower_err or "not available in your country" in lower_err or "geo-restricted" in lower_err:
+        return f"Content Unavailable: The media on {host_display} is private, deleted, or geo-blocked in your region."
 
     if len(cleaned) > 180:
         cleaned = cleaned[:177] + "..."
@@ -819,7 +849,7 @@ class DownloadManager:
                         self._save_queue()
                         await self.broadcast_log(f"[{job_id}] Tip: Site loads player dynamically. Inspect browser Network tab for '.m3u8' or direct video link.")
                 else:
-                    clean_err = extract_clean_error_message(captured_output_lines, return_code)
+                    clean_err = extract_clean_error_message(captured_output_lines, return_code, target_url=job.url)
                     job.status = "failed"
                     job.error = clean_err
                     self._save_queue()
