@@ -1,6 +1,7 @@
 import asyncio
 import os
 import sys
+import shutil
 import mimetypes
 from datetime import datetime
 from contextlib import asynccontextmanager
@@ -87,6 +88,10 @@ def _inspect_sync(url: str, cookies_enabled: bool, player_client: str = "default
             clean_url = urlunparse(parsed._replace(query=urlencode(qs, doseq=True)))
 
     import yt_dlp
+    import yt_dlp.utils._utils
+    yt_dlp.utils._utils._UnsafeExtensionError.ALLOWED_EXTENSIONS = (
+        yt_dlp.utils._utils._UnsafeExtensionError.ALLOWED_EXTENSIONS | {'img'}
+    )
     ydl_opts = {
         'skip_download': True,
         'quiet': True,
@@ -372,19 +377,62 @@ async def get_files():
 @app.get("/api/categories")
 async def get_categories():
     files = list_downloaded_files()
-    disk_cats = {f.category for f in files if f.category}
-    # Also discover any empty subdirectories in DOWNLOAD_DIR
-    for item in DOWNLOAD_DIR.iterdir():
+    cat_files = {}
+    for f in files:
+        if f.category:
+            cat_files.setdefault(f.category, []).append(f)
+    
+    details = []
+    # Discover all subdirectories in DOWNLOAD_DIR
+    for item in sorted(DOWNLOAD_DIR.iterdir(), key=lambda p: p.name.lower()):
         if item.is_dir() and not item.name.startswith("."):
-            disk_cats.add(item.name)
+            c_files = cat_files.get(item.name, [])
+            total_size = sum(f.size for f in c_files)
+            details.append({
+                "name": item.name,
+                "file_count": len(c_files),
+                "total_size_str": format_bytes(total_size) if total_size > 0 else "0 B",
+                "files": [{
+                    "name": f.name,
+                    "size_str": f.size_str,
+                    "modified": f.modified
+                } for f in c_files]
+            })
+
     return JSONResponse(
-        content={"categories": sorted(list(disk_cats))},
+        content={
+            "categories": [d["name"] for d in details],
+            "details": details
+        },
         headers={
             "Cache-Control": "no-cache, no-store, must-revalidate",
             "Pragma": "no-cache",
             "Expires": "0"
         }
     )
+
+@app.get("/api/categories/{category_name}")
+async def get_category_contents(category_name: str):
+    safe_name = category_name.strip()
+    cat_dir = (DOWNLOAD_DIR / safe_name).resolve()
+    if not str(cat_dir).startswith(str(DOWNLOAD_DIR.resolve())) or not cat_dir.exists() or not cat_dir.is_dir():
+        raise HTTPException(status_code=404, detail="Category folder not found")
+    
+    files = []
+    for item in cat_dir.iterdir():
+        if item.is_file() and not item.name.startswith("."):
+            stat = item.stat()
+            files.append({
+                "name": item.name,
+                "size_str": format_bytes(stat.st_size),
+                "modified": datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+            })
+    files.sort(key=lambda x: x["name"].lower())
+    return {
+        "category": safe_name,
+        "file_count": len(files),
+        "files": files
+    }
 
 @app.post("/api/categories")
 async def create_category(req: CategoryCreateRequest):
@@ -403,6 +451,39 @@ async def create_category(req: CategoryCreateRequest):
     cat_dir = DOWNLOAD_DIR / safe_name
     cat_dir.mkdir(parents=True, exist_ok=True)
     return {"success": True, "category": safe_name}
+
+@app.delete("/api/categories/{category_name}")
+async def delete_category(category_name: str, force: bool = False):
+    safe_name = category_name.strip()
+    cat_dir = (DOWNLOAD_DIR / safe_name).resolve()
+    if not str(cat_dir).startswith(str(DOWNLOAD_DIR.resolve())) or not cat_dir.exists() or not cat_dir.is_dir():
+        raise HTTPException(status_code=404, detail="Category folder not found")
+    
+    existing_items = [p for p in cat_dir.iterdir() if not p.name.startswith(".")]
+    if existing_items and not force:
+        files_info = []
+        for item in existing_items:
+            if item.is_file():
+                stat = item.stat()
+                files_info.append({
+                    "name": item.name,
+                    "size_str": format_bytes(stat.st_size),
+                    "modified": datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+                })
+        return JSONResponse(
+            status_code=400,
+            content={
+                "has_files": True,
+                "message": f"Folder '{safe_name}' contains {len(existing_items)} file(s).",
+                "file_count": len(files_info),
+                "files": files_info
+            }
+        )
+    
+    deleted_count = len(existing_items)
+    shutil.rmtree(cat_dir)
+    await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Storage] Deleted collection folder '{safe_name}' ({deleted_count} files removed).")
+    return {"success": True, "category": safe_name, "deleted_count": deleted_count}
 
 @app.delete("/api/files")
 async def delete_file(path: str):

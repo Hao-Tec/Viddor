@@ -531,7 +531,7 @@ class DownloadManager:
                 job.url
             ]
 
-        cmd = [sys.executable, "-m", "yt_dlp", "--newline", "--no-colors"]
+        cmd = [sys.executable, "-m", "backend.app.ytdlp_runner", "--newline", "--no-colors"]
 
         # Output template (with optional category subfolder routing)
         if req.category and req.category.strip():
@@ -647,8 +647,8 @@ class DownloadManager:
         if req.embed_thumbnail:
             cmd.extend(["--write-thumbnail", "--convert-thumbnails", "jpg"])
         if req.embed_subtitles and not is_audio:
-            # Targeted English subtitles to prevent platform HTTP 429 throttling
-            cmd.extend(["--write-sub", "--sub-lang", "en,en-US,en-GB", "--embed-subs", "--compat-options", "no-live-chat"])
+            # Targeted English subtitles to prevent platform HTTP 429 throttling; convert to standard srt for safe mp4 embedding
+            cmd.extend(["--write-sub", "--sub-lang", "en,en-US,en-GB", "--convert-subs", "srt", "--embed-subs", "--compat-options", "no-live-chat"])
 
         # URL
         cmd.append(job.url)

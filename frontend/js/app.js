@@ -302,7 +302,7 @@ async function handleDownloadSubmit(event, bypassDuplicateCheck = false) {
   const turbo_mode = document.getElementById('check-turbo')?.checked ?? false;
   const sponsorblock_remove = document.getElementById('check-sponsorblock')?.checked ?? false;
   const embed_chapters = document.getElementById('check-chapters')?.checked ?? true;
-  const category = document.getElementById('input-category')?.value.trim() || null;
+  const category = (document.getElementById('select-category')?.value || document.getElementById('input-category')?.value || '').trim() || null;
   const start_time = document.getElementById('input-clip-start')?.value.trim() || null;
   const end_time = document.getElementById('input-clip-end')?.value.trim() || null;
   const custom_referer = document.getElementById('input-referer')?.value.trim() || null;
@@ -708,7 +708,10 @@ function selectDetectedStream(encodedUrl) {
   inspectCurrentUrl();
 }
 
-// ================= CUSTOM FOLDER / CATEGORY CREATION MODAL =================
+// ================= CUSTOM FOLDER / CATEGORY MANAGEMENT & MODALS =================
+
+let currentDeleteFolderTarget = null;
+let cachedCategoriesDetails = [];
 
 function openCreateFolderModal() {
   const modal = document.getElementById('folder-modal');
@@ -753,11 +756,11 @@ async function handleCreateFolderSubmit(e) {
     const data = await res.json();
     if (res.ok && data.success) {
       showToast(`Created collection folder: "${data.category}"`, "success");
-      const catInput = document.getElementById('input-category');
-      if (catInput) catInput.value = data.category;
       closeFolderModal();
-      loadCategoriesList();
-      loadLibrary();
+      await loadCategoriesList();
+      const catSelect = document.getElementById('select-category');
+      if (catSelect) catSelect.value = data.category;
+      if (typeof loadLibrary === "function") loadLibrary();
     } else {
       showToast(data.detail || "Failed to create folder", "error");
     }
@@ -777,16 +780,234 @@ function promptCreateCategory() {
   openCreateFolderModal();
 }
 
-async function loadCategoriesList() {
+async function loadCategoriesList(preserveSelection = true) {
   try {
-    const res = await fetch('/api/categories');
+    const res = await fetch('/api/categories', { cache: 'no-store' });
     const data = await res.json();
-    const datalist = document.getElementById('category-datalist');
-    if (datalist && data.categories) {
-      datalist.innerHTML = data.categories.map(c => `<option value="${c}"></option>`).join('');
+    cachedCategoriesDetails = data.details || [];
+
+    const select = document.getElementById('select-category');
+    if (select) {
+      const currentVal = preserveSelection ? select.value : '';
+      let html = '<option value="">Default (Downloads Root)</option>';
+      if (Array.isArray(cachedCategoriesDetails) && cachedCategoriesDetails.length > 0) {
+        cachedCategoriesDetails.forEach(d => {
+          const count = d.file_count || 0;
+          const label = `${d.name} (${count} ${count === 1 ? 'file' : 'files'})`;
+          html += `<option value="${d.name}">${label}</option>`;
+        });
+      }
+      select.innerHTML = html;
+      if (currentVal && Array.isArray(cachedCategoriesDetails) && cachedCategoriesDetails.some(d => d.name === currentVal)) {
+        select.value = currentVal;
+      }
     }
   } catch (e) {
     console.warn("Could not load categories list:", e);
+  }
+}
+
+async function openFolderManagerModal() {
+  const modal = document.getElementById('folder-manager-modal');
+  if (!modal) return;
+  modal.classList.remove('hidden');
+  await renderFolderManagerList();
+}
+
+function closeFolderManagerModal() {
+  const modal = document.getElementById('folder-manager-modal');
+  if (modal) modal.classList.add('hidden');
+}
+
+async function renderFolderManagerList() {
+  const listEl = document.getElementById('folder-manager-list');
+  if (!listEl) return;
+
+  listEl.innerHTML = `
+    <div class="py-8 flex flex-col items-center justify-center text-slate-400">
+      <i data-lucide="loader-2" class="w-5 h-5 animate-spin mb-2"></i>
+      <span class="text-xs">Loading collection folders...</span>
+    </div>
+  `;
+  if (window.lucide) lucide.createIcons({ root: listEl });
+
+  try {
+    const res = await fetch('/api/categories', { cache: 'no-store' });
+    const data = await res.json();
+    cachedCategoriesDetails = data.details || [];
+
+    if (!cachedCategoriesDetails || cachedCategoriesDetails.length === 0) {
+      listEl.innerHTML = `
+        <div class="py-8 px-4 text-center rounded-lg border border-dashed border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/30">
+          <i data-lucide="folder" class="w-8 h-8 text-slate-400 mx-auto mb-2"></i>
+          <p class="text-xs font-semibold text-slate-700 dark:text-slate-300">No Collection Folders Yet</p>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-1">Create subfolders to automatically route downloads into organized directories.</p>
+        </div>
+      `;
+      if (window.lucide) lucide.createIcons({ root: listEl });
+      return;
+    }
+
+    const selectVal = document.getElementById('select-category')?.value || '';
+
+    listEl.innerHTML = cachedCategoriesDetails.map(folder => {
+      const isSelected = selectVal === folder.name;
+      const count = folder.file_count || 0;
+      const sizeStr = folder.total_size_str || '0 B';
+      const fileBadge = count === 0 
+        ? `<span class="text-[10px] text-slate-400 font-medium">Empty folder</span>`
+        : `<span class="text-[10px] text-slate-500 dark:text-slate-400 font-medium">${count} ${count === 1 ? 'file' : 'files'} &bull; ${sizeStr}</span>`;
+
+      return `
+        <div class="p-2.5 rounded-lg border ${isSelected ? 'border-emerald-500/50 bg-emerald-50/40 dark:bg-emerald-950/20' : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40'} flex items-center justify-between transition hover:border-slate-300 dark:hover:border-slate-700">
+          <div class="flex items-center space-x-2.5 min-w-0 pr-2">
+            <div class="w-7 h-7 rounded bg-emerald-100 dark:bg-emerald-900/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center flex-shrink-0">
+              <i data-lucide="folder" class="w-3.5 h-3.5"></i>
+            </div>
+            <div class="min-w-0">
+              <div class="text-xs font-semibold text-slate-800 dark:text-white truncate flex items-center space-x-1.5">
+                <span>${folder.name}</span>
+                ${isSelected ? '<span class="text-[9px] px-1.5 py-0.2 rounded font-bold uppercase tracking-wider bg-emerald-500 text-white">Active</span>' : ''}
+              </div>
+              <div class="mt-0.5 truncate">${fileBadge}</div>
+            </div>
+          </div>
+          <div class="flex items-center space-x-1.5 flex-shrink-0">
+            <button type="button" onclick="selectFolderFromManager('${folder.name.replace(/'/g, "\\'")}')" class="px-2.5 py-1 rounded text-[11px] font-medium ${isSelected ? 'bg-emerald-600 text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-emerald-600 hover:text-white'} transition" title="Select this folder for current download">
+              ${isSelected ? 'Selected' : 'Select'}
+            </button>
+            <button type="button" onclick="promptDeleteFolder('${folder.name.replace(/'/g, "\\'")}')" class="p-1 rounded text-rose-500 hover:bg-rose-100 dark:hover:bg-rose-950/50 transition" title="Delete folder">
+              <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+            </button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    if (window.lucide) lucide.createIcons({ root: listEl });
+  } catch (err) {
+    listEl.innerHTML = `
+      <div class="py-4 text-center text-xs text-rose-500 font-medium">
+        Failed to load collection folders: ${err.message}
+      </div>
+    `;
+  }
+}
+
+function selectFolderFromManager(folderName) {
+  const select = document.getElementById('select-category');
+  if (select) {
+    select.value = folderName;
+  }
+  closeFolderManagerModal();
+  showToast(`Selected collection folder: "${folderName}"`, "info");
+}
+
+async function promptDeleteFolder(folderName) {
+  try {
+    const res = await fetch('/api/categories/' + encodeURIComponent(folderName));
+    if (!res.ok) {
+      showToast("Folder not found or already deleted", "error");
+      await renderFolderManagerList();
+      await loadCategoriesList();
+      return;
+    }
+    const data = await res.json();
+    const files = data.files || [];
+
+    if (files.length === 0) {
+      const confirmed = await showConfirm({
+        title: 'Delete Empty Folder',
+        message: `Delete empty collection folder "${folderName}" from disk?`,
+        okText: 'Delete',
+        danger: true
+      });
+      if (!confirmed) return;
+
+      const delRes = await fetch('/api/categories/' + encodeURIComponent(folderName), { method: 'DELETE' });
+      if (delRes.ok) {
+        showToast(`Folder "${folderName}" deleted`, "success");
+        await renderFolderManagerList();
+        await loadCategoriesList();
+        if (typeof loadLibrary === "function") loadLibrary();
+      } else {
+        const errData = await delRes.json();
+        showToast(errData.detail || "Failed to delete folder", "error");
+      }
+      return;
+    }
+
+    // Folder has files: open custom deletion modal with complete file list
+    currentDeleteFolderTarget = folderName;
+    const modal = document.getElementById('folder-delete-modal');
+    const msgEl = document.getElementById('folder-delete-message');
+    const countEl = document.getElementById('folder-delete-count');
+    const listEl = document.getElementById('folder-delete-file-list');
+
+    if (countEl) countEl.textContent = files.length;
+    if (msgEl) {
+      msgEl.textContent = `Folder "${folderName}" contains ${files.length} file(s). Deleting this folder will permanently remove all files inside it:`;
+    }
+
+    if (listEl) {
+      listEl.innerHTML = files.map(f => `
+        <div class="px-3 py-1.5 flex items-center justify-between text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/40">
+          <div class="flex items-center space-x-2 min-w-0 pr-3">
+            <i data-lucide="file-video" class="w-3.5 h-3.5 text-slate-400 flex-shrink-0"></i>
+            <span class="truncate font-mono text-[11px]">${f.name}</span>
+          </div>
+          <span class="text-[11px] font-mono text-slate-400 flex-shrink-0">${f.size_str}</span>
+        </div>
+      `).join('');
+      if (window.lucide) lucide.createIcons({ root: listEl });
+    }
+
+    if (modal) modal.classList.remove('hidden');
+
+  } catch (err) {
+    showToast("Error inspecting folder: " + err.message, "error");
+  }
+}
+
+function closeFolderDeleteModal() {
+  currentDeleteFolderTarget = null;
+  const modal = document.getElementById('folder-delete-modal');
+  if (modal) modal.classList.add('hidden');
+}
+
+async function executeDeleteFolderConfirmed() {
+  if (!currentDeleteFolderTarget) return;
+  const folderName = currentDeleteFolderTarget;
+  const btn = document.getElementById('folder-delete-confirm-btn');
+  const origHtml = btn ? btn.innerHTML : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i><span>Deleting...</span>`;
+    if (window.lucide) lucide.createIcons({ root: btn });
+  }
+
+  try {
+    const res = await fetch(`/api/categories/${encodeURIComponent(folderName)}?force=true`, {
+      method: 'DELETE'
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      showToast(`Deleted folder "${folderName}" and all contents (${data.deleted_count} files)`, "success");
+      closeFolderDeleteModal();
+      await renderFolderManagerList();
+      await loadCategoriesList();
+      if (typeof loadLibrary === "function") loadLibrary();
+    } else {
+      showToast(data.detail || "Failed to delete folder", "error");
+    }
+  } catch (err) {
+    showToast("Delete failed: " + err.message, "error");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = origHtml;
+      if (window.lucide) lucide.createIcons({ root: btn });
+    }
   }
 }
 
