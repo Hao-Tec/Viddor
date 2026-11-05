@@ -138,6 +138,58 @@ def delete_downloaded_file(relative_path: str) -> bool:
         return False
     return False
 
+def move_downloaded_file(relative_path: str, target_category: Optional[str] = None) -> bool:
+    """
+    Moves a media file (and its companion thumbnails/subtitles) to the target collection category.
+    If target_category is None or empty, moves it to the root of DOWNLOAD_DIR.
+    """
+    try:
+        clean_rel = relative_path.lstrip("/\\")
+        source = (DOWNLOAD_DIR / clean_rel).resolve()
+        if not str(source).startswith(str(DOWNLOAD_DIR.resolve())) or not source.exists() or not source.is_file():
+            return False
+
+        if target_category and target_category.strip():
+            safe_cat = "".join(c for c in target_category.strip() if c.isalnum() or c in " ._-").strip()[:32]
+            dest_dir = (DOWNLOAD_DIR / safe_cat).resolve()
+        else:
+            dest_dir = DOWNLOAD_DIR.resolve()
+
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest_file = dest_dir / source.name
+
+        # Prevent overwriting another existing file in destination
+        if dest_file.exists() and dest_file != source:
+            stem = source.stem
+            ext = source.suffix
+            counter = 1
+            while (dest_dir / f"{stem} ({counter}){ext}").exists():
+                counter += 1
+            dest_file = dest_dir / f"{stem} ({counter}){ext}"
+
+        parent = source.parent
+        stem = source.stem
+        prefix = stem + "."
+
+        # Move the main file
+        shutil.move(str(source), str(dest_file))
+
+        # Move any companion files (thumbnails, subtitles, info json)
+        COMPANION_EXTS = {".jpg", ".jpeg", ".webp", ".png", ".srt", ".vtt", ".ttml", ".info.json"}
+        for item in parent.iterdir():
+            if item.is_file() and item != source:
+                if (item.name.startswith(prefix) or item.stem == stem) and item.suffix.lower() in COMPANION_EXTS:
+                    try:
+                        dest_companion = dest_dir / item.name
+                        shutil.move(str(item), str(dest_companion))
+                    except Exception:
+                        pass
+
+        return True
+    except Exception as e:
+        print(f"[Storage] Move error: {e}")
+        return False
+
 def cleanup_trash_files() -> dict:
     """
     Scans DOWNLOAD_DIR and removes:

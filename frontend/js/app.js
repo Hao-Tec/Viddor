@@ -738,6 +738,15 @@ async function handleCreateFolderSubmit(e) {
     showToast("Please enter a collection folder name", "error");
     return;
   }
+  if (name.length > 32) {
+    showToast("Folder name cannot exceed 32 characters", "error");
+    return;
+  }
+  const invalidRegex = /[\\/:*?"<>|]/;
+  if (invalidRegex.test(name)) {
+    showToast("Folder name contains invalid characters (/ \\ : * ? \" < > |)", "error");
+    return;
+  }
 
   const btn = document.getElementById('folder-modal-btn-submit');
   const origHtml = btn ? btn.innerHTML : '';
@@ -785,6 +794,7 @@ async function loadCategoriesList(preserveSelection = true) {
     const res = await fetch('/api/categories', { cache: 'no-store' });
     const data = await res.json();
     cachedCategoriesDetails = data.details || [];
+    window.cachedCategoriesDetails = cachedCategoriesDetails;
 
     const select = document.getElementById('select-category');
     if (select) {
@@ -801,6 +811,10 @@ async function loadCategoriesList(preserveSelection = true) {
       if (currentVal && Array.isArray(cachedCategoriesDetails) && cachedCategoriesDetails.some(d => d.name === currentVal)) {
         select.value = currentVal;
       }
+    }
+
+    if (typeof renderCategoryPills === 'function' && typeof libraryFiles !== 'undefined') {
+      renderCategoryPills(libraryFiles);
     }
   } catch (e) {
     console.warn("Could not load categories list:", e);

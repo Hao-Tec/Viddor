@@ -16,13 +16,17 @@ from fastapi.staticfiles import StaticFiles
 from .config import DOWNLOAD_DIR, PORT, HOST, COOKIES_FILE
 from .models import (
     DownloadRequest, InspectRequest, InspectResponse, MediaFormatInfo, DetectedStream,
-    CategoryCreateRequest, DuplicateCheckRequest, DuplicateCheckResponse, ExistingFileInfo
+    CategoryCreateRequest, DuplicateCheckRequest, DuplicateCheckResponse, ExistingFileInfo,
+    MoveFileRequest
 )
 from .downloader import (
     manager, sanitize_media_container, extract_embedded_media_url,
     extract_page_media_streams, extract_clean_error_message, is_valid_media_target
 )
-from .storage import get_storage_info, list_downloaded_files, delete_downloaded_file, cleanup_trash_files, format_bytes
+from .storage import (
+    get_storage_info, list_downloaded_files, delete_downloaded_file,
+    move_downloaded_file, cleanup_trash_files, format_bytes
+)
 from .cookies import get_cookies_status, save_cookies_text, delete_cookies
 
 @asynccontextmanager
@@ -439,9 +443,11 @@ async def create_category(req: CategoryCreateRequest):
     raw_name = req.name.strip()
     if not raw_name:
         raise HTTPException(status_code=400, detail="Folder name cannot be empty")
+    if len(raw_name) > 32:
+        raise HTTPException(status_code=400, detail="Folder name cannot exceed 32 characters")
     safe_name = "".join(c for c in raw_name if c.isalnum() or c in (' ', '_', '-')).strip()
     if not safe_name:
-        raise HTTPException(status_code=400, detail="Invalid folder name")
+        raise HTTPException(status_code=400, detail="Invalid folder name. Use alphanumeric characters, spaces, dashes or underscores.")
     
     # Check if folder already exists (case-insensitive check against disk)
     for item in DOWNLOAD_DIR.iterdir():
@@ -491,6 +497,15 @@ async def delete_file(path: str):
     if not success:
         raise HTTPException(status_code=404, detail="File could not be found or deleted")
     return {"success": True}
+
+@app.post("/api/files/move")
+async def move_file(req: MoveFileRequest):
+    success = move_downloaded_file(req.relative_path, req.target_category)
+    if not success:
+        raise HTTPException(status_code=400, detail="Failed to move file. Source file may not exist.")
+    target_name = req.target_category if req.target_category else "Downloads Root"
+    await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Storage] Moved '{Path(req.relative_path).name}' to '{target_name}'.")
+    return {"success": True, "target_category": req.target_category}
 
 # Range-supporting video streaming endpoint for instant HTML5 scrubbing & live preview
 @app.api_route("/api/files/stream/{file_path:path}", methods=["GET", "HEAD"])

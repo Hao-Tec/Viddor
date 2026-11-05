@@ -131,3 +131,7 @@ class ExistingFileInfo(BaseModel):
 class DuplicateCheckResponse(BaseModel):
     has_duplicates: bool
     duplicates: List[ExistingFileInfo] = []
+
+class MoveFileRequest(BaseModel):
+    relative_path: str
+    target_category: Optional[str] = None

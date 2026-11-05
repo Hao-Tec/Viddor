@@ -1,7 +1,9 @@
 """
 Viddor yt-dlp execution runner.
-Patches CDN image extensions (e.g. MSN .img thumbnails) and handles empty TTML subtitles before invoking yt-dlp CLI.
+Patches CDN image extensions (.img thumbnails), handles empty TTML subtitles,
+and prevents GEM raster decoding errors before invoking yt-dlp CLI.
 """
+import os
 import sys
 import yt_dlp.utils._utils
 import yt_dlp.postprocessor.ffmpeg
@@ -25,6 +27,40 @@ def _safe_dfxp2srt(dfxp_data):
 
 yt_dlp.utils._utils.dfxp2srt = _safe_dfxp2srt
 yt_dlp.postprocessor.ffmpeg.dfxp2srt = _safe_dfxp2srt
+
+# 3. Patch FFmpegThumbnailsConvertorPP to prevent ffmpeg from misinterpreting JPEG .img files as Atari GEM images
+_orig_convert_run = yt_dlp.postprocessor.ffmpeg.FFmpegThumbnailsConvertorPP.run
+
+def _safe_convert_run(self, info):
+    thumbnails = info.get('thumbnails') or []
+    for t in thumbnails:
+        filepath = t.get('filepath')
+        if filepath and os.path.exists(filepath):
+            stem, ext = os.path.splitext(filepath)
+            if ext.lower() == '.img':
+                try:
+                    with open(filepath, 'rb') as f:
+                        hdr = f.read(32)
+                    real_ext = None
+                    if hdr.startswith(b'\xff\xd8\xff'):
+                        real_ext = '.jpg'
+                    elif hdr.startswith(b'\x89PNG'):
+                        real_ext = '.png'
+                    elif hdr.startswith(b'RIFF') and b'WEBP' in hdr:
+                        real_ext = '.webp'
+                    
+                    if real_ext:
+                        new_path = stem + real_ext
+                        os.replace(filepath, new_path)
+                        t['filepath'] = new_path
+                        if '__files_to_move' in info and filepath in info['__files_to_move']:
+                            info['__files_to_move'][new_path] = info['__files_to_move'].pop(filepath)
+                except Exception:
+                    pass
+
+    return _orig_convert_run(self, info)
+
+yt_dlp.postprocessor.ffmpeg.FFmpegThumbnailsConvertorPP.run = _safe_convert_run
 
 import yt_dlp
 

@@ -61,8 +61,17 @@ function renderCategoryPills(files) {
     }
   });
 
+  // Ensure ALL folders on disk (including empty ones) are represented
+  if (Array.isArray(window.cachedCategoriesDetails)) {
+    window.cachedCategoriesDetails.forEach(d => {
+      if (!(d.name in categories)) {
+        categories[d.name] = 0;
+      }
+    });
+  }
+
   const catNames = Object.keys(categories).sort();
-  if (catNames.length === 0) {
+  if (catNames.length === 0 && files.length === 0) {
     bar.innerHTML = `
       <button onclick="promptCreateCategory()" class="px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-emerald-600 dark:text-emerald-400 border border-dashed border-emerald-500/40 flex items-center space-x-1 flex-shrink-0 whitespace-nowrap transition" title="Create new collection folder">
         <i data-lucide="folder-plus" class="w-3 h-3"></i>
@@ -79,7 +88,7 @@ function renderCategoryPills(files) {
     </button>
   `;
 
-  if (uncategorizedCount > 0) {
+  if (uncategorizedCount > 0 || catNames.length > 0) {
     html += `
       <button onclick="selectCategoryFilter('__uncategorized__')" class="category-pill ${selectedCategoryFilter === '__uncategorized__' ? 'active bg-emerald-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'} px-3 py-1 rounded-full text-xs font-semibold shadow-sm transition whitespace-nowrap">
         General (${uncategorizedCount})
@@ -89,9 +98,10 @@ function renderCategoryPills(files) {
 
   catNames.forEach(cat => {
     const isAct = selectedCategoryFilter === cat;
+    const count = categories[cat] || 0;
     html += `
       <button onclick="selectCategoryFilter('${cat.replace(/'/g, "\\'")}')" class="category-pill ${isAct ? 'active bg-emerald-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'} px-3 py-1 rounded-full text-xs font-semibold shadow-sm transition whitespace-nowrap">
-        ${cat} (${categories[cat]})
+        ${cat} (${count})
       </button>
     `;
   });
@@ -202,6 +212,12 @@ function renderLibrary(files) {
                 <i data-lucide="download" class="w-3.5 h-3.5"></i>
                 <span>Save</span>
               </a>
+
+              <!-- Move to Collection Folder Button -->
+              <button onclick="promptMoveFile('${encodedPath}', '${safeTitle}', '${(file.category || '').replace(/'/g, "\\'")}')" class="px-2.5 py-1 rounded bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 text-xs font-medium flex items-center space-x-1 transition" title="Move to another collection folder">
+                <i data-lucide="folder-input" class="w-3.5 h-3.5"></i>
+                <span>Move</span>
+              </button>
             </div>
 
             <!-- Delete Button (triggers custom confirm dialog) -->
@@ -331,6 +347,86 @@ function promptDeleteFile(relativePath) {
   });
 }
 
+// Move file to another collection folder modal & action
+let currentMoveFilePath = null;
+let currentMoveFileName = null;
+
+function promptMoveFile(encodedPath, safeTitle, currentCategory) {
+  currentMoveFilePath = decodeURIComponent(encodedPath);
+  currentMoveFileName = safeTitle;
+
+  const modal = document.getElementById("file-move-modal");
+  const fileNameEl = document.getElementById("move-file-name");
+  const selectEl = document.getElementById("move-folder-select");
+
+  if (!modal || !fileNameEl || !selectEl) return;
+
+  fileNameEl.textContent = safeTitle;
+
+  let html = `<option value="">Root (Downloads Default)</option>`;
+  if (Array.isArray(window.cachedCategoriesDetails)) {
+    window.cachedCategoriesDetails.forEach(c => {
+      const isCurrent = (currentCategory || "").toLowerCase() === c.name.toLowerCase();
+      html += `<option value="${c.name}" ${isCurrent ? 'disabled' : ''}>${c.name} ${isCurrent ? '(Current Folder)' : ''}</option>`;
+    });
+  }
+  selectEl.innerHTML = html;
+
+  modal.classList.remove("hidden");
+  if (window.lucide) lucide.createIcons({ root: modal });
+}
+
+function closeMoveModal() {
+  currentMoveFilePath = null;
+  currentMoveFileName = null;
+  const modal = document.getElementById("file-move-modal");
+  if (modal) modal.classList.add("hidden");
+}
+
+async function executeMoveFileConfirmed() {
+  if (!currentMoveFilePath) return;
+
+  const selectEl = document.getElementById("move-folder-select");
+  const targetCategory = selectEl ? selectEl.value : "";
+  const btn = document.getElementById("move-modal-submit-btn");
+  const origHtml = btn ? btn.innerHTML : "";
+
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i><span>Moving...</span>`;
+    if (window.lucide) lucide.createIcons({ root: btn });
+  }
+
+  try {
+    const res = await fetch("/api/files/move", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        relative_path: currentMoveFilePath,
+        target_category: targetCategory || null
+      })
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      const destName = targetCategory || "Downloads Root";
+      showToast(`Moved "${currentMoveFileName}" to ${destName}`, "success");
+      closeMoveModal();
+      await loadLibrary();
+      if (typeof loadCategoriesList === "function") await loadCategoriesList();
+    } else {
+      showToast(data.detail || "Failed to move file", "error");
+    }
+  } catch (err) {
+    showToast("Move failed: " + err.message, "error");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = origHtml;
+      if (window.lucide) lucide.createIcons({ root: btn });
+    }
+  }
+}
+
 // Close player modal on click outside or escape key
 document.addEventListener("DOMContentLoaded", () => {
   const modal = document.getElementById("player-modal");
@@ -339,7 +435,16 @@ document.addEventListener("DOMContentLoaded", () => {
       if (e.target === modal) closePlayerModal();
     });
   }
+  const moveModal = document.getElementById("file-move-modal");
+  if (moveModal) {
+    moveModal.addEventListener("click", (e) => {
+      if (e.target === moveModal) closeMoveModal();
+    });
+  }
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") closePlayerModal();
+    if (e.key === "Escape") {
+      closePlayerModal();
+      closeMoveModal();
+    }
   });
 });
