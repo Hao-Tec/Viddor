@@ -70,6 +70,7 @@ class FileItem(BaseModel):
     is_audio: bool
     mime_type: str
     thumbnail_url: Optional[str] = None
+    subtitle_url: Optional[str] = None
     category: Optional[str] = None
 
 class InspectRequest(BaseModel):

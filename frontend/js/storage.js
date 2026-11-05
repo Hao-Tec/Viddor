@@ -35,7 +35,7 @@ function renderStorage(info) {
   if (elViddor) elViddor.textContent = info.downloads_size_str;
   if (elFree) elFree.textContent = info.free_disk_str;
   if (elUsed) elUsed.textContent = info.used_disk_str;
-  if (elFileCount) elFileCount.textContent = `${info.total_files} ${info.total_files === 1 ? 'downloaded file' : 'downloaded files'}`;
+  if (elFileCount) elFileCount.textContent = `${info.total_files} ${info.total_files === 1 ? 'media file' : 'media files'}`;
   if (elUsedPercent) elUsedPercent.textContent = `${info.percent_used}% disk used`;
   if (elBarLabel) elBarLabel.textContent = `${info.percent_used}% used (${info.percent_downloads}% Viddor)`;
 

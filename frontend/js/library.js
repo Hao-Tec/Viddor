@@ -174,10 +174,17 @@ function renderLibrary(files) {
               <i data-lucide="${file.is_video ? 'play' : 'music'}" class="w-5 h-5 fill-current"></i>
             </div>
           </div>
-          <!-- Type Badge -->
-          <span class="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/80 text-slate-200 text-[10px] font-mono uppercase tracking-wider">
-            ${file.relative_path.split('.').pop()}
-          </span>
+          <!-- Type Badge & CC indicator -->
+          <div class="absolute top-2 left-2 flex items-center space-x-1">
+            <span class="px-1.5 py-0.5 rounded bg-black/80 text-slate-200 text-[10px] font-mono uppercase tracking-wider">
+              ${file.relative_path.split('.').pop()}
+            </span>
+            ${file.subtitle_url ? `
+              <span class="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold font-mono tracking-wider" title="Subtitles Embedded & Ready">
+                CC
+              </span>
+            ` : ''}
+          </div>
           <!-- Size Badge -->
           <span class="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/80 text-slate-200 text-[11px] font-mono">
             ${file.size_str}
@@ -205,7 +212,7 @@ function renderLibrary(files) {
           <div class="flex items-center justify-between pt-2 border-t border-slate-200 dark:border-slate-800">
             <div class="flex items-center space-x-2">
               <!-- Play in Browser -->
-              <button onclick="openPlayerModal('${encodedPath}', '${safeTitle}')" class="px-2.5 py-1 rounded bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-emerald-600 dark:text-emerald-400 text-xs font-medium flex items-center space-x-1 transition">
+              <button onclick="openPlayerModal('${encodedPath}', '${safeTitle}', '${file.subtitle_url ? encodeURIComponent(file.subtitle_url) : ''}')" class="px-2.5 py-1 rounded bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-emerald-600 dark:text-emerald-400 text-xs font-medium flex items-center space-x-1 transition">
                 <i data-lucide="play" class="w-3.5 h-3.5"></i>
                 <span>Watch</span>
               </button>
@@ -243,7 +250,7 @@ function renderLibrary(files) {
 let currentPlayerPath = null;
 let currentPlayerTitle = null;
 
-function openPlayerModal(encodedPath, title) {
+function openPlayerModal(encodedPath, title, encodedSubUrl = null) {
   const modal = document.getElementById("player-modal");
   const video = document.getElementById("player-video");
   const titleEl = document.getElementById("player-title");
@@ -264,6 +271,26 @@ function openPlayerModal(encodedPath, title) {
   dlBtn.href = downloadUrl;
   if (errDlBtn) errDlBtn.href = downloadUrl;
   if (errBanner) errBanner.classList.add("hidden");
+
+  // Clean previous tracks & attach subtitles if available
+  const existingTracks = video.querySelectorAll("track");
+  existingTracks.forEach(t => t.remove());
+
+  if (encodedSubUrl) {
+    const subUrl = decodeURIComponent(encodedSubUrl);
+    const track = document.createElement("track");
+    track.kind = "subtitles";
+    track.label = "English";
+    track.srclang = "en";
+    track.src = subUrl;
+    track.default = true;
+    video.appendChild(track);
+    setTimeout(() => {
+      if (video.textTracks && video.textTracks[0]) {
+        video.textTracks[0].mode = "showing";
+      }
+    }, 150);
+  }
 
   video.onerror = () => {
     if (errBanner) {

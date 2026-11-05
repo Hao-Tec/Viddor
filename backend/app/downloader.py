@@ -647,8 +647,16 @@ class DownloadManager:
         if req.embed_thumbnail:
             cmd.extend(["--write-thumbnail", "--convert-thumbnails", "jpg"])
         if req.embed_subtitles and not is_audio:
-            # Targeted English subtitles to prevent platform HTTP 429 throttling; convert to standard srt for safe mp4 embedding
-            cmd.extend(["--write-sub", "--sub-lang", "en,en-US,en-GB", "--convert-subs", "srt", "--embed-subs", "--compat-options", "no-live-chat"])
+            # Download both manual and automatic subtitles in English and source language
+            # Convert to srt for container embedding, and preserve WebVTT for instant web browser playback
+            cmd.extend([
+                "--write-subs",
+                "--write-auto-subs",
+                "--sub-langs", "en.*,all,-live_chat",
+                "--convert-subs", "srt",
+                "--embed-subs",
+                "--compat-options", "no-live-chat"
+            ])
 
         # URL
         cmd.append(job.url)
@@ -812,7 +820,13 @@ class DownloadManager:
                                 if was_sanitized:
                                     await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Sanitized disguised streaming headers & applied FastStart for instant browser playback.")
 
-                                # Clean up intermediate temporary files and embedded subtitles
+                                # Normalize platform thumbnails and extract browser WebVTT subtitles
+                                from .storage import normalize_and_find_thumbnail, ensure_video_thumbnail, find_or_extract_web_subtitles
+                                normalize_and_find_thumbnail(fp)
+                                ensure_video_thumbnail(fp)
+                                find_or_extract_web_subtitles(fp)
+
+                                # Clean up intermediate temporary part files without touching real thumbnails or browser subtitles
                                 parent = fp.parent
                                 prefix = fp.stem + "."
                                 for item in parent.iterdir():
@@ -823,15 +837,6 @@ class DownloadManager:
                                                 item.unlink()
                                             except Exception:
                                                 pass
-                                        elif suffix_lower in [".vtt", ".srt"] and req.embed_subtitles:
-                                            try:
-                                                item.unlink()
-                                            except Exception:
-                                                pass
-
-                                # Auto-generate clean preview thumbnail if missing or corrupt
-                                from .storage import ensure_video_thumbnail
-                                ensure_video_thumbnail(fp)
                         except Exception:
                             pass
 

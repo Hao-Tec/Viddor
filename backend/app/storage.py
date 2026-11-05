@@ -17,27 +17,113 @@ def ensure_video_thumbnail(filepath: Path) -> Optional[Path]:
     If none exists or existing thumbnail is corrupted (< 1KB),
     generates a clean frame snapshot at 1s using FFmpeg.
     """
-    try:
-        for ext in [".jpg", ".webp", ".png", ".jpeg"]:
-            candidate = filepath.with_suffix(ext)
-            if candidate.exists() and candidate.stat().st_size > 1024:
-                return candidate
+def normalize_and_find_thumbnail(filepath: Path) -> Optional[Path]:
+    """
+    Finds existing companion thumbnail for a media file.
+    Inspects and auto-converts raw .img (MSN / Akamai CDN) files to standard .jpg so the
+    real platform preview image is preserved and never overwritten by video snapshots.
+    """
+    stem = filepath.stem
+    parent = filepath.parent
 
-        # Generate a clean thumbnail frame at 1s via FFmpeg
-        target_thumb = filepath.with_suffix(".jpg")
+    # 1. Check for raw .img files downloaded from CDNs
+    for img_candidate in [filepath.with_suffix(".img"), parent / f"{stem}.img"]:
+        if img_candidate.exists() and img_candidate.is_file():
+            try:
+                with open(img_candidate, "rb") as f:
+                    hdr = f.read(32)
+                real_ext = None
+                if hdr.startswith(b"\xff\xd8\xff"):
+                    real_ext = ".jpg"
+                elif hdr.startswith(b"\x89PNG"):
+                    real_ext = ".png"
+                elif hdr.startswith(b"RIFF") and b"WEBP" in hdr:
+                    real_ext = ".webp"
+                if real_ext:
+                    proper_thumb = img_candidate.with_suffix(real_ext)
+                    if img_candidate != proper_thumb:
+                        img_candidate.replace(proper_thumb)
+                    return proper_thumb
+            except Exception:
+                pass
+
+    # 2. Check standard companion image extensions
+    for ext in [".jpg", ".webp", ".png", ".jpeg"]:
+        candidate = filepath.with_suffix(ext)
+        if candidate.exists() and candidate.stat().st_size > 1024:
+            return candidate
+
+    return None
+
+def ensure_video_thumbnail(filepath: Path) -> Optional[Path]:
+    """
+    Ensures a companion thumbnail exists for a video file.
+    Prioritizes original platform thumbnails; only takes an FFmpeg snapshot if no thumbnail exists.
+    """
+    existing = normalize_and_find_thumbnail(filepath)
+    if existing:
+        return existing
+
+    target_thumb = filepath.with_suffix(".jpg")
+    try:
+        # Capture snapshot at 3 seconds to avoid black intro screens and splash logos
         cmd = [
             "ffmpeg", "-y",
-            "-ss", "00:00:01",
+            "-ss", "00:00:03",
             "-i", str(filepath),
             "-frames:v", "1",
             "-q:v", "2",
             str(target_thumb)
         ]
         res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
-        if res.returncode == 0 and target_thumb.exists() and target_thumb.stat().st_size > 1024:
+        if not target_thumb.exists() or target_thumb.stat().st_size < 1024:
+            # Fallback for very short clips
+            cmd[2] = "00:00:00.5"
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+
+        if target_thumb.exists() and target_thumb.stat().st_size > 1024:
             return target_thumb
     except Exception:
         pass
+    return None
+
+def find_or_extract_web_subtitles(filepath: Path) -> Optional[Path]:
+    """
+    Finds or converts companion subtitles to WebVTT format for browser playback.
+    If subtitles were embedded inside the video container, extracts a WebVTT track.
+    """
+    stem = filepath.stem
+    parent = filepath.parent
+
+    # 1. Check for existing .vtt companion files
+    for cand in [filepath.with_suffix(".vtt"), parent / f"{stem}.en.vtt", parent / f"{stem}.en-US.vtt", parent / f"{stem}.vtt"]:
+        if cand.exists() and cand.stat().st_size > 0:
+            return cand
+
+    # 2. Convert existing .srt companion files to .vtt for browser support
+    for cand in [filepath.with_suffix(".srt"), parent / f"{stem}.en.srt", parent / f"{stem}.en-US.srt"]:
+        if cand.exists() and cand.stat().st_size > 0:
+            vtt_target = cand.with_suffix(".vtt")
+            try:
+                cmd = ["ffmpeg", "-y", "-i", str(cand), str(vtt_target)]
+                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+                if vtt_target.exists() and vtt_target.stat().st_size > 0:
+                    return vtt_target
+            except Exception:
+                pass
+
+    # 3. If subtitles are embedded inside the media container, extract to companion .vtt
+    vtt_target = filepath.with_suffix(".vtt")
+    try:
+        cmd = ["ffmpeg", "-y", "-i", str(filepath), "-map", "0:s:0", str(vtt_target)]
+        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+        if res.returncode == 0 and vtt_target.exists() and vtt_target.stat().st_size > 0:
+            return vtt_target
+        elif vtt_target.exists():
+            vtt_target.unlink()
+    except Exception:
+        pass
+
     return None
 
 def format_bytes(size: float) -> str:
@@ -53,9 +139,10 @@ def get_storage_info() -> StorageInfo:
     # Disk usage for the volume containing DOWNLOAD_DIR
     total, used, free = shutil.disk_usage(DOWNLOAD_DIR)
     
-    # Calculate size used by Viddor downloads
+    # Calculate size used by Viddor downloads and count actual media items
     downloads_bytes = 0
     total_files = 0
+    media_files_count = 0
     for root, _, files in os.walk(DOWNLOAD_DIR):
         for f in files:
             fp = os.path.join(root, f)
@@ -63,6 +150,8 @@ def get_storage_info() -> StorageInfo:
                 stat = os.stat(fp)
                 downloads_bytes += stat.st_size
                 total_files += 1
+                if Path(f).suffix.lower() in MEDIA_EXTENSIONS:
+                    media_files_count += 1
             except OSError:
                 pass
                 
@@ -74,7 +163,7 @@ def get_storage_info() -> StorageInfo:
         used_disk_bytes=used,
         free_disk_bytes=free,
         downloads_bytes=downloads_bytes,
-        total_files=total_files,
+        total_files=media_files_count,  # Report actual media files matching the library list!
         total_disk_str=format_bytes(total),
         used_disk_str=format_bytes(used),
         free_disk_str=format_bytes(free),
@@ -100,22 +189,23 @@ def list_downloaded_files() -> List[FileItem]:
                 is_video = suffix in VIDEO_EXTENSIONS
                 is_audio = suffix in AUDIO_EXTENSIONS
                 
-                # Check for companion thumbnail (or auto-generate snapshot for videos)
-                stem = filepath.stem
-                thumb_url = None
-                thumb_file = None
-                for ext in [".jpg", ".webp", ".png", ".jpeg"]:
-                    thumb_candidate = filepath.with_suffix(ext)
-                    if thumb_candidate.exists() and thumb_candidate.stat().st_size > 1024:
-                        thumb_file = thumb_candidate
-                        break
-
+                # Check for companion thumbnail (prioritizes platform images over snapshots)
+                thumb_file = normalize_and_find_thumbnail(filepath)
                 if not thumb_file and is_video:
                     thumb_file = ensure_video_thumbnail(filepath)
 
+                thumb_url = None
                 if thumb_file and thumb_file.exists():
                     thumb_rel = thumb_file.relative_to(DOWNLOAD_DIR).as_posix()
                     thumb_url = f"/api/files/raw/{thumb_rel}"
+
+                # Check for companion web subtitles (.vtt)
+                sub_url = None
+                if is_video:
+                    sub_file = find_or_extract_web_subtitles(filepath)
+                    if sub_file and sub_file.exists():
+                        sub_rel = sub_file.relative_to(DOWNLOAD_DIR).as_posix()
+                        sub_url = f"/api/files/raw/{sub_rel}"
                         
                 mime = "video/mp4" if suffix == ".mp4" else \
                        "video/webm" if suffix == ".webm" else \
@@ -138,6 +228,7 @@ def list_downloaded_files() -> List[FileItem]:
                     is_audio=is_audio,
                     mime_type=mime,
                     thumbnail_url=thumb_url,
+                    subtitle_url=sub_url,
                     category=category
                 ))
             except Exception:
