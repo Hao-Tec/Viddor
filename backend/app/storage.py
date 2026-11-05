@@ -1,14 +1,44 @@
 import os
 import shutil
+import subprocess
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Set
 from .config import DOWNLOAD_DIR
 from .models import StorageInfo, FileItem
 
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".flv", ".ts"}
 AUDIO_EXTENSIONS = {".mp3", ".m4a", ".wav", ".opus", ".flac", ".aac", ".ogg"}
 MEDIA_EXTENSIONS = VIDEO_EXTENSIONS | AUDIO_EXTENSIONS
+
+def ensure_video_thumbnail(filepath: Path) -> Optional[Path]:
+    """
+    Ensures a companion thumbnail exists for a video file.
+    If none exists or existing thumbnail is corrupted (< 1KB),
+    generates a clean frame snapshot at 1s using FFmpeg.
+    """
+    try:
+        for ext in [".jpg", ".webp", ".png", ".jpeg"]:
+            candidate = filepath.with_suffix(ext)
+            if candidate.exists() and candidate.stat().st_size > 1024:
+                return candidate
+
+        # Generate a clean thumbnail frame at 1s via FFmpeg
+        target_thumb = filepath.with_suffix(".jpg")
+        cmd = [
+            "ffmpeg", "-y",
+            "-ss", "00:00:01",
+            "-i", str(filepath),
+            "-frames:v", "1",
+            "-q:v", "2",
+            str(target_thumb)
+        ]
+        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+        if res.returncode == 0 and target_thumb.exists() and target_thumb.stat().st_size > 1024:
+            return target_thumb
+    except Exception:
+        pass
+    return None
 
 def format_bytes(size: float) -> str:
     for unit in ['B', 'KB', 'MB', 'GB', 'TB']:
@@ -70,15 +100,22 @@ def list_downloaded_files() -> List[FileItem]:
                 is_video = suffix in VIDEO_EXTENSIONS
                 is_audio = suffix in AUDIO_EXTENSIONS
                 
-                # Check for companion thumbnail
+                # Check for companion thumbnail (or auto-generate snapshot for videos)
                 stem = filepath.stem
                 thumb_url = None
+                thumb_file = None
                 for ext in [".jpg", ".webp", ".png", ".jpeg"]:
                     thumb_candidate = filepath.with_suffix(ext)
-                    if thumb_candidate.exists():
-                        thumb_rel = thumb_candidate.relative_to(DOWNLOAD_DIR).as_posix()
-                        thumb_url = f"/api/files/raw/{thumb_rel}"
+                    if thumb_candidate.exists() and thumb_candidate.stat().st_size > 1024:
+                        thumb_file = thumb_candidate
                         break
+
+                if not thumb_file and is_video:
+                    thumb_file = ensure_video_thumbnail(filepath)
+
+                if thumb_file and thumb_file.exists():
+                    thumb_rel = thumb_file.relative_to(DOWNLOAD_DIR).as_posix()
+                    thumb_url = f"/api/files/raw/{thumb_rel}"
                         
                 mime = "video/mp4" if suffix == ".mp4" else \
                        "video/webm" if suffix == ".webm" else \
@@ -112,10 +149,10 @@ def list_downloaded_files() -> List[FileItem]:
 
 def delete_downloaded_file(relative_path: str) -> bool:
     try:
+        clean_rel = relative_path.lstrip("/\\")
+        target = (DOWNLOAD_DIR / clean_rel).resolve()
         # Prevent directory traversal
-        target = (DOWNLOAD_DIR / relative_path).resolve()
-        if not str(target).startswith(str(DOWNLOAD_DIR.resolve())):
-            return False
+        target.relative_to(DOWNLOAD_DIR.resolve())
             
         if target.exists() and target.is_file():
             parent = target.parent
@@ -146,7 +183,8 @@ def move_downloaded_file(relative_path: str, target_category: Optional[str] = No
     try:
         clean_rel = relative_path.lstrip("/\\")
         source = (DOWNLOAD_DIR / clean_rel).resolve()
-        if not str(source).startswith(str(DOWNLOAD_DIR.resolve())) or not source.exists() or not source.is_file():
+        source.relative_to(DOWNLOAD_DIR.resolve())
+        if not source.exists() or not source.is_file():
             return False
 
         if target_category and target_category.strip():
@@ -155,6 +193,7 @@ def move_downloaded_file(relative_path: str, target_category: Optional[str] = No
         else:
             dest_dir = DOWNLOAD_DIR.resolve()
 
+        dest_dir.relative_to(DOWNLOAD_DIR.resolve())
         dest_dir.mkdir(parents=True, exist_ok=True)
         dest_file = dest_dir / source.name
 
@@ -190,17 +229,32 @@ def move_downloaded_file(relative_path: str, target_category: Optional[str] = No
         print(f"[Storage] Move error: {e}")
         return False
 
-def cleanup_trash_files() -> dict:
+def cleanup_trash_files(active_paths: Optional[Set[Path]] = None) -> dict:
     """
     Scans DOWNLOAD_DIR and removes:
-    - Temporary and broken downloads (.part, .ytdl, .temp, .unknown_video)
-    - Leftover subtitle files (.vtt, .srt) already embedded or orphaned
+    - Temporary and broken downloads (.part, .ytdl, .temp, .unknown_video, .ttml)
+    - Standalone subtitle files (.vtt, .srt) that are ORPHANED (no matching media)
     - Orphaned thumbnail files (.jpg, .webp, .png) where no matching media exists
+    Safeguards active in-progress downloads against accidental deletion.
     """
     DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
     
     deleted_count = 0
     deleted_bytes = 0
+
+    # Active downloads safeguard
+    active_resolved = set()
+    active_names = set()
+    active_stems = set()
+    if active_paths:
+        for p in active_paths:
+            try:
+                r = p.resolve()
+                active_resolved.add(r)
+                active_names.add(r.name)
+                active_stems.add(r.stem)
+            except Exception:
+                pass
 
     # Gather all existing media stems
     media_stems = set()
@@ -210,7 +264,7 @@ def cleanup_trash_files() -> dict:
             if p.suffix.lower() in MEDIA_EXTENSIONS:
                 media_stems.add(p.stem)
 
-    TEMP_EXTENSIONS = {".part", ".ytdl", ".temp", ".tmp", ".unknown_video", ".aria2"}
+    TEMP_EXTENSIONS = {".part", ".ytdl", ".temp", ".tmp", ".unknown_video", ".aria2", ".ttml"}
     SUBTITLE_EXTENSIONS = {".vtt", ".srt"}
     IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".webp", ".png"}
 
@@ -222,15 +276,24 @@ def cleanup_trash_files() -> dict:
             suffix = file_path.suffix.lower()
             name_lower = f.lower()
 
+            # Skip active in-progress download files
+            if file_path.resolve() in active_resolved or file_path.name in active_names:
+                continue
+            if any(stem and stem in file_path.name for stem in active_stems):
+                continue
+
             should_delete = False
 
             # 1. Any temporary or incomplete part file
             if suffix in TEMP_EXTENSIONS or ".part" in name_lower or ".temp" in name_lower:
                 should_delete = True
 
-            # 2. Standalone subtitle files (already embedded into media containers or orphaned)
-            elif suffix in SUBTITLE_EXTENSIONS or ".vtt" in name_lower:
-                should_delete = True
+            # 2. Standalone subtitle files: ONLY delete if orphaned (no matching media file on disk)
+            elif suffix in SUBTITLE_EXTENSIONS:
+                stem = file_path.stem
+                has_media = any(m == stem or stem.startswith(m) or m.startswith(stem) for m in media_stems)
+                if not has_media:
+                    should_delete = True
 
             # 3. Orphaned thumbnails with no matching media file
             elif suffix in IMAGE_EXTENSIONS:

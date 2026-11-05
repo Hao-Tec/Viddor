@@ -812,17 +812,26 @@ class DownloadManager:
                                 if was_sanitized:
                                     await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Sanitized disguised streaming headers & applied FastStart for instant browser playback.")
 
-                                # Clean up intermediate subtitle and temporary part files
+                                # Clean up intermediate temporary files and embedded subtitles
                                 parent = fp.parent
                                 prefix = fp.stem + "."
                                 for item in parent.iterdir():
-                                    if item.is_file() and item != fp and item.name.startswith(prefix):
+                                    if item.is_file() and item != fp and (item.name.startswith(prefix) or item.stem == fp.stem):
                                         suffix_lower = item.suffix.lower()
-                                        if suffix_lower in [".vtt", ".srt", ".part", ".ytdl", ".temp", ".tmp"] or ".vtt" in item.name.lower():
+                                        if suffix_lower in [".part", ".ytdl", ".temp", ".tmp", ".ttml"]:
                                             try:
                                                 item.unlink()
                                             except Exception:
                                                 pass
+                                        elif suffix_lower in [".vtt", ".srt"] and req.embed_subtitles:
+                                            try:
+                                                item.unlink()
+                                            except Exception:
+                                                pass
+
+                                # Auto-generate clean preview thumbnail if missing or corrupt
+                                from .storage import ensure_video_thumbnail
+                                ensure_video_thumbnail(fp)
                         except Exception:
                             pass
 

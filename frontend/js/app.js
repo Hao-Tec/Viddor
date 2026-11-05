@@ -40,22 +40,26 @@ function showToast(message, type = 'info') {
   toast.className = 'toast';
 
   if (type === 'error') {
-    toast.className += ' bg-rose-600 text-white';
+    toast.className += ' bg-rose-600 text-white shadow-rose-950/40';
   } else if (type === 'success') {
-    toast.className += ' bg-emerald-600 text-white';
+    toast.className += ' bg-emerald-600 text-white shadow-emerald-950/40';
   } else {
-    toast.className += ' bg-slate-900 text-white border border-slate-700';
+    toast.className += ' bg-slate-900 text-white border border-slate-700 shadow-slate-950/40';
   }
+
+  const safeMsg = typeof message === 'string'
+    ? message.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    : String(message);
 
   toast.innerHTML = `
     <i data-lucide="${type === 'error' ? 'alert-circle' : type === 'success' ? 'check-circle' : 'info'}" class="w-4 h-4 mt-0.5 flex-shrink-0"></i>
-    <div class="flex-1 min-w-0 leading-snug">${message}</div>
+    <div class="flex-1 min-w-0 leading-snug break-words">${safeMsg}</div>
   `;
 
   container.appendChild(toast);
   if (window.lucide) lucide.createIcons({ root: toast });
 
-  const duration = type === 'error' ? 4000 : 2500;
+  const duration = type === 'error' ? 5000 : 2500;
   toastTimeout = setTimeout(() => {
     toast.style.opacity = '0';
     toast.style.transform = 'translateY(-12px)';

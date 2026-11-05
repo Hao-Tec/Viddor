@@ -8,6 +8,9 @@ async function loadLibrary(manual = false) {
   if (manual && icon) icon.classList.add("animate-spin");
 
   try {
+    if (typeof loadCategoriesList === 'function') {
+      await loadCategoriesList(true);
+    }
     const res = await fetch(`/api/files?_t=${Date.now()}`, {
       cache: 'no-store',
       headers: {

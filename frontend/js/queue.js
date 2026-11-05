@@ -9,12 +9,26 @@ function initStatusWebSocket() {
 
   statusWs = new WebSocket(wsUrl);
 
+  let lastCompletedCount = -1;
+
   statusWs.onmessage = (event) => {
     try {
       const data = JSON.parse(event.data);
       if (data.type === "queue_update" && data.jobs) {
         currentJobs = data.jobs;
         renderQueue(currentJobs);
+
+        // Auto-refresh downloads library when a job completes
+        const completedCount = currentJobs.filter(j => j.status === "completed").length;
+        if (lastCompletedCount !== -1 && completedCount > lastCompletedCount) {
+          if (typeof loadLibrary === "function") {
+            loadLibrary(false);
+          }
+          if (typeof loadStorage === "function") {
+            loadStorage();
+          }
+        }
+        lastCompletedCount = completedCount;
       }
     } catch (e) {
       console.error("Status WS error:", e);

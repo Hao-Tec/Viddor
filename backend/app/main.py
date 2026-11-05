@@ -362,7 +362,15 @@ async def get_storage():
 
 @app.post("/api/storage/cleanup")
 async def cleanup_storage():
-    result = cleanup_trash_files()
+    # Gather active downloading / queued file paths to safeguard against accidental deletion
+    active_paths = set()
+    for job in manager.jobs.values():
+        if job.status in ("queued", "downloading", "merging", "paused"):
+            if job.filepath:
+                active_paths.add(Path(job.filepath).resolve())
+            if job.filename:
+                active_paths.add((DOWNLOAD_DIR / job.filename).resolve())
+    result = cleanup_trash_files(active_paths=active_paths)
     await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Storage] Cleaned up {result['deleted_count']} trash file(s), freed {result['deleted_size_str']}.")
     return result
 
@@ -418,8 +426,13 @@ async def get_categories():
 @app.get("/api/categories/{category_name}")
 async def get_category_contents(category_name: str):
     safe_name = category_name.strip()
-    cat_dir = (DOWNLOAD_DIR / safe_name).resolve()
-    if not str(cat_dir).startswith(str(DOWNLOAD_DIR.resolve())) or not cat_dir.exists() or not cat_dir.is_dir():
+    try:
+        cat_dir = (DOWNLOAD_DIR / safe_name).resolve()
+        cat_dir.relative_to(DOWNLOAD_DIR.resolve())
+    except (ValueError, RuntimeError):
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    if not cat_dir.exists() or not cat_dir.is_dir():
         raise HTTPException(status_code=404, detail="Category folder not found")
     
     files = []
@@ -461,9 +474,16 @@ async def create_category(req: CategoryCreateRequest):
 @app.delete("/api/categories/{category_name}")
 async def delete_category(category_name: str, force: bool = False):
     safe_name = category_name.strip()
-    cat_dir = (DOWNLOAD_DIR / safe_name).resolve()
-    if not str(cat_dir).startswith(str(DOWNLOAD_DIR.resolve())) or not cat_dir.exists() or not cat_dir.is_dir():
+    try:
+        cat_dir = (DOWNLOAD_DIR / safe_name).resolve()
+        cat_dir.relative_to(DOWNLOAD_DIR.resolve())
+    except (ValueError, RuntimeError):
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    if not cat_dir.exists() or not cat_dir.is_dir():
         raise HTTPException(status_code=404, detail="Category folder not found")
+    if cat_dir == DOWNLOAD_DIR.resolve():
+        raise HTTPException(status_code=400, detail="Cannot delete root downloads folder")
     
     existing_items = [p for p in cat_dir.iterdir() if not p.name.startswith(".")]
     if existing_items and not force:
@@ -510,7 +530,12 @@ async def move_file(req: MoveFileRequest):
 # Range-supporting video streaming endpoint for instant HTML5 scrubbing & live preview
 @app.api_route("/api/files/stream/{file_path:path}", methods=["GET", "HEAD"])
 async def stream_file(file_path: str, request: Request):
-    target = (DOWNLOAD_DIR / file_path).resolve()
+    clean_path = file_path.lstrip("/\\")
+    try:
+        target = (DOWNLOAD_DIR / clean_path).resolve()
+        target.relative_to(DOWNLOAD_DIR.resolve())
+    except (ValueError, RuntimeError):
+        raise HTTPException(status_code=403, detail="Access denied")
     
     # If the target file doesn't exist, check if an in-progress .part file exists for live preview
     if not target.exists() or not target.is_file():
@@ -519,9 +544,6 @@ async def stream_file(file_path: str, request: Request):
             target = part_target
         else:
             raise HTTPException(status_code=404, detail="Media file not found")
-
-    if not str(target).startswith(str(DOWNLOAD_DIR.resolve())):
-        raise HTTPException(status_code=403, detail="Access denied")
 
     file_size = target.stat().st_size
     range_header = request.headers.get("range")
@@ -574,8 +596,14 @@ async def stream_file(file_path: str, request: Request):
 # Repair endpoint to strip disguised CDN headers and fix browser playback
 @app.post("/api/files/repair")
 async def repair_file(path: str):
-    target = (DOWNLOAD_DIR / path).resolve()
-    if not str(target).startswith(str(DOWNLOAD_DIR.resolve())) or not target.exists() or not target.is_file():
+    clean_path = path.lstrip("/\\")
+    try:
+        target = (DOWNLOAD_DIR / clean_path).resolve()
+        target.relative_to(DOWNLOAD_DIR.resolve())
+    except (ValueError, RuntimeError):
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail="File not found")
     
     repaired = sanitize_media_container(target)
@@ -587,8 +615,14 @@ async def repair_file(path: str):
 # Direct browser download endpoint
 @app.get("/api/files/download/{file_path:path}")
 async def download_file_browser(file_path: str):
-    target = (DOWNLOAD_DIR / file_path).resolve()
-    if not str(target).startswith(str(DOWNLOAD_DIR.resolve())) or not target.exists() or not target.is_file():
+    clean_path = file_path.lstrip("/\\")
+    try:
+        target = (DOWNLOAD_DIR / clean_path).resolve()
+        target.relative_to(DOWNLOAD_DIR.resolve())
+    except (ValueError, RuntimeError):
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail="File not found")
     
     return FileResponse(
@@ -600,8 +634,14 @@ async def download_file_browser(file_path: str):
 # Raw files endpoint (thumbnails, etc.)
 @app.get("/api/files/raw/{file_path:path}")
 async def get_raw_file(file_path: str):
-    target = (DOWNLOAD_DIR / file_path).resolve()
-    if not str(target).startswith(str(DOWNLOAD_DIR.resolve())) or not target.exists() or not target.is_file():
+    clean_path = file_path.lstrip("/\\")
+    try:
+        target = (DOWNLOAD_DIR / clean_path).resolve()
+        target.relative_to(DOWNLOAD_DIR.resolve())
+    except (ValueError, RuntimeError):
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail="File not found")
     return FileResponse(target)
 

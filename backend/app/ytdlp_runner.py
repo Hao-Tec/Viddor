@@ -28,10 +28,8 @@ def _safe_dfxp2srt(dfxp_data):
 yt_dlp.utils._utils.dfxp2srt = _safe_dfxp2srt
 yt_dlp.postprocessor.ffmpeg.dfxp2srt = _safe_dfxp2srt
 
-# 3. Patch FFmpegThumbnailsConvertorPP to prevent ffmpeg from misinterpreting JPEG .img files as Atari GEM images
-_orig_convert_run = yt_dlp.postprocessor.ffmpeg.FFmpegThumbnailsConvertorPP.run
-
-def _safe_convert_run(self, info):
+# 3. Patch FFmpegThumbnailsConvertorPP & FFmpegEmbedThumbnailPP to prevent ffmpeg from misinterpreting JPEG .img files as Atari GEM images
+def _fix_img_thumbnails(info):
     thumbnails = info.get('thumbnails') or []
     for t in thumbnails:
         filepath = t.get('filepath')
@@ -58,9 +56,20 @@ def _safe_convert_run(self, info):
                 except Exception:
                     pass
 
+_orig_convert_run = yt_dlp.postprocessor.ffmpeg.FFmpegThumbnailsConvertorPP.run
+
+def _safe_convert_run(self, info):
+    _fix_img_thumbnails(info)
     return _orig_convert_run(self, info)
 
 yt_dlp.postprocessor.ffmpeg.FFmpegThumbnailsConvertorPP.run = _safe_convert_run
+
+if hasattr(yt_dlp.postprocessor.ffmpeg, 'FFmpegEmbedThumbnailPP'):
+    _orig_embed_run = yt_dlp.postprocessor.ffmpeg.FFmpegEmbedThumbnailPP.run
+    def _safe_embed_run(self, info):
+        _fix_img_thumbnails(info)
+        return _orig_embed_run(self, info)
+    yt_dlp.postprocessor.ffmpeg.FFmpegEmbedThumbnailPP.run = _safe_embed_run
 
 import yt_dlp
 
