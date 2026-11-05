@@ -2,6 +2,7 @@
 
 let currentMode = 'single';
 let pendingConfirmCallback = null;
+let pendingConfirmResolve = null;
 
 // ================= THEME TOGGLE =================
 
@@ -62,35 +63,51 @@ function showToast(message, type = 'info') {
   }, duration);
 }
 
-function showConfirm(options) {
-  const modal = document.getElementById('confirm-modal');
-  const titleEl = document.getElementById('confirm-title');
-  const messageEl = document.getElementById('confirm-message');
-  const btnOk = document.getElementById('confirm-btn-ok');
+function showConfirm(options = {}) {
+  return new Promise((resolve) => {
+    const modal = document.getElementById('confirm-modal');
+    const titleEl = document.getElementById('confirm-title');
+    const messageEl = document.getElementById('confirm-message');
+    const btnOk = document.getElementById('confirm-btn-ok');
 
-  if (!modal) return;
+    if (!modal) {
+      resolve(false);
+      return;
+    }
 
-  titleEl.textContent = options.title || 'Confirm Action';
-  messageEl.textContent = options.message || 'Are you sure you want to proceed?';
-  btnOk.textContent = options.okText || 'Confirm';
+    if (titleEl) titleEl.textContent = options.title || 'Confirm Action';
+    if (messageEl) messageEl.textContent = options.message || 'Are you sure you want to proceed?';
+    if (btnOk) {
+      btnOk.textContent = options.okText || 'Confirm';
+      if (options.okColor === 'emerald') {
+        btnOk.className = 'px-3.5 py-1.5 rounded-lg text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-500 transition';
+      } else {
+        btnOk.className = 'px-3.5 py-1.5 rounded-lg text-xs font-medium text-white bg-rose-600 hover:bg-rose-500 transition';
+      }
+    }
 
-  if (options.okColor === 'emerald') {
-    btnOk.className = 'px-3.5 py-1.5 rounded-lg text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-500 transition';
-  } else {
-    btnOk.className = 'px-3.5 py-1.5 rounded-lg text-xs font-medium text-white bg-rose-600 hover:bg-rose-500 transition';
-  }
-
-  pendingConfirmCallback = options.onConfirm || null;
-  modal.classList.remove('hidden');
+    pendingConfirmCallback = options.onConfirm || null;
+    pendingConfirmResolve = resolve;
+    modal.classList.remove('hidden');
+    if (window.lucide) lucide.createIcons({ root: modal });
+  });
 }
 
-function closeConfirmModal(confirmed) {
+function closeConfirmModal(confirmed = false) {
   const modal = document.getElementById('confirm-modal');
   if (modal) modal.classList.add('hidden');
   if (confirmed && typeof pendingConfirmCallback === 'function') {
-    pendingConfirmCallback();
+    try {
+      pendingConfirmCallback();
+    } catch (e) {
+      console.error("Confirm callback error:", e);
+    }
+  }
+  if (typeof pendingConfirmResolve === 'function') {
+    pendingConfirmResolve(Boolean(confirmed));
   }
   pendingConfirmCallback = null;
+  pendingConfirmResolve = null;
 }
 
 // ================= TAB ROUTER =================
@@ -865,6 +882,7 @@ async function renderFolderManagerList() {
     const selectVal = document.getElementById('select-category')?.value || '';
 
     listEl.innerHTML = cachedCategoriesDetails.map(folder => {
+      const safeEncoded = encodeURIComponent(folder.name);
       const isSelected = selectVal === folder.name;
       const count = folder.file_count || 0;
       const sizeStr = folder.total_size_str || '0 B';
@@ -887,10 +905,10 @@ async function renderFolderManagerList() {
             </div>
           </div>
           <div class="flex items-center space-x-1.5 flex-shrink-0">
-            <button type="button" onclick="selectFolderFromManager('${folder.name.replace(/'/g, "\\'")}')" class="px-2.5 py-1 rounded text-[11px] font-medium ${isSelected ? 'bg-emerald-600 text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-emerald-600 hover:text-white'} transition" title="Select this folder for current download">
+            <button type="button" onclick="selectFolderFromManager('${safeEncoded}')" class="px-2.5 py-1 rounded text-[11px] font-medium ${isSelected ? 'bg-emerald-600 text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-emerald-600 hover:text-white'} transition" title="Select this folder for current download">
               ${isSelected ? 'Selected' : 'Select'}
             </button>
-            <button type="button" onclick="promptDeleteFolder('${folder.name.replace(/'/g, "\\'")}')" class="p-1 rounded text-rose-500 hover:bg-rose-100 dark:hover:bg-rose-950/50 transition" title="Delete folder">
+            <button type="button" onclick="promptDeleteFolder('${safeEncoded}')" class="p-1 rounded text-rose-500 hover:bg-rose-100 dark:hover:bg-rose-950/50 transition" title="Delete folder">
               <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
             </button>
           </div>
@@ -908,7 +926,8 @@ async function renderFolderManagerList() {
   }
 }
 
-function selectFolderFromManager(folderName) {
+function selectFolderFromManager(encodedOrRaw) {
+  const folderName = decodeURIComponent(encodedOrRaw);
   const select = document.getElementById('select-category');
   if (select) {
     select.value = folderName;
@@ -917,7 +936,8 @@ function selectFolderFromManager(folderName) {
   showToast(`Selected collection folder: "${folderName}"`, "info");
 }
 
-async function promptDeleteFolder(folderName) {
+async function promptDeleteFolder(encodedOrRaw) {
+  const folderName = decodeURIComponent(encodedOrRaw);
   try {
     const res = await fetch('/api/categories/' + encodeURIComponent(folderName));
     if (!res.ok) {
@@ -933,7 +953,8 @@ async function promptDeleteFolder(folderName) {
       const confirmed = await showConfirm({
         title: 'Delete Empty Folder',
         message: `Delete empty collection folder "${folderName}" from disk?`,
-        okText: 'Delete',
+        okText: 'Delete Folder',
+        okColor: 'rose',
         danger: true
       });
       if (!confirmed) return;
