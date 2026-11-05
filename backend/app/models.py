@@ -1,4 +1,5 @@
-from pydantic import BaseModel, Field
+import re
+from pydantic import BaseModel, Field, field_validator
 from typing import List, Optional
 
 class DownloadRequest(BaseModel):
@@ -18,6 +19,19 @@ class DownloadRequest(BaseModel):
     sponsorblock_remove: bool = Field(default=False, description="Remove sponsored / promotional segments via SponsorBlock")
     embed_chapters: bool = Field(default=True, description="Embed chapter marks into video file")
     allow_duplicate: bool = Field(default=False, description="Whether to allow downloading duplicate copy")
+
+    @field_validator('start_time', 'end_time', mode='before')
+    @classmethod
+    def validate_timestamp(cls, v):
+        if not v:
+            return None
+        v_str = str(v).strip()
+        if not v_str:
+            return None
+        # Must match HH:MM:SS, MM:SS, or integer seconds
+        if not re.match(r'^(?:(?:(?:\d{1,2}):)?([0-5]?\d):)?([0-5]?\d)$|^\d+$', v_str):
+            raise ValueError(f"Invalid timestamp '{v_str}'. Must be formatted as HH:MM:SS, MM:SS, or seconds (numbers only).")
+        return v_str
 
 class JobInfo(BaseModel):
     id: str

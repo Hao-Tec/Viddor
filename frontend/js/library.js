@@ -249,6 +249,35 @@ function renderLibrary(files) {
 
 let currentPlayerPath = null;
 let currentPlayerTitle = null;
+let playerSubtitlesActive = true;
+
+function togglePlayerSubtitles() {
+  const video = document.getElementById("player-video");
+  const btn = document.getElementById("player-sub-toggle-btn");
+  const label = document.getElementById("player-sub-toggle-label");
+  if (!video) return;
+
+  playerSubtitlesActive = !playerSubtitlesActive;
+
+  if (video.textTracks) {
+    for (let i = 0; i < video.textTracks.length; i++) {
+      video.textTracks[i].mode = playerSubtitlesActive ? "showing" : "disabled";
+    }
+  }
+
+  if (btn && label) {
+    if (playerSubtitlesActive) {
+      label.textContent = "Subtitles: ON";
+      btn.className = "px-2 sm:px-2.5 py-1 rounded border border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-medium flex items-center space-x-1.5 transition";
+    } else {
+      label.textContent = "Subtitles: OFF";
+      btn.className = "px-2 sm:px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-400 text-xs font-medium flex items-center space-x-1.5 transition";
+    }
+    if (window.lucide) lucide.createIcons({ root: btn });
+  }
+
+  showToast(playerSubtitlesActive ? "Subtitles enabled" : "Subtitles disabled", "info");
+}
 
 function openPlayerModal(encodedPath, title, encodedSubUrl = null) {
   const modal = document.getElementById("player-modal");
@@ -258,6 +287,8 @@ function openPlayerModal(encodedPath, title, encodedSubUrl = null) {
   const errDlBtn = document.getElementById("player-error-download-btn");
   const errBanner = document.getElementById("player-error-banner");
   const repairBtn = document.getElementById("player-repair-btn");
+  const subBtn = document.getElementById("player-sub-toggle-btn");
+  const subLabel = document.getElementById("player-sub-toggle-label");
 
   if (!modal || !video) return;
 
@@ -285,11 +316,22 @@ function openPlayerModal(encodedPath, title, encodedSubUrl = null) {
     track.src = subUrl;
     track.default = true;
     video.appendChild(track);
+
+    playerSubtitlesActive = true;
+    if (subBtn && subLabel) {
+      subBtn.classList.remove("hidden");
+      subLabel.textContent = "Subtitles: ON";
+      subBtn.className = "px-2 sm:px-2.5 py-1 rounded border border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-medium flex items-center space-x-1.5 transition";
+      if (window.lucide) lucide.createIcons({ root: subBtn });
+    }
+
     setTimeout(() => {
       if (video.textTracks && video.textTracks[0]) {
-        video.textTracks[0].mode = "showing";
+        video.textTracks[0].mode = playerSubtitlesActive ? "showing" : "disabled";
       }
     }, 150);
+  } else {
+    if (subBtn) subBtn.classList.add("hidden");
   }
 
   video.onerror = () => {
@@ -338,11 +380,12 @@ function closePlayerModal() {
   const modal = document.getElementById("player-modal");
   const video = document.getElementById("player-video");
   const errBanner = document.getElementById("player-error-banner");
-  const repairBtn = document.getElementById("player-repair-btn");
+  const subBtn = document.getElementById("player-sub-toggle-btn");
 
   if (!modal || !video) return;
 
   if (errBanner) errBanner.classList.add("hidden");
+  if (subBtn) subBtn.classList.add("hidden");
   currentPlayerPath = null;
   currentPlayerTitle = null;
 
@@ -359,18 +402,48 @@ function promptDeleteFile(relativePath) {
     okText: 'Delete File',
     okColor: 'rose',
     onConfirm: async () => {
+      // Immediate optimistic UI removal for instant feedback
+      const prevFiles = [...libraryFiles];
+      libraryFiles = libraryFiles.filter(f => f.relative_path !== relativePath);
+      renderCategoryPills(libraryFiles);
+      filterLibrary();
+
+      // Update badge counts immediately
+      const badge = document.getElementById("badge-library-count");
+      const mobileBadge = document.getElementById("badge-mobile-library");
+      if (badge) {
+        if (libraryFiles.length > 0) {
+          badge.textContent = libraryFiles.length;
+          badge.classList.remove("hidden");
+        } else {
+          badge.classList.add("hidden");
+        }
+      }
+      if (mobileBadge) {
+        if (libraryFiles.length > 0) mobileBadge.classList.remove("hidden");
+        else mobileBadge.classList.add("hidden");
+      }
+
       try {
         const res = await fetch(`/api/files?path=${encodeURIComponent(relativePath)}`, {
           method: 'DELETE'
         });
         if (res.ok) {
           showToast("File deleted successfully", "success");
-          await loadLibrary();
           if (typeof loadStorage === "function") loadStorage();
+          // Background sync to ensure storage and disk consistency
+          loadLibrary();
         } else {
+          // Revert optimistic removal on server failure
+          libraryFiles = prevFiles;
+          renderCategoryPills(libraryFiles);
+          filterLibrary();
           showToast("Failed to delete file", "error");
         }
       } catch (e) {
+        libraryFiles = prevFiles;
+        renderCategoryPills(libraryFiles);
+        filterLibrary();
         showToast("Delete error: " + e.message, "error");
       }
     }

@@ -215,6 +215,20 @@ function updateBatchLineCount() {
 
 // ================= DYNAMIC CONTAINER FORMAT ADAPTER =================
 
+function sanitizeTimestampInput(input) {
+  if (!input) return;
+  // Allow only digits and colons
+  let val = input.value.replace(/[^0-9:]/g, '');
+  // Limit to at most 2 colons
+  const parts = val.split(':');
+  if (parts.length > 3) {
+    val = parts.slice(0, 3).join(':');
+  }
+  // Remove consecutive colons
+  val = val.replace(/:{2,}/g, ':');
+  input.value = val;
+}
+
 function onQualityChanged() {
   const quality = document.getElementById('select-quality')?.value || 'best';
   const formatSelect = document.getElementById('select-format');
@@ -326,6 +340,16 @@ async function handleDownloadSubmit(event, bypassDuplicateCheck = false) {
   const category = (document.getElementById('select-category')?.value || document.getElementById('input-category')?.value || '').trim() || null;
   const start_time = document.getElementById('input-clip-start')?.value.trim() || null;
   const end_time = document.getElementById('input-clip-end')?.value.trim() || null;
+
+  const TIME_PATTERN = /^(?:(?:(?:\d{1,2}):)?([0-5]?\d):)?([0-5]?\d)$|^\d+$/;
+  if (start_time && !TIME_PATTERN.test(start_time)) {
+    showToast("Invalid Start Time. Must be HH:MM:SS, MM:SS, or seconds (numbers only, e.g. 00:01:30)", "error");
+    return;
+  }
+  if (end_time && !TIME_PATTERN.test(end_time)) {
+    showToast("Invalid End Time. Must be HH:MM:SS, MM:SS, or seconds (numbers only, e.g. 00:04:15)", "error");
+    return;
+  }
   const custom_referer = document.getElementById('input-referer')?.value.trim() || null;
 
   const payload = {
