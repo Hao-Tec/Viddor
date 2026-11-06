@@ -254,6 +254,10 @@ def extract_clean_error_message(lines: List[str], exit_code: int, target_url: Op
     if "video unavailable" in lower_err or "not available in your country" in lower_err or "geo-restricted" in lower_err:
         return f"Content Unavailable: The media on {host_display} is private, deleted, or geo-blocked in your region."
 
+    # 11. Unsupported URL / Single Page Application / Client-Side Rendered Player
+    if "unsupported url" in lower_err:
+        return f"Unsupported Webpage URL: '{host or 'page'}' renders media client-side using JavaScript. Click 'Send to Viddor' bookmarklet on the playing tab or paste the direct stream (.mkv/.mp4/.m3u8)."
+
     if len(cleaned) > 180:
         cleaned = cleaned[:177] + "..."
 

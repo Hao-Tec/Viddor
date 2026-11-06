@@ -1186,8 +1186,8 @@ function openBookmarkletModal() {
   if (modal) {
     const btn = document.getElementById('bookmarklet-button');
     if (btn) {
-      const host = window.location.host;
-      const code = `javascript:(function(){var%20u=encodeURIComponent(window.location.href);window.open('http://${host}/?url='+u,'_blank');})();`;
+      const origin = window.location.origin;
+      const code = `javascript:(function(){try{var v=document.querySelector('video source[src]')||document.querySelector('video[src]')||document.querySelector('iframe[src*="embed"], iframe[src*="player"], iframe[src*="stream"]');var s=v?(v.currentSrc||v.src||v.getAttribute('src')):'';var p=window.location.href;var t=(s&&(s.indexOf('http://')===0||s.indexOf('https://')===0))?s:p;var r=(t!==p)?'&ref='+encodeURIComponent(p):'';window.open('${origin}/?url='+encodeURIComponent(t)+r,'_blank');}catch(e){window.open('${origin}/?url='+encodeURIComponent(window.location.href),'_blank');}})();`;
       btn.setAttribute('href', code);
     }
     modal.classList.remove('hidden');
@@ -1200,8 +1200,8 @@ function closeBookmarkletModal() {
 }
 
 async function copyBookmarkletCode() {
-  const host = window.location.host;
-  const code = `javascript:(function(){var u=encodeURIComponent(window.location.href);window.open('http://${host}/?url='+u,'_blank');})();`;
+  const origin = window.location.origin;
+  const code = `javascript:(function(){try{var v=document.querySelector('video source[src]')||document.querySelector('video[src]')||document.querySelector('iframe[src*="embed"], iframe[src*="player"], iframe[src*="stream"]');var s=v?(v.currentSrc||v.src||v.getAttribute('src')):'';var p=window.location.href;var t=(s&&(s.indexOf('http://')===0||s.indexOf('https://')===0))?s:p;var r=(t!==p)?'&ref='+encodeURIComponent(p):'';window.open('${origin}/?url='+encodeURIComponent(t)+r,'_blank');}catch(e){window.open('${origin}/?url='+encodeURIComponent(window.location.href),'_blank');}})();`;
   try {
     await navigator.clipboard.writeText(code);
     showToast("Bookmarklet JavaScript copied to clipboard", "success");
@@ -1213,6 +1213,11 @@ async function copyBookmarkletCode() {
 function handleDeepLinkQuery() {
   const params = new URLSearchParams(window.location.search);
   const targetUrl = params.get('url') || params.get('download');
+  const refUrl = params.get('ref') || params.get('referer');
+  if (refUrl) {
+    const inputReferer = document.getElementById('input-referer');
+    if (inputReferer) inputReferer.value = decodeURIComponent(refUrl);
+  }
   if (targetUrl) {
     switchTab('downloader');
     const input = document.getElementById('input-url');
