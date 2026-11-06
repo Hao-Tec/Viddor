@@ -80,5 +80,18 @@ yt_dlp.postprocessor.ffmpeg.FFmpegThumbnailsConvertorPP.convert_thumbnail = _saf
 
 import yt_dlp
 
+# 4. Patch _write_subtitles so subtitle failures (e.g. HTTP 429 Too Many Requests) warn instead of aborting the download
+_orig_write_subtitles = yt_dlp.YoutubeDL._write_subtitles
+
+def _safe_write_subtitles(self, *args, **kwargs):
+    orig_ignore = self.params.get('ignoreerrors')
+    self.params['ignoreerrors'] = True
+    try:
+        return _orig_write_subtitles(self, *args, **kwargs)
+    finally:
+        self.params['ignoreerrors'] = orig_ignore
+
+yt_dlp.YoutubeDL._write_subtitles = _safe_write_subtitles
+
 if __name__ == "__main__":
     sys.exit(yt_dlp.main())

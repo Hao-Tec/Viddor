@@ -647,12 +647,12 @@ class DownloadManager:
         if req.embed_thumbnail:
             cmd.extend(["--write-thumbnail", "--convert-thumbnails", "jpg"])
         if req.embed_subtitles and not is_audio:
-            # Download both manual and automatic subtitles in English and source language
+            # Download both manual and automatic subtitles in English and original source language
             # Convert to srt for container embedding, and preserve WebVTT for instant web browser playback
             cmd.extend([
                 "--write-subs",
                 "--write-auto-subs",
-                "--sub-langs", "en.*,all,-live_chat",
+                "--sub-langs", "en.*,.*-orig,orig,-live_chat",
                 "--convert-subs", "srt",
                 "--embed-subs",
                 "--compat-options", "no-live-chat"
