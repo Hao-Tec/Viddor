@@ -145,8 +145,8 @@ async def extract_page_media_streams(page_url: str, referer: Optional[str] = Non
                 # If remote server responds with binary media, abort reading body
                 if ctype.startswith("video/") or ctype.startswith("audio/") or ctype in ["application/x-matroska", "application/octet-stream"]:
                     return ""
-                # Cap HTML read at 1 MB to prevent hanging on huge downloads
-                chunk = resp.read(1024 * 1024)
+                # Cap HTML read at 2.5 MB to provide generous room for heavy SPAs while preventing hanging on large files
+                chunk = resp.read(2560 * 1024)
                 return chunk.decode('utf-8', errors='ignore')
         
         html = await loop.run_in_executor(None, _fetch)

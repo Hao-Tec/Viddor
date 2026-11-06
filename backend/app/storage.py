@@ -134,10 +134,13 @@ def find_or_extract_web_subtitles(filepath: Path) -> Optional[Path]:
     stem = filepath.stem
     parent = filepath.parent
 
-    # 1. Check for existing .vtt companion files
-    for cand in [filepath.with_suffix(".vtt"), parent / f"{stem}.en.vtt", parent / f"{stem}.en-US.vtt", parent / f"{stem}.vtt"]:
-        if cand.exists() and cand.stat().st_size > 0:
-            return cand
+    # 1. Check for existing .vtt companion files (exact or language-tagged: .en.vtt, .English.vtt, etc.)
+    prefix = stem + "."
+    for item in parent.iterdir():
+        if item.is_file() and item.suffix.lower() == ".vtt":
+            if item.name == f"{stem}.vtt" or item.name.startswith(prefix) or item.stem == stem:
+                if item.stat().st_size > 0:
+                    return item
 
     # 2. Convert existing .srt companion files to .vtt for browser support
     for cand in [filepath.with_suffix(".srt"), parent / f"{stem}.en.srt", parent / f"{stem}.en-US.srt"]:
