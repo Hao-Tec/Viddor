@@ -337,7 +337,7 @@ async function handleDownloadSubmit(event, bypassDuplicateCheck = false) {
   const turbo_mode = document.getElementById('check-turbo')?.checked ?? false;
   const sponsorblock_remove = document.getElementById('check-sponsorblock')?.checked ?? false;
   const embed_chapters = document.getElementById('check-chapters')?.checked ?? true;
-  const category = (document.getElementById('select-category')?.value || document.getElementById('input-category')?.value || '').trim() || null;
+  const category = (document.getElementById('select-category')?.value || '').trim() || null;
   const start_time = document.getElementById('input-clip-start')?.value.trim() || null;
   const end_time = document.getElementById('input-clip-end')?.value.trim() || null;
 
