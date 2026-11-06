@@ -104,12 +104,28 @@ def sanitize_media_container(file_path: Path) -> bool:
 async def extract_page_media_streams(page_url: str, referer: Optional[str] = None) -> List[dict]:
     """
     Scrapes an HTML webpage for ALL embedded media sources (<video>, <source>, iframes, direct .m3u8/.mp4).
-    Returns list of dicts: [{"url": ..., "title": ..., "media_type": ..., "referer": ...}]
+    Also extracts companion subtitle <track> elements.
+    Returns list of dicts: [{"url": ..., "title": ..., "media_type": ..., "referer": ..., "subtitles": [...]}]
     """
     streams = []
     seen_urls = set()
     try:
         from urllib.parse import urljoin, urlparse, unquote
+        parsed = urlparse(page_url)
+        ext = Path(parsed.path).suffix.lower()
+
+        # FAST PATH: If the URL is already a direct media stream, do NOT fetch it as an HTML webpage!
+        media_exts = {'.mkv', '.mp4', '.webm', '.avi', '.mov', '.flv', '.ts', '.m3u8', '.mp3', '.m4a', '.aac', '.flac', '.opus', '.ogg', '.wav'}
+        if ext in media_exts:
+            fname = Path(parsed.path).stem or "Direct Media Stream"
+            return [{
+                "url": page_url,
+                "title": unquote(fname),
+                "media_type": "hls" if ext == ".m3u8" else "video",
+                "referer": referer or page_url,
+                "subtitles": []
+            }]
+
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
@@ -125,9 +141,28 @@ async def extract_page_media_streams(page_url: str, referer: Optional[str] = Non
         loop = asyncio.get_running_loop()
         def _fetch():
             with urllib.request.urlopen(req, timeout=10, context=ctx) as resp:
-                return resp.read().decode('utf-8', errors='ignore')
+                ctype = (resp.headers.get_content_type() or "").lower()
+                # If remote server responds with binary media, abort reading body
+                if ctype.startswith("video/") or ctype.startswith("audio/") or ctype in ["application/x-matroska", "application/octet-stream"]:
+                    return ""
+                # Cap HTML read at 1 MB to prevent hanging on huge downloads
+                chunk = resp.read(1024 * 1024)
+                return chunk.decode('utf-8', errors='ignore')
         
         html = await loop.run_in_executor(None, _fetch)
+        if not html:
+            return streams
+
+        # Extract companion subtitle <track> elements from page DOM
+        detected_tracks = []
+        for m in re.finditer(r'<track[^>]+src=["\']([^"\']+\.(?:vtt|srt)[^"\']*)["\']', html, re.IGNORECASE):
+            raw_t = m.group(1).strip()
+            full_t = urljoin(page_url, raw_t)
+            lbl_m = re.search(r'label=["\']([^"\']+)["\']', m.group(0), re.IGNORECASE)
+            lang_m = re.search(r'srclang=["\']([^"\']+)["\']', m.group(0), re.IGNORECASE)
+            t_label = lbl_m.group(1) if lbl_m else (lang_m.group(1) if lang_m else "Subtitle")
+            if not any(d["url"] == full_t for d in detected_tracks):
+                detected_tracks.append({"url": full_t, "label": t_label})
 
         # 1. Regex find all <video> or <source> tags
         for m in re.finditer(r'<(?:source|video)[^>]+src=["\']([^"\']+\.(?:mkv|mp4|webm|m3u8)[^"\']*)["\']', html, re.IGNORECASE):
@@ -141,7 +176,8 @@ async def extract_page_media_streams(page_url: str, referer: Optional[str] = Non
                     "url": full_url,
                     "title": unquote(fname),
                     "media_type": mtype,
-                    "referer": page_url
+                    "referer": page_url,
+                    "subtitles": detected_tracks
                 })
 
         # 2. Regex find all video iframe embeds (YouTube, Vimeo, Dailymotion, Bilibili)
@@ -156,7 +192,8 @@ async def extract_page_media_streams(page_url: str, referer: Optional[str] = Non
                     "url": full_url,
                     "title": f"Embedded Player ({urlparse(full_url).netloc})",
                     "media_type": "embed",
-                    "referer": page_url
+                    "referer": page_url,
+                    "subtitles": []
                 })
 
         # 3. Find any inline direct .m3u8 manifests in page scripts
@@ -169,7 +206,8 @@ async def extract_page_media_streams(page_url: str, referer: Optional[str] = Non
                     "url": full_url,
                     "title": unquote(fname),
                     "media_type": "hls",
-                    "referer": page_url
+                    "referer": page_url,
+                    "subtitles": detected_tracks
                 })
     except Exception:
         pass
@@ -823,6 +861,36 @@ class DownloadManager:
                                 was_sanitized = sanitize_media_container(fp)
                                 if was_sanitized:
                                     await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Sanitized disguised streaming headers & applied FastStart for instant browser playback.")
+
+                                # Download any provided external companion subtitles (.vtt/.srt)
+                                if req.subtitle_urls:
+                                    for sub_idx, sub_item in enumerate(req.subtitle_urls):
+                                        try:
+                                            sub_url = str(sub_item).strip()
+                                            if not sub_url:
+                                                continue
+                                            sub_parsed = urlparse(sub_url)
+                                            sub_ext = Path(sub_parsed.path).suffix.lower()
+                                            if not sub_ext or sub_ext not in ['.vtt', '.srt']:
+                                                sub_ext = '.vtt'
+                                            stem_label = unquote(Path(sub_parsed.path).stem) or f"track_{sub_idx + 1}"
+                                            target_sub_file = fp.parent / f"{fp.stem}.{stem_label}{sub_ext}"
+                                            
+                                            s_req = urllib.request.Request(sub_url, headers={
+                                                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
+                                                "Referer": req.custom_referer or job.url
+                                            })
+                                            s_ctx = ssl.create_default_context()
+                                            s_ctx.check_hostname = False
+                                            s_ctx.verify_mode = ssl.CERT_NONE
+                                            with urllib.request.urlopen(s_req, timeout=12, context=s_ctx) as s_resp:
+                                                sub_bytes = s_resp.read(5 * 1024 * 1024)
+                                                if sub_bytes and len(sub_bytes) > 20:
+                                                    with open(target_sub_file, "wb") as sf:
+                                                        sf.write(sub_bytes)
+                                                    await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Saved companion subtitle: {target_sub_file.name}")
+                                        except Exception as sub_err:
+                                            await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] External subtitle download skipped: {sub_err}")
 
                                 # Normalize platform thumbnails and extract browser WebVTT subtitles
                                 from .storage import normalize_and_find_thumbnail, ensure_video_thumbnail, find_or_extract_web_subtitles

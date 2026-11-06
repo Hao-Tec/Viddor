@@ -3,10 +3,13 @@ import os
 import sys
 import shutil
 import mimetypes
+import ssl
+import urllib.request
 from datetime import datetime
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlparse, parse_qs, urlencode, urlunparse, unquote
 
 from fastapi import FastAPI, HTTPException, Request, Response, UploadFile, File, Form, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -56,7 +59,6 @@ app.add_middleware(
 
 def _inspect_sync(url: str, cookies_enabled: bool, player_client: str = "default") -> dict:
     if url.startswith("magnet:?"):
-        from urllib.parse import parse_qs, urlparse, unquote
         parsed = urlparse(url)
         qs = parse_qs(parsed.query)
         dn_list = qs.get("dn", [])
@@ -80,10 +82,59 @@ def _inspect_sync(url: str, cookies_enabled: bool, player_client: str = "default
             }]
         }
 
+    # Fast path for direct media files (.mkv, .mp4, .webm, .mov, .avi, .flv, .ts, .mp3, .m4a, etc.)
+    parsed_check = urlparse(url)
+    direct_ext = Path(parsed_check.path).suffix.lower()
+    media_file_exts = {'.mkv', '.mp4', '.webm', '.mov', '.avi', '.flv', '.ts', '.mp3', '.m4a', '.aac', '.flac', '.wav', '.opus', '.ogg'}
+    if direct_ext in media_file_exts:
+        try:
+            head_req = urllib.request.Request(
+                url,
+                headers={
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36',
+                    'Accept': '*/*'
+                },
+                method='HEAD'
+            )
+            head_ctx = ssl.create_default_context()
+            head_ctx.check_hostname = False
+            head_ctx.verify_mode = ssl.CERT_NONE
+            with urllib.request.urlopen(head_req, timeout=6, context=head_ctx) as head_resp:
+                cl_header = head_resp.headers.get('Content-Length')
+                ctype = (head_resp.headers.get_content_type() or "").lower()
+                final_url = head_resp.geturl() or url
+                filesize = int(cl_header) if cl_header and cl_header.isdigit() else None
+                
+                # Pick the cleanest readable title from original URL or redirected filename
+                orig_stem = unquote(Path(parsed_check.path).stem)
+                final_stem = unquote(Path(urlparse(final_url).path).stem)
+                chosen_title = orig_stem if orig_stem and len(orig_stem) < 40 and not orig_stem.isalnum() else (orig_stem or final_stem or "Direct Media Stream")
+                clean_ext = direct_ext.lstrip('.')
+
+                return {
+                    'id': chosen_title,
+                    'title': chosen_title,
+                    'url': url,
+                    'ext': clean_ext,
+                    'filesize': filesize,
+                    'filesize_approx': filesize,
+                    'extractor': 'generic:direct',
+                    'extractor_key': 'DirectStream',
+                    'formats': [{
+                        'format_id': 'direct',
+                        'ext': clean_ext,
+                        'filesize': filesize,
+                        'format_note': f"Direct {clean_ext.upper()} file ({format_bytes(filesize) if filesize else 'Stream'})",
+                        'vcodec': 'video' if not ctype.startswith('audio') else 'none',
+                        'acodec': 'audio'
+                    }]
+                }
+        except Exception:
+            pass  # Fallback to yt-dlp if HEAD fails
+
     # If YouTube URL contains both v= and &list=, strip list= so single video inspection doesn't fail on private playlist items
     clean_url = url
     if ("youtube.com" in url or "youtu.be" in url) and ("v=" in url or "youtu.be/" in url) and "&list=" in url:
-        from urllib.parse import urlparse, parse_qs, urlencode, urlunparse
         parsed = urlparse(url)
         qs = parse_qs(parsed.query)
         if "v" in qs:
@@ -170,7 +221,6 @@ async def check_duplicate_download(req: DuplicateCheckRequest):
 
         # 2. Check if YouTube video ID is contained in existing file stems on disk
         if ("youtube.com" in target_url or "youtu.be" in target_url):
-            from urllib.parse import urlparse, parse_qs
             v_id = None
             if "youtu.be/" in target_url:
                 v_id = target_url.split("youtu.be/")[1].split("?")[0].split("&")[0]
@@ -526,6 +576,24 @@ async def move_file(req: MoveFileRequest):
     target_name = req.target_category if req.target_category else "Downloads Root"
     await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Storage] Moved '{Path(req.relative_path).name}' to '{target_name}'.")
     return {"success": True, "target_category": req.target_category}
+
+@app.post("/api/files/thumbnail/regenerate")
+async def regenerate_file_thumbnail(path: str):
+    clean_path = path.lstrip("/\\")
+    try:
+        target = (DOWNLOAD_DIR / clean_path).resolve()
+        target.relative_to(DOWNLOAD_DIR.resolve())
+    except (ValueError, RuntimeError):
+        raise HTTPException(status_code=403, detail="Access denied")
+    
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Media file not found")
+    
+    thumb = ensure_video_thumbnail(target, force_regenerate=True)
+    if not thumb or not thumb.exists():
+        raise HTTPException(status_code=500, detail="Could not capture video frame for thumbnail")
+    
+    return {"success": True, "thumbnail": thumb.name}
 
 # Range-supporting video streaming endpoint for instant HTML5 scrubbing & live preview
 @app.api_route("/api/files/stream/{file_path:path}", methods=["GET", "HEAD"])

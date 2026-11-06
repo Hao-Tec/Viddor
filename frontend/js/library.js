@@ -234,10 +234,17 @@ function renderLibrary(files) {
               </button>
             </div>
 
-            <!-- Delete Button (triggers custom confirm dialog) -->
-            <button onclick="promptDeleteFile('${safeRelPath}')" class="p-1 rounded text-slate-400 hover:text-rose-500 transition" title="Delete File">
-              <i data-lucide="trash-2" class="w-4 h-4"></i>
-            </button>
+            <div class="flex items-center space-x-1">
+              <!-- Regenerate Video Frame Thumbnail -->
+              <button onclick="regenerateThumbnail('${safeRelPath}')" class="p-1 rounded text-slate-400 hover:text-emerald-500 transition" title="Extract crisp action frame from video">
+                <i data-lucide="camera" class="w-4 h-4"></i>
+              </button>
+
+              <!-- Delete Button (triggers custom confirm dialog) -->
+              <button onclick="promptDeleteFile('${safeRelPath}')" class="p-1 rounded text-slate-400 hover:text-rose-500 transition" title="Delete File">
+                <i data-lucide="trash-2" class="w-4 h-4"></i>
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -456,6 +463,25 @@ function promptDeleteFile(encodedPath) {
       }
     }
   });
+}
+
+async function regenerateThumbnail(encodedRelPath) {
+  const relPath = decodeURIComponent(encodedRelPath);
+  try {
+    showToast("Extracting action frame from video...", "info");
+    const res = await fetch(`/api/files/thumbnail/regenerate?path=${encodeURIComponent(relPath)}`, {
+      method: "POST"
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      showToast("Updated thumbnail with video action frame!", "success");
+      await loadLibrary();
+    } else {
+      showToast(data.detail || "Could not generate thumbnail from video", "error");
+    }
+  } catch (err) {
+    showToast("Thumbnail generation failed: " + err.message, "error");
+  }
 }
 
 // Move file to another collection folder modal & action

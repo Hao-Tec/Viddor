@@ -351,6 +351,8 @@ async function handleDownloadSubmit(event, bypassDuplicateCheck = false) {
     return;
   }
   const custom_referer = document.getElementById('input-referer')?.value.trim() || null;
+  const subVal = document.getElementById('input-subtitles')?.value?.trim();
+  const subtitle_urls = subVal ? subVal.split(',').map(s => s.trim()).filter(Boolean) : null;
 
   const payload = {
     urls: urls,
@@ -367,6 +369,7 @@ async function handleDownloadSubmit(event, bypassDuplicateCheck = false) {
     start_time: start_time,
     end_time: end_time,
     custom_referer: custom_referer,
+    subtitle_urls: subtitle_urls,
     cookies_enabled: true,
     allow_duplicate: bypassDuplicateCheck
   };
@@ -922,7 +925,7 @@ async function renderFolderManagerList() {
     const selectVal = document.getElementById('select-category')?.value || '';
 
     listEl.innerHTML = cachedCategoriesDetails.map(folder => {
-      const safeEncoded = encodeURIComponent(folder.name);
+      const safeEncoded = encodeURIComponent(folder.name).replace(/'/g, "%27");
       const isSelected = selectVal === folder.name;
       const count = folder.file_count || 0;
       const sizeStr = folder.total_size_str || '0 B';
@@ -1187,7 +1190,7 @@ function openBookmarkletModal() {
     const btn = document.getElementById('bookmarklet-button');
     if (btn) {
       const origin = window.location.origin;
-      const code = `javascript:(function(){try{var v=document.querySelector('video source[src]')||document.querySelector('video[src]')||document.querySelector('iframe[src*="embed"], iframe[src*="player"], iframe[src*="stream"]');var s=v?(v.currentSrc||v.src||v.getAttribute('src')):'';var p=window.location.href;var t=(s&&(s.indexOf('http://')===0||s.indexOf('https://')===0))?s:p;var r=(t!==p)?'&ref='+encodeURIComponent(p):'';window.open('${origin}/?url='+encodeURIComponent(t)+r,'_blank');}catch(e){window.open('${origin}/?url='+encodeURIComponent(window.location.href),'_blank');}})();`;
+      const code = `javascript:(function(){try{var v=document.querySelector('video source[src]')||document.querySelector('video[src]')||document.querySelector('iframe[src*="embed"], iframe[src*="player"], iframe[src*="stream"]');var s=v?(v.currentSrc||v.src||v.getAttribute('src')):'';var p=window.location.href;var t=(s&&(s.indexOf('http://')===0||s.indexOf('https://')===0))?s:p;var r=(t!==p)?'&ref='+encodeURIComponent(p):'';var trks=Array.from(document.querySelectorAll('video track[src]')).map(function(k){return k.src}).filter(Boolean);var subQ=trks.length?'&subs='+encodeURIComponent(trks.join(',')):'';window.open('${origin}/?url='+encodeURIComponent(t)+r+subQ,'_blank');}catch(e){window.open('${origin}/?url='+encodeURIComponent(window.location.href),'_blank');}})();`;
       btn.setAttribute('href', code);
     }
     modal.classList.remove('hidden');
@@ -1201,7 +1204,7 @@ function closeBookmarkletModal() {
 
 async function copyBookmarkletCode() {
   const origin = window.location.origin;
-  const code = `javascript:(function(){try{var v=document.querySelector('video source[src]')||document.querySelector('video[src]')||document.querySelector('iframe[src*="embed"], iframe[src*="player"], iframe[src*="stream"]');var s=v?(v.currentSrc||v.src||v.getAttribute('src')):'';var p=window.location.href;var t=(s&&(s.indexOf('http://')===0||s.indexOf('https://')===0))?s:p;var r=(t!==p)?'&ref='+encodeURIComponent(p):'';window.open('${origin}/?url='+encodeURIComponent(t)+r,'_blank');}catch(e){window.open('${origin}/?url='+encodeURIComponent(window.location.href),'_blank');}})();`;
+  const code = `javascript:(function(){try{var v=document.querySelector('video source[src]')||document.querySelector('video[src]')||document.querySelector('iframe[src*="embed"], iframe[src*="player"], iframe[src*="stream"]');var s=v?(v.currentSrc||v.src||v.getAttribute('src')):'';var p=window.location.href;var t=(s&&(s.indexOf('http://')===0||s.indexOf('https://')===0))?s:p;var r=(t!==p)?'&ref='+encodeURIComponent(p):'';var trks=Array.from(document.querySelectorAll('video track[src]')).map(function(k){return k.src}).filter(Boolean);var subQ=trks.length?'&subs='+encodeURIComponent(trks.join(',')):'';window.open('${origin}/?url='+encodeURIComponent(t)+r+subQ,'_blank');}catch(e){window.open('${origin}/?url='+encodeURIComponent(window.location.href),'_blank');}})();`;
   try {
     await navigator.clipboard.writeText(code);
     showToast("Bookmarklet JavaScript copied to clipboard", "success");
@@ -1214,9 +1217,15 @@ function handleDeepLinkQuery() {
   const params = new URLSearchParams(window.location.search);
   const targetUrl = params.get('url') || params.get('download');
   const refUrl = params.get('ref') || params.get('referer');
+  const subsUrl = params.get('subs') || params.get('subtitles');
+
   if (refUrl) {
     const inputReferer = document.getElementById('input-referer');
     if (inputReferer) inputReferer.value = decodeURIComponent(refUrl);
+  }
+  if (subsUrl) {
+    const inputSubs = document.getElementById('input-subtitles');
+    if (inputSubs) inputSubs.value = decodeURIComponent(subsUrl);
   }
   if (targetUrl) {
     switchTab('downloader');

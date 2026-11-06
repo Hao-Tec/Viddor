@@ -55,15 +55,16 @@ def normalize_and_find_thumbnail(filepath: Path) -> Optional[Path]:
 
     return None
 
-def ensure_video_thumbnail(filepath: Path) -> Optional[Path]:
+def ensure_video_thumbnail(filepath: Path, force_regenerate: bool = False) -> Optional[Path]:
     """
     Ensures a companion thumbnail exists for a video file.
-    Prioritizes original platform thumbnails; only takes an FFmpeg snapshot if no thumbnail exists.
+    Prioritizes original platform thumbnails unless force_regenerate is requested.
     Uses ffprobe to identify duration and FFmpeg thumbnail filter to avoid monotone/black intro frames.
     """
-    existing = normalize_and_find_thumbnail(filepath)
-    if existing:
-        return existing
+    if not force_regenerate:
+        existing = normalize_and_find_thumbnail(filepath)
+        if existing and existing.stat().st_size > 4096:
+            return existing
 
     target_thumb = filepath.with_suffix(".jpg")
     try:
@@ -111,7 +112,7 @@ def ensure_video_thumbnail(filepath: Path) -> Optional[Path]:
             # Fallback direct frame capture
             fallback_cmd = [
                 "ffmpeg", "-y",
-                "-ss", "00:00:01",
+                "-ss", "00:00:03",
                 "-i", str(filepath),
                 "-frames:v", "1",
                 "-q:v", "2",
@@ -202,6 +203,7 @@ def get_storage_info() -> StorageInfo:
         free_disk_bytes=free,
         downloads_bytes=downloads_bytes,
         total_files=media_files_count,  # Report actual media files matching the library list!
+        all_files_count=total_files,    # Complete file count including thumbnails and subtitles
         total_disk_str=format_bytes(total),
         used_disk_str=format_bytes(used),
         free_disk_str=format_bytes(free),

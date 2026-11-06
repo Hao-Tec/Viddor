@@ -19,6 +19,7 @@ class DownloadRequest(BaseModel):
     sponsorblock_remove: bool = Field(default=False, description="Remove sponsored / promotional segments via SponsorBlock")
     embed_chapters: bool = Field(default=True, description="Embed chapter marks into video file")
     allow_duplicate: bool = Field(default=False, description="Whether to allow downloading duplicate copy")
+    subtitle_urls: Optional[List[str]] = Field(default=None, description="Optional external subtitle track URLs (.vtt/.srt)")
 
     @field_validator('start_time', 'end_time', mode='before')
     @classmethod
@@ -67,6 +68,7 @@ class StorageInfo(BaseModel):
     free_disk_bytes: int
     downloads_bytes: int
     total_files: int
+    all_files_count: Optional[int] = None
     total_disk_str: str
     used_disk_str: str
     free_disk_str: str
