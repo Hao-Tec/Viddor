@@ -608,7 +608,7 @@ class DownloadManager:
         if req.player_client and req.player_client != "default":
             cmd.extend(["--extractor-args", f"youtube:player_client={req.player_client}"])
         else:
-            cmd.extend(["--extractor-args", "youtube:player_client=android,web"])
+            cmd.extend(["--extractor-args", "youtube:player_client=android,web,ios"])
 
         # Container & Format validation
         quality = req.quality

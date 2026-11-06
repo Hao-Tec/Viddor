@@ -112,7 +112,7 @@ def _inspect_sync(url: str, cookies_enabled: bool, player_client: str = "default
         clients = [c.strip() for c in player_client.split(",") if c.strip()]
         ydl_opts['extractor_args'] = {'youtube': {'player_client': clients}}
     else:
-        ydl_opts['extractor_args'] = {'youtube': {'player_client': ['android', 'web']}}
+        ydl_opts['extractor_args'] = {'youtube': {'player_client': ['android', 'web', 'ios']}}
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         return ydl.extract_info(clean_url, download=False)
