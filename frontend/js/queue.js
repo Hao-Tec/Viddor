@@ -123,7 +123,7 @@ function renderQueue(jobs) {
           <div class="flex items-center space-x-1.5">
             <!-- Watch Live Preview while downloading -->
             ${(isDownloading || isPaused) && (job.can_preview || (previewTarget && progress > 0.5)) ? `
-              <button onclick="openPlayerModal('${encodeURIComponent(previewTarget)}', '${safeTitle}')" class="px-2 py-1 rounded bg-emerald-100 hover:bg-emerald-200 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 text-xs font-medium flex items-center space-x-1 transition" title="Watch video while downloading">
+              <button onclick="openPlayerModal('${encodeURIComponent(previewTarget).replace(/'/g, "%27")}', '${encodeURIComponent(title).replace(/'/g, "%27")}')" class="px-2 py-1 rounded bg-emerald-100 hover:bg-emerald-200 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 text-xs font-medium flex items-center space-x-1 transition" title="Watch video while downloading">
                 <i data-lucide="play" class="w-3.5 h-3.5"></i>
                 <span>Watch Live</span>
               </button>

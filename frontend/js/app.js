@@ -646,7 +646,19 @@ async function inspectCurrentUrl() {
 
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
-      throw new Error(err.detail || "Inspection failed");
+      const detail = err.detail;
+      let toastMsg = "Inspection failed";
+      let terminalMsg = "Inspection failed";
+      if (typeof detail === 'object' && detail !== null) {
+        toastMsg = detail.message || toastMsg;
+        terminalMsg = detail.raw_error || toastMsg;
+      } else if (typeof detail === 'string') {
+        toastMsg = detail;
+        terminalMsg = detail;
+      }
+      const errObj = new Error(toastMsg);
+      errObj.rawError = terminalMsg;
+      throw errObj;
     }
 
     const data = await res.json();
@@ -656,7 +668,7 @@ async function inspectCurrentUrl() {
     appendTerminalLine(`[Inspector] Extracted metadata for: "${data.title}" (${data.formats?.length || 0} stream profiles).`);
   } catch (err) {
     showToast(err.message, "error");
-    appendTerminalLine(`[Inspector Error] ${err.message}`);
+    appendTerminalLine(`[Inspector Error] ${err.rawError || err.message}`);
   } finally {
     if (btnInspect) {
       btnInspect.disabled = false;

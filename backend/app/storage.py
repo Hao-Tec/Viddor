@@ -20,17 +20,17 @@ def ensure_video_thumbnail(filepath: Path) -> Optional[Path]:
 def normalize_and_find_thumbnail(filepath: Path) -> Optional[Path]:
     """
     Finds existing companion thumbnail for a media file.
-    Inspects and auto-converts raw .img (MSN / Akamai CDN) files to standard .jpg so the
+    Inspects and auto-converts raw .img/.image files to standard .jpg so the
     real platform preview image is preserved and never overwritten by video snapshots.
     """
     stem = filepath.stem
     parent = filepath.parent
 
-    # 1. Check for raw .img files downloaded from CDNs
-    for img_candidate in [filepath.with_suffix(".img"), parent / f"{stem}.img"]:
-        if img_candidate.exists() and img_candidate.is_file():
+    # 1. Check for raw .img/.image files downloaded from CDNs
+    for cand in [filepath.with_suffix(".img"), filepath.with_suffix(".image"), parent / f"{stem}.img", parent / f"{stem}.image"]:
+        if cand.exists() and cand.is_file():
             try:
-                with open(img_candidate, "rb") as f:
+                with open(cand, "rb") as f:
                     hdr = f.read(32)
                 real_ext = None
                 if hdr.startswith(b"\xff\xd8\xff"):
@@ -40,9 +40,9 @@ def normalize_and_find_thumbnail(filepath: Path) -> Optional[Path]:
                 elif hdr.startswith(b"RIFF") and b"WEBP" in hdr:
                     real_ext = ".webp"
                 if real_ext:
-                    proper_thumb = img_candidate.with_suffix(real_ext)
-                    if img_candidate != proper_thumb:
-                        img_candidate.replace(proper_thumb)
+                    proper_thumb = cand.with_suffix(real_ext)
+                    if cand != proper_thumb:
+                        cand.replace(proper_thumb)
                     return proper_thumb
             except Exception:
                 pass
@@ -59,6 +59,7 @@ def ensure_video_thumbnail(filepath: Path) -> Optional[Path]:
     """
     Ensures a companion thumbnail exists for a video file.
     Prioritizes original platform thumbnails; only takes an FFmpeg snapshot if no thumbnail exists.
+    Uses ffprobe to identify duration and FFmpeg thumbnail filter to avoid monotone/black intro frames.
     """
     existing = normalize_and_find_thumbnail(filepath)
     if existing:
@@ -66,20 +67,57 @@ def ensure_video_thumbnail(filepath: Path) -> Optional[Path]:
 
     target_thumb = filepath.with_suffix(".jpg")
     try:
-        # Capture snapshot at 3 seconds to avoid black intro screens and splash logos
+        # Determine video duration with ffprobe to skip intro splash bumpers and black screens
+        probe_cmd = [
+            "ffprobe", "-v", "error",
+            "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1",
+            str(filepath)
+        ]
+        probe_res = subprocess.run(probe_cmd, capture_output=True, text=True, timeout=5)
+        duration = 0.0
+        try:
+            duration = float(probe_res.stdout.strip())
+        except (ValueError, TypeError):
+            duration = 0.0
+
+        # Choose snapshot seek point:
+        # If duration > 12s, seek to 5s or 15% (past 3-5s intro bumpers like GoPro logos)
+        # If duration between 4s and 12s, seek to 2s
+        # If short (<4s), seek to 0.5s or 0.1s
+        if duration >= 12.0:
+            seek_pos = min(6.0, duration * 0.15)
+        elif duration >= 4.0:
+            seek_pos = 2.0
+        elif duration > 0.5:
+            seek_pos = duration * 0.3
+        else:
+            seek_pos = 0.1
+
+        # Use FFmpeg with thumbnail filter to pick the most representative frame
+        # (evaluates color variance and skips monotone/black frames)
         cmd = [
             "ffmpeg", "-y",
-            "-ss", "00:00:03",
+            "-ss", f"{seek_pos:.2f}",
             "-i", str(filepath),
+            "-vf", "thumbnail=30",
             "-frames:v", "1",
             "-q:v", "2",
             str(target_thumb)
         ]
-        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12)
+
         if not target_thumb.exists() or target_thumb.stat().st_size < 1024:
-            # Fallback for very short clips
-            cmd[2] = "00:00:00.5"
-            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+            # Fallback direct frame capture
+            fallback_cmd = [
+                "ffmpeg", "-y",
+                "-ss", "00:00:01",
+                "-i", str(filepath),
+                "-frames:v", "1",
+                "-q:v", "2",
+                str(target_thumb)
+            ]
+            subprocess.run(fallback_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
 
         if target_thumb.exists() and target_thumb.stat().st_size > 1024:
             return target_thumb
@@ -357,7 +395,7 @@ def cleanup_trash_files(active_paths: Optional[Set[Path]] = None) -> dict:
 
     TEMP_EXTENSIONS = {".part", ".ytdl", ".temp", ".tmp", ".unknown_video", ".aria2", ".ttml"}
     SUBTITLE_EXTENSIONS = {".vtt", ".srt"}
-    IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".webp", ".png"}
+    IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".webp", ".png", ".img", ".image"}
 
     for root, _, files in os.walk(DOWNLOAD_DIR):
         for f in files:

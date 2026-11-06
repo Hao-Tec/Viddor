@@ -102,8 +102,9 @@ function renderCategoryPills(files) {
   catNames.forEach(cat => {
     const isAct = selectedCategoryFilter === cat;
     const count = categories[cat] || 0;
+    const safeCat = encodeURIComponent(cat).replace(/'/g, "%27");
     html += `
-      <button onclick="selectCategoryFilter('${cat.replace(/'/g, "\\'")}')" class="category-pill ${isAct ? 'active bg-emerald-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'} px-3 py-1 rounded-full text-xs font-semibold shadow-sm transition whitespace-nowrap">
+      <button onclick="selectCategoryFilter(decodeURIComponent('${safeCat}'))" class="category-pill ${isAct ? 'active bg-emerald-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'} px-3 py-1 rounded-full text-xs font-semibold shadow-sm transition whitespace-nowrap">
         ${cat} (${count})
       </button>
     `;
@@ -158,16 +159,19 @@ function renderLibrary(files) {
   if (emptyState) emptyState.classList.add("hidden");
 
   container.innerHTML = files.map(file => {
-    const encodedPath = encodeURIComponent(file.relative_path);
-    const downloadUrl = `/api/files/download/${encodedPath}`;
-    const safeTitle = file.name.replace(/"/g, '&quot;');
+    const safeRelPath = encodeURIComponent(file.relative_path).replace(/'/g, "%27");
+    const safeTitle = encodeURIComponent(file.name).replace(/'/g, "%27");
+    const safeCat = encodeURIComponent(file.category || "").replace(/'/g, "%27");
+    const safeSub = file.subtitle_url ? encodeURIComponent(file.subtitle_url).replace(/'/g, "%27") : "";
+    const downloadUrl = `/api/files/download/${safeRelPath}`;
+    const displayTitle = file.name.replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
     return `
       <div class="v-card v-card-hover overflow-hidden flex flex-col justify-between">
         <!-- Thumbnail / Preview Area -->
-        <div class="relative aspect-video bg-slate-900 flex items-center justify-center overflow-hidden group cursor-pointer" onclick="openPlayerModal('${encodedPath}', '${safeTitle}')">
+        <div class="relative aspect-video bg-slate-900 flex items-center justify-center overflow-hidden group cursor-pointer" onclick="openPlayerModal('${safeRelPath}', '${safeTitle}', '${safeSub}')">
           ${file.thumbnail_url ? `
-            <img src="${file.thumbnail_url}" alt="${safeTitle}" class="w-full h-full object-cover group-hover:scale-105 transition duration-200" onerror="this.style.display='none'">
+            <img src="${file.thumbnail_url}" alt="${displayTitle}" class="w-full h-full object-cover group-hover:scale-105 transition duration-200" onerror="this.style.display='none'">
           ` : ''}
           <div class="absolute inset-0 bg-black/40 group-hover:bg-black/20 flex items-center justify-center transition">
             <div class="w-10 h-10 rounded-full bg-emerald-600 text-white flex items-center justify-center shadow-md group-hover:scale-110 transition">
@@ -195,7 +199,7 @@ function renderLibrary(files) {
         <div class="p-4 flex-1 flex flex-col justify-between space-y-3">
           <div>
             <div class="flex items-start justify-between gap-2">
-              <h4 class="text-xs font-semibold text-slate-900 dark:text-white line-clamp-2 leading-relaxed" title="${safeTitle}">${file.name}</h4>
+              <h4 class="text-xs font-semibold text-slate-900 dark:text-white line-clamp-2 leading-relaxed" title="${displayTitle}">${displayTitle}</h4>
               ${file.category ? `
                 <span class="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[10px] font-medium font-mono uppercase flex-shrink-0">
                   ${file.category}
@@ -212,7 +216,7 @@ function renderLibrary(files) {
           <div class="flex items-center justify-between pt-2 border-t border-slate-200 dark:border-slate-800">
             <div class="flex items-center space-x-2">
               <!-- Play in Browser -->
-              <button onclick="openPlayerModal('${encodedPath}', '${safeTitle}', '${file.subtitle_url ? encodeURIComponent(file.subtitle_url) : ''}')" class="px-2.5 py-1 rounded bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-emerald-600 dark:text-emerald-400 text-xs font-medium flex items-center space-x-1 transition">
+              <button onclick="openPlayerModal('${safeRelPath}', '${safeTitle}', '${safeSub}')" class="px-2.5 py-1 rounded bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-emerald-600 dark:text-emerald-400 text-xs font-medium flex items-center space-x-1 transition">
                 <i data-lucide="play" class="w-3.5 h-3.5"></i>
                 <span>Watch</span>
               </button>
@@ -224,14 +228,14 @@ function renderLibrary(files) {
               </a>
 
               <!-- Move to Collection Folder Button -->
-              <button onclick="promptMoveFile('${encodedPath}', '${safeTitle}', '${(file.category || '').replace(/'/g, "\\'")}')" class="px-2.5 py-1 rounded bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 text-xs font-medium flex items-center space-x-1 transition" title="Move to another collection folder">
+              <button onclick="promptMoveFile('${safeRelPath}', '${safeTitle}', '${safeCat}')" class="px-2.5 py-1 rounded bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 text-xs font-medium flex items-center space-x-1 transition" title="Move to another collection folder">
                 <i data-lucide="folder-input" class="w-3.5 h-3.5"></i>
                 <span>Move</span>
               </button>
             </div>
 
             <!-- Delete Button (triggers custom confirm dialog) -->
-            <button onclick="promptDeleteFile('${file.relative_path}')" class="p-1 rounded text-slate-400 hover:text-rose-500 transition" title="Delete File">
+            <button onclick="promptDeleteFile('${safeRelPath}')" class="p-1 rounded text-slate-400 hover:text-rose-500 transition" title="Delete File">
               <i data-lucide="trash-2" class="w-4 h-4"></i>
             </button>
           </div>
@@ -279,7 +283,7 @@ function togglePlayerSubtitles() {
   showToast(playerSubtitlesActive ? "Subtitles enabled" : "Subtitles disabled", "info");
 }
 
-function openPlayerModal(encodedPath, title, encodedSubUrl = null) {
+function openPlayerModal(encodedPath, encodedTitle, encodedSubUrl = null) {
   const modal = document.getElementById("player-modal");
   const video = document.getElementById("player-video");
   const titleEl = document.getElementById("player-title");
@@ -291,6 +295,9 @@ function openPlayerModal(encodedPath, title, encodedSubUrl = null) {
   const subLabel = document.getElementById("player-sub-toggle-label");
 
   if (!modal || !video) return;
+
+  const rawPath = decodeURIComponent(encodedPath);
+  const title = encodedTitle ? decodeURIComponent(encodedTitle) : rawPath.split('/').pop();
 
   currentPlayerPath = encodedPath;
   currentPlayerTitle = title;
@@ -395,7 +402,8 @@ function closePlayerModal() {
   modal.classList.add("hidden");
 }
 
-function promptDeleteFile(relativePath) {
+function promptDeleteFile(encodedPath) {
+  const relativePath = decodeURIComponent(encodedPath);
   showConfirm({
     title: 'Delete Media File',
     message: `Are you sure you want to permanently delete:\n"${relativePath}"?`,
@@ -454,8 +462,12 @@ function promptDeleteFile(relativePath) {
 let currentMoveFilePath = null;
 let currentMoveFileName = null;
 
-function promptMoveFile(encodedPath, safeTitle, currentCategory) {
-  currentMoveFilePath = decodeURIComponent(encodedPath);
+function promptMoveFile(encodedPath, encodedTitle, encodedCategory) {
+  const filePath = decodeURIComponent(encodedPath);
+  const safeTitle = encodedTitle ? decodeURIComponent(encodedTitle) : filePath.split('/').pop();
+  const currentCategory = encodedCategory ? decodeURIComponent(encodedCategory) : "";
+
+  currentMoveFilePath = filePath;
   currentMoveFileName = safeTitle;
 
   const modal = document.getElementById("file-move-modal");

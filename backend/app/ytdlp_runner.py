@@ -5,12 +5,13 @@ and prevents GEM raster decoding errors before invoking yt-dlp CLI.
 """
 import os
 import sys
+import shutil
 import yt_dlp.utils._utils
 import yt_dlp.postprocessor.ffmpeg
 
-# 1. Register CDN thumbnail extensions (.img) to prevent _UnsafeExtensionError on MSN/Akamai
+# 1. Register CDN thumbnail extensions (.img, .image) to prevent _UnsafeExtensionError on MSN/Akamai/TikTok
 yt_dlp.utils._utils._UnsafeExtensionError.ALLOWED_EXTENSIONS = (
-    yt_dlp.utils._utils._UnsafeExtensionError.ALLOWED_EXTENSIONS | {'img'}
+    yt_dlp.utils._utils._UnsafeExtensionError.ALLOWED_EXTENSIONS | {'img', 'image'}
 )
 
 # 2. Patch dfxp2srt to safely handle empty TTML subtitle files without crashing the download
@@ -28,48 +29,54 @@ def _safe_dfxp2srt(dfxp_data):
 yt_dlp.utils._utils.dfxp2srt = _safe_dfxp2srt
 yt_dlp.postprocessor.ffmpeg.dfxp2srt = _safe_dfxp2srt
 
-# 3. Patch FFmpegThumbnailsConvertorPP & FFmpegEmbedThumbnailPP to prevent ffmpeg from misinterpreting JPEG .img files as Atari GEM images
-def _fix_img_thumbnails(info):
-    thumbnails = info.get('thumbnails') or []
-    for t in thumbnails:
-        filepath = t.get('filepath')
-        if filepath and os.path.exists(filepath):
-            stem, ext = os.path.splitext(filepath)
-            if ext.lower() == '.img':
-                try:
-                    with open(filepath, 'rb') as f:
-                        hdr = f.read(32)
-                    real_ext = None
-                    if hdr.startswith(b'\xff\xd8\xff'):
-                        real_ext = '.jpg'
-                    elif hdr.startswith(b'\x89PNG'):
-                        real_ext = '.png'
-                    elif hdr.startswith(b'RIFF') and b'WEBP' in hdr:
-                        real_ext = '.webp'
-                    
-                    if real_ext:
-                        new_path = stem + real_ext
-                        os.replace(filepath, new_path)
-                        t['filepath'] = new_path
-                        if '__files_to_move' in info and filepath in info['__files_to_move']:
-                            info['__files_to_move'][new_path] = info['__files_to_move'].pop(filepath)
-                except Exception:
-                    pass
+# 3. Patch FFmpegThumbnailsConvertorPP to prevent ffmpeg from misinterpreting JPEG .img/.image files as Atari GEM images
+_orig_convert_thumbnail = yt_dlp.postprocessor.ffmpeg.FFmpegThumbnailsConvertorPP.convert_thumbnail
 
-_orig_convert_run = yt_dlp.postprocessor.ffmpeg.FFmpegThumbnailsConvertorPP.run
+def _safe_convert_thumbnail(self, thumbnail_filename, target_ext):
+    thumbnail_conv_filename = yt_dlp.utils._utils.replace_extension(thumbnail_filename, target_ext)
+    self.to_screen(f'Converting thumbnail "{thumbnail_filename}" to {target_ext}')
 
-def _safe_convert_run(self, info):
-    _fix_img_thumbnails(info)
-    return _orig_convert_run(self, info)
+    # Check magic bytes: if already a JPEG, PNG, or WebP matching target, avoid FFmpeg re-encoding
+    try:
+        with open(thumbnail_filename, 'rb') as f:
+            hdr = f.read(32)
+        if hdr.startswith(b'\xff\xd8\xff') and target_ext in ('jpg', 'jpeg'):
+            shutil.copyfile(thumbnail_filename, thumbnail_conv_filename)
+            return thumbnail_conv_filename
+        if hdr.startswith(b'\x89PNG') and target_ext == 'png':
+            shutil.copyfile(thumbnail_filename, thumbnail_conv_filename)
+            return thumbnail_conv_filename
+        if hdr.startswith(b'RIFF') and b'WEBP' in hdr and target_ext == 'webp':
+            shutil.copyfile(thumbnail_filename, thumbnail_conv_filename)
+            return thumbnail_conv_filename
+    except Exception:
+        pass
 
-yt_dlp.postprocessor.ffmpeg.FFmpegThumbnailsConvertorPP.run = _safe_convert_run
+    # When FFmpeg conversion is required, ensure input demuxer/codec is explicitly specified
+    # so FFmpeg never mistakes .img for Atari GEM raster
+    _, source_ext = os.path.splitext(thumbnail_filename)
+    input_args = []
+    try:
+        with open(thumbnail_filename, 'rb') as f:
+            hdr = f.read(32)
+        if hdr.startswith(b'\xff\xd8\xff'):
+            input_args = ['-f', 'mjpeg']
+        elif hdr.startswith(b'\x89PNG'):
+            input_args = ['-f', 'image2', '-c:v', 'png']
+        elif hdr.startswith(b'RIFF') and b'WEBP' in hdr:
+            input_args = ['-f', 'image2', '-c:v', 'webp']
+        else:
+            input_args = [] if source_ext == '.gif' else ['-f', 'image2', '-pattern_type', 'none']
+    except Exception:
+        input_args = [] if source_ext == '.gif' else ['-f', 'image2', '-pattern_type', 'none']
 
-if hasattr(yt_dlp.postprocessor.ffmpeg, 'FFmpegEmbedThumbnailPP'):
-    _orig_embed_run = yt_dlp.postprocessor.ffmpeg.FFmpegEmbedThumbnailPP.run
-    def _safe_embed_run(self, info):
-        _fix_img_thumbnails(info)
-        return _orig_embed_run(self, info)
-    yt_dlp.postprocessor.ffmpeg.FFmpegEmbedThumbnailPP.run = _safe_embed_run
+    self.real_run_ffmpeg(
+        [(thumbnail_filename, input_args)],
+        [(thumbnail_conv_filename, self._options(target_ext))]
+    )
+    return thumbnail_conv_filename
+
+yt_dlp.postprocessor.ffmpeg.FFmpegThumbnailsConvertorPP.convert_thumbnail = _safe_convert_thumbnail
 
 import yt_dlp
 

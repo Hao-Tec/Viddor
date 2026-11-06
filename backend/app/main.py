@@ -235,7 +235,7 @@ async def inspect_url(req: InspectRequest):
 
         if not info:
             clean_diag = extract_clean_error_message([raw_err], exit_code=1, target_url=target_url)
-            raise HTTPException(status_code=400, detail=clean_diag)
+            raise HTTPException(status_code=400, detail={"message": clean_diag, "raw_error": raw_err})
     
     if not info:
         raise HTTPException(status_code=404, detail="No stream or metadata could be extracted")
