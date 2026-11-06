@@ -583,7 +583,13 @@ class DownloadManager:
             cat_dir = DOWNLOAD_DIR
         cat_dir.mkdir(parents=True, exist_ok=True)
 
-        if getattr(req, "allow_duplicate", False):
+        if getattr(req, "custom_title", None) and req.custom_title.strip():
+            safe_title = "".join(c for c in req.custom_title.strip() if c.isalnum() or c in (' ', '_', '-', '.', '(', ')')).strip()[:100]
+            if getattr(req, "allow_duplicate", False):
+                output_tmpl = str(cat_dir / f"{safe_title} (copy %(epoch)s).%(ext)s")
+            else:
+                output_tmpl = str(cat_dir / f"{safe_title}.%(ext)s")
+        elif getattr(req, "allow_duplicate", False):
             output_tmpl = str(cat_dir / "%(title)s [%(id)s] (copy %(epoch)s).%(ext)s")
         else:
             output_tmpl = str(cat_dir / "%(title)s [%(id)s].%(ext)s")

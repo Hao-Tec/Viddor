@@ -20,6 +20,7 @@ class DownloadRequest(BaseModel):
     embed_chapters: bool = Field(default=True, description="Embed chapter marks into video file")
     allow_duplicate: bool = Field(default=False, description="Whether to allow downloading duplicate copy")
     subtitle_urls: Optional[List[str]] = Field(default=None, description="Optional external subtitle track URLs (.vtt/.srt)")
+    custom_title: Optional[str] = Field(default=None, description="Optional custom video title / filename override")
 
     @field_validator('start_time', 'end_time', mode='before')
     @classmethod
