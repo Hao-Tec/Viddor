@@ -101,6 +101,127 @@ def sanitize_media_container(file_path: Path) -> bool:
         pass
     return False
 
+def optimize_audio_and_language_priority(file_path: Path) -> dict:
+    """
+    Inspects media file audio tracks and automatically ensures:
+    1. If multiple audio tracks exist, English is placed as the primary #1 default track (Track 0).
+    2. Primary audio track is web-compatible (converts MP3-in-MKV or AC3/DTS to AAC so in-browser video plays audio).
+    3. Foreign language dubs (Hindi, Russian, Spanish, etc.) are kept as secondary tracks with forced/default flags removed.
+    """
+    if not file_path.exists() or not file_path.is_file():
+        return {"modified": False, "reason": "File does not exist"}
+
+    suffix = file_path.suffix.lower()
+    if suffix not in ['.mkv', '.mp4', '.webm', '.mov']:
+        return {"modified": False, "reason": "Not a video container"}
+
+    try:
+        import subprocess, json
+        probe_cmd = [
+            'ffprobe', '-v', 'error',
+            '-show_streams', '-show_format',
+            '-of', 'json', str(file_path)
+        ]
+        probe_res = subprocess.run(probe_cmd, capture_output=True, text=True, timeout=20)
+        if probe_res.returncode != 0:
+            return {"modified": False, "reason": "ffprobe probe failed"}
+        
+        info = json.loads(probe_res.stdout)
+        streams = info.get('streams', [])
+        audio_streams = [s for s in streams if s.get('codec_type') == 'audio']
+        
+        if not audio_streams:
+            return {"modified": False, "reason": "No audio streams present"}
+
+        # Find English audio track if present
+        eng_index = None
+        for idx, s in enumerate(audio_streams):
+            lang = (s.get('tags', {}).get('language') or '').lower()
+            title = (s.get('tags', {}).get('title') or '').lower()
+            if lang in ['eng', 'en'] or 'english' in title or 'eng' in title:
+                eng_index = idx
+                break
+        
+        # Determine if re-ordering is necessary
+        needs_reorder = False
+        if len(audio_streams) > 1 and eng_index is not None and eng_index != 0:
+            needs_reorder = True
+        
+        # Check if Track 0 is a non-English track with forced/default disposition
+        track0_lang = (audio_streams[0].get('tags', {}).get('language') or '').lower()
+        track0_disp = audio_streams[0].get('disposition', {})
+        if len(audio_streams) > 1 and track0_lang not in ['eng', 'en'] and eng_index is not None:
+            needs_reorder = True
+
+        target_audio_stream = audio_streams[eng_index] if eng_index is not None else audio_streams[0]
+        codec = (target_audio_stream.get('codec_name') or '').lower()
+        
+        # Chromium HTML5 <video> drops MP3 inside Matroska (.mkv) and cannot decode AC3/EAC3/DTS natively
+        needs_audio_transcode = False
+        if suffix == '.mkv' and codec in ['mp3', 'ac3', 'eac3', 'dts', 'truehd']:
+            needs_audio_transcode = True
+        elif suffix == '.mp4' and codec in ['ac3', 'eac3', 'dts']:
+            needs_audio_transcode = True
+
+        if not needs_reorder and not needs_audio_transcode:
+            return {"modified": False, "reason": "Audio track order and codec already optimal"}
+
+        # Build stream ordering: English first, then remaining audio streams
+        ordered_audio_indices = []
+        if eng_index is not None:
+            ordered_audio_indices.append(eng_index)
+            for idx in range(len(audio_streams)):
+                if idx != eng_index:
+                    ordered_audio_indices.append(idx)
+        else:
+            ordered_audio_indices = list(range(len(audio_streams)))
+
+        temp_out = file_path.with_name(f"{file_path.stem}.opt_temp{suffix}")
+        cmd = ['ffmpeg', '-y', '-i', str(file_path), '-map', '0:v:0']
+        
+        for idx, a_idx in enumerate(ordered_audio_indices):
+            cmd.extend(['-map', f'0:a:{a_idx}'])
+        
+        # Also copy any subtitle streams
+        cmd.extend(['-map', '0:s?'])
+        
+        # Video is always lossless copy
+        cmd.extend(['-c:v', 'copy'])
+        
+        # Audio configuration
+        if needs_audio_transcode:
+            cmd.extend(['-c:a:0', 'aac', '-b:a:0', '192k'])
+            for idx in range(1, len(ordered_audio_indices)):
+                cmd.extend([f'-c:a:{idx}', 'copy'])
+        else:
+            cmd.extend(['-c:a', 'copy'])
+            
+        cmd.extend(['-c:s', 'copy'])
+        cmd.extend(['-disposition:a:0', 'default'])
+        for idx in range(1, len(ordered_audio_indices)):
+            cmd.extend([f'-disposition:a:{idx}', '0'])
+
+        if suffix == '.mp4':
+            cmd.extend(['-movflags', '+faststart'])
+
+        cmd.append(str(temp_out))
+
+        remux_res = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        if remux_res.returncode == 0 and temp_out.exists() and temp_out.stat().st_size > (file_path.stat().st_size * 0.8):
+            os.replace(temp_out, file_path)
+            return {
+                "modified": True,
+                "reordered": needs_reorder,
+                "transcoded": needs_audio_transcode,
+                "english_prioritized": eng_index is not None
+            }
+        else:
+            if temp_out.exists():
+                temp_out.unlink()
+            return {"modified": False, "reason": f"Remux failed: {remux_res.stderr[-200:]}"}
+    except Exception as e:
+        return {"modified": False, "reason": str(e)}
+
 async def extract_page_media_streams(page_url: str, referer: Optional[str] = None) -> List[dict]:
     """
     Scrapes an HTML webpage for ALL embedded media sources (<video>, <source>, iframes, direct .m3u8/.mp4).
@@ -867,6 +988,17 @@ class DownloadManager:
                                 was_sanitized = sanitize_media_container(fp)
                                 if was_sanitized:
                                     await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Sanitized disguised streaming headers & applied FastStart for instant browser playback.")
+
+                                # Automatically ensure English audio priority & web codec compatibility
+                                opt_res = optimize_audio_and_language_priority(fp)
+                                if opt_res.get("modified"):
+                                    reasons = []
+                                    if opt_res.get("english_prioritized"):
+                                        reasons.append("Prioritized English audio as primary track (Track 0 Default)")
+                                    if opt_res.get("transcoded"):
+                                        reasons.append("Converted audio to web-compatible AAC for browser playback")
+                                    summary = "; ".join(reasons) if reasons else "Optimized audio streams"
+                                    await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] {summary}.")
 
                                 # Download any provided external companion subtitles (.vtt/.srt)
                                 if req.subtitle_urls:

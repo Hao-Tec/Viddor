@@ -23,7 +23,7 @@ from .models import (
     MoveFileRequest
 )
 from .downloader import (
-    manager, sanitize_media_container, extract_embedded_media_url,
+    manager, sanitize_media_container, optimize_audio_and_language_priority, extract_embedded_media_url,
     extract_page_media_streams, extract_clean_error_message, is_valid_media_target
 )
 from .storage import (
@@ -675,10 +675,20 @@ async def repair_file(path: str):
         raise HTTPException(status_code=404, detail="File not found")
     
     repaired = sanitize_media_container(target)
-    if repaired:
-        await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Media] Repaired and optimized '{target.name}' for browser playback.")
-        return {"success": True, "message": "File repaired and optimized for web playback"}
-    return {"success": False, "message": "No repairs needed or file could not be remuxed"}
+    opt_res = optimize_audio_and_language_priority(target)
+    
+    if repaired or opt_res.get("modified"):
+        details = []
+        if repaired:
+            details.append("Fixed streaming headers & applied FastStart")
+        if opt_res.get("english_prioritized"):
+            details.append("English prioritized as primary audio track")
+        if opt_res.get("transcoded"):
+            details.append("Audio converted to web-compatible AAC")
+        msg = "; ".join(details) if details else "Media file optimized"
+        await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Media] Repaired and optimized '{target.name}': {msg}.")
+        return {"success": True, "message": msg}
+    return {"success": False, "message": "File is already optimal for web and desktop playback"}
 
 # Direct browser download endpoint
 @app.get("/api/files/download/{file_path:path}")

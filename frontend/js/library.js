@@ -235,6 +235,11 @@ function renderLibrary(files) {
             </div>
 
             <div class="flex items-center space-x-1">
+              <!-- Repair & Optimize Audio / Web Playback -->
+              <button onclick="repairLibraryFile('${safeRelPath}')" class="p-1 rounded text-slate-400 hover:text-blue-500 transition" title="Repair & optimize audio/video for browser playback">
+                <i data-lucide="wrench" class="w-4 h-4"></i>
+              </button>
+
               <!-- Regenerate Video Frame Thumbnail -->
               <button onclick="regenerateThumbnail('${safeRelPath}')" class="p-1 rounded text-slate-400 hover:text-emerald-500 transition" title="Extract crisp action frame from video">
                 <i data-lucide="camera" class="w-4 h-4"></i>
@@ -481,6 +486,25 @@ async function regenerateThumbnail(encodedRelPath) {
     }
   } catch (err) {
     showToast("Thumbnail generation failed: " + err.message, "error");
+  }
+}
+
+async function repairLibraryFile(encodedPath) {
+  const relPath = decodeURIComponent(encodedPath);
+  showToast("Repairing & optimizing audio/video...", "info");
+  try {
+    const res = await fetch(`/api/files/repair?path=${encodeURIComponent(relPath)}`, {
+      method: "POST"
+    });
+    const data = await res.json();
+    if (data.success) {
+      showToast(`Optimized: ${data.message}`, "success");
+      await loadLibrary();
+    } else {
+      showToast(data.message || "File is already optimal for playback", "info");
+    }
+  } catch (err) {
+    showToast("Optimization failed: " + err.message, "error");
   }
 }
 
