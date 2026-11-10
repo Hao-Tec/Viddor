@@ -1,12 +1,15 @@
 // ==UserScript==
 // @name         Viddor Universal Media Sniffer
 // @namespace    https://github.com/Hao-Tec/Viddor
-// @version      1.0.0
+// @version      1.1.0
 // @description  Automatically detects video streams (.m3u8, .mp4, .mkv) and subtitles (.vtt, .srt) across all streaming sites and iframes, sending them to Viddor with 1 click.
 // @author       Viddor
 // @match        *://*/*
 // @exclude      http*://localhost:8080/*
 // @exclude      http*://127.0.0.1:8080/*
+// @connect      localhost
+// @connect      127.0.0.1
+// @connect      *
 // @grant        GM_xmlhttpRequest
 // @grant        GM_setClipboard
 // @grant        GM_notification
@@ -338,28 +341,45 @@
           const title = document.getElementById('viddor-title-input').value;
 
           const payload = {
+            urls: [current.url],
             url: current.url,
             custom_title: title,
+            custom_referer: current.referer,
             referer: current.referer,
             subtitle_urls: current.subUrl ? [current.subUrl] : []
           };
 
           const postToViddor = (resolve, reject) => {
+            const handleResponse = (status, responseText) => {
+              if (status >= 200 && status < 300) {
+                resolve();
+              } else {
+                let errDetail = 'Server error (' + status + ')';
+                try {
+                  const errJson = JSON.parse(responseText);
+                  errDetail = errJson.detail || errDetail;
+                } catch (_) {}
+                reject(new Error(errDetail));
+              }
+            };
+
             if (typeof GM_xmlhttpRequest !== 'undefined') {
               GM_xmlhttpRequest({
                 method: 'POST',
-                url: `${VIDDOR_HOST}/api/queue`,
+                url: `${VIDDOR_HOST}/api/download`,
                 headers: { 'Content-Type': 'application/json' },
                 data: JSON.stringify(payload),
-                onload: resolve,
-                onerror: reject
+                onload: (res) => handleResponse(res.status, res.responseText),
+                onerror: (err) => reject(new Error('Network error connecting to Viddor'))
               });
             } else {
-              fetch(`${VIDDOR_HOST}/api/queue`, {
+              fetch(`${VIDDOR_HOST}/api/download`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload)
-              }).then(resolve).catch(reject);
+              })
+              .then(res => res.text().then(t => handleResponse(res.status, t)))
+              .catch(err => reject(new Error(err.message)));
             }
           };
 
@@ -372,8 +392,8 @@
                 updateTopHUD();
               }, 1800);
             },
-            () => {
-              btn.textContent = '❌ Failed (Is Viddor running?)';
+            (err) => {
+              btn.textContent = '❌ ' + (err.message || 'Failed to queue');
               btn.style.background = '#e11d48';
               btn.disabled = false;
             }
@@ -388,7 +408,10 @@
             title: title,
             ref: current.referer
           });
-          if (current.subUrl) params.append('sub', current.subUrl);
+          if (current.subUrl) {
+            params.append('subs', current.subUrl);
+            params.append('sub', current.subUrl);
+          }
           window.open(`${VIDDOR_HOST}/?${params.toString()}`, '_blank');
         };
 

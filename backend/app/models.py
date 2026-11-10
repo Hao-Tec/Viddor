@@ -1,9 +1,10 @@
 import re
-from pydantic import BaseModel, Field, field_validator
-from typing import List, Optional
+from pydantic import BaseModel, Field, field_validator, model_validator
+from typing import List, Optional, Union
 
 class DownloadRequest(BaseModel):
-    urls: List[str]
+    urls: Optional[List[str]] = Field(default=None)
+    url: Optional[str] = Field(default=None)
     quality: str = Field(default="best", description="best, 2160, 1440, 1080, 720, 480, audio-mp3, audio-m4a")
     format_container: str = Field(default="mp4", description="mp4, mkv, webm, mp3, m4a")
     download_playlist: bool = Field(default=False, description="Whether to download entire playlist or single video")
@@ -12,6 +13,7 @@ class DownloadRequest(BaseModel):
     cookies_enabled: bool = True
     player_client: Optional[str] = Field(default="default", description="android, ios, web, default")
     custom_referer: Optional[str] = Field(default=None, description="Optional Referer header for protected streams")
+    referer: Optional[str] = Field(default=None, description="Alias for custom_referer")
     turbo_mode: bool = Field(default=False, description="Use aria2c 16-connection turbo accelerator")
     start_time: Optional[str] = Field(default=None, description="Optional clip start timestamp (HH:MM:SS or SS)")
     end_time: Optional[str] = Field(default=None, description="Optional clip end timestamp (HH:MM:SS or SS)")
@@ -21,6 +23,23 @@ class DownloadRequest(BaseModel):
     allow_duplicate: bool = Field(default=False, description="Whether to allow downloading duplicate copy")
     subtitle_urls: Optional[List[str]] = Field(default=None, description="Optional external subtitle track URLs (.vtt/.srt)")
     custom_title: Optional[str] = Field(default=None, description="Optional custom video title / filename override")
+
+    @model_validator(mode='before')
+    @classmethod
+    def normalize_incoming_data(cls, data):
+        if isinstance(data, dict):
+            # Normalize 'url' -> 'urls'
+            if 'url' in data and data['url'] and not data.get('urls'):
+                data['urls'] = [data['url']]
+            elif isinstance(data.get('urls'), str):
+                data['urls'] = [data['urls']]
+            # Normalize 'referer' -> 'custom_referer'
+            if 'referer' in data and data['referer'] and not data.get('custom_referer'):
+                data['custom_referer'] = data['referer']
+            # Normalize string subtitle_urls to list
+            if isinstance(data.get('subtitle_urls'), str):
+                data['subtitle_urls'] = [data['subtitle_urls']]
+        return data
 
     @field_validator('start_time', 'end_time', mode='before')
     @classmethod

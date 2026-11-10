@@ -126,6 +126,29 @@ def ensure_video_thumbnail(filepath: Path, force_regenerate: bool = False) -> Op
         pass
     return None
 
+def find_existing_web_subtitles(filepath: Path) -> Optional[Path]:
+    """
+    Rapidly finds existing companion WebVTT subtitles (.vtt) without executing FFmpeg.
+    Ensures zero blocking delay when listing downloaded media library items.
+    """
+    stem = filepath.stem
+    parent = filepath.parent
+    try:
+        # Check direct companion .vtt
+        direct_vtt = filepath.with_suffix(".vtt")
+        if direct_vtt.exists() and direct_vtt.stat().st_size > 0:
+            return direct_vtt
+
+        prefix = stem + "."
+        for item in parent.iterdir():
+            if item.is_file() and item.suffix.lower() == ".vtt":
+                if item.name == f"{stem}.vtt" or item.name.startswith(prefix) or item.stem == stem:
+                    if item.stat().st_size > 0:
+                        return item
+    except Exception:
+        pass
+    return None
+
 def find_or_extract_web_subtitles(filepath: Path) -> Optional[Path]:
     """
     Finds or converts companion subtitles to WebVTT format for browser playback.
@@ -232,20 +255,17 @@ def list_downloaded_files() -> List[FileItem]:
                 is_video = suffix in VIDEO_EXTENSIONS
                 is_audio = suffix in AUDIO_EXTENSIONS
                 
-                # Check for companion thumbnail (prioritizes platform images over snapshots)
+                # Check for companion thumbnail (pure filesystem stat check, instant response)
                 thumb_file = normalize_and_find_thumbnail(filepath)
-                if not thumb_file and is_video:
-                    thumb_file = ensure_video_thumbnail(filepath)
-
                 thumb_url = None
                 if thumb_file and thumb_file.exists():
                     thumb_rel = thumb_file.relative_to(DOWNLOAD_DIR).as_posix()
                     thumb_url = f"/api/files/raw/{thumb_rel}"
 
-                # Check for companion web subtitles (.vtt)
+                # Check for companion web subtitles (.vtt) without blocking
                 sub_url = None
                 if is_video:
-                    sub_file = find_or_extract_web_subtitles(filepath)
+                    sub_file = find_existing_web_subtitles(filepath)
                     if sub_file and sub_file.exists():
                         sub_rel = sub_file.relative_to(DOWNLOAD_DIR).as_posix()
                         sub_url = f"/api/files/raw/{sub_rel}"

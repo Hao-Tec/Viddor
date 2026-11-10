@@ -182,7 +182,7 @@ button:focus-visible,
   background: rgba(0, 0, 0, 0.65);
 }
 
-/* Custom Toast Notification Container (Positioned cleanly below header bar, Elegant Non-Clipping Card) */
+/* Custom Toast Notification Container (Dynamic Fitting, Elegant Modern Card) */
 #toast-container {
   position: fixed;
   top: 4.75rem;
@@ -193,29 +193,29 @@ button:focus-visible,
   flex-direction: column;
   align-items: center;
   pointer-events: none;
-  width: min(92vw, 540px);
-  max-width: 540px;
+  width: auto;
+  max-width: 92vw;
   box-sizing: border-box;
 }
 
 .toast {
   pointer-events: auto;
-  width: 100%;
+  width: auto;
+  max-width: min(90vw, 460px);
   box-sizing: border-box;
-  padding: 0.7rem 1rem;
+  padding: 0.55rem 0.95rem;
   border-radius: 0.75rem;
   font-size: 0.75rem;
   font-weight: 500;
-  line-height: 1.45;
-  display: flex;
-  align-items: flex-start;
-  gap: 0.65rem;
+  line-height: 1.4;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
   word-break: break-word;
-  overflow-wrap: anywhere;
   white-space: normal;
-  max-height: 140px;
+  max-height: 160px;
   overflow-y: auto;
-  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.45), 0 8px 10px -6px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.5), 0 8px 10px -6px rgba(0, 0, 0, 0.35);
   animation: toastSlideDown 0.18s cubic-bezier(0.16, 1, 0.3, 1);
   transition: all 0.2s ease;
 }

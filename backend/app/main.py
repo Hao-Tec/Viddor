@@ -170,6 +170,7 @@ def _inspect_sync(url: str, cookies_enabled: bool, player_client: str = "default
         return ydl.extract_info(clean_url, download=False)
 
 @app.post("/api/download")
+@app.post("/api/queue")
 async def start_download(req: DownloadRequest):
     if not req.urls:
         raise HTTPException(status_code=400, detail="No URLs provided")
@@ -450,7 +451,7 @@ async def cleanup_storage():
 
 @app.get("/api/files")
 async def get_files():
-    files = list_downloaded_files()
+    files = await asyncio.to_thread(list_downloaded_files)
     return JSONResponse(
         content={"files": [f.model_dump() for f in files]},
         headers={
@@ -462,7 +463,7 @@ async def get_files():
 
 @app.get("/api/categories")
 async def get_categories():
-    files = list_downloaded_files()
+    files = await asyncio.to_thread(list_downloaded_files)
     cat_files = {}
     for f in files:
         if f.category:
@@ -745,7 +746,13 @@ async def get_raw_file(file_path: str):
 
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail="File not found")
-    return FileResponse(target)
+    return FileResponse(
+        target,
+        headers={
+            "Cache-Control": "no-cache, must-revalidate",
+            "Pragma": "no-cache"
+        }
+    )
 
 # ---------------- API: Cookies Management ----------------
 

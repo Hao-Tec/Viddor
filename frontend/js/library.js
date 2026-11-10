@@ -171,7 +171,7 @@ function renderLibrary(files) {
         <!-- Thumbnail / Preview Area -->
         <div class="relative aspect-video bg-slate-900 flex items-center justify-center overflow-hidden group cursor-pointer" onclick="openPlayerModal('${safeRelPath}', '${safeTitle}', '${safeSub}')">
           ${file.thumbnail_url ? `
-            <img src="${file.thumbnail_url}" alt="${displayTitle}" class="w-full h-full object-cover group-hover:scale-105 transition duration-200" onerror="this.style.display='none'">
+            <img src="${file.thumbnail_url}?v=${encodeURIComponent(file.modified || '')}" data-relpath="${safeRelPath}" alt="${displayTitle}" class="w-full h-full object-cover group-hover:scale-105 transition duration-200" onerror="this.style.display='none'">
           ` : ''}
           <div class="absolute inset-0 bg-black/40 group-hover:bg-black/20 flex items-center justify-center transition">
             <div class="w-10 h-10 rounded-full bg-emerald-600 text-white flex items-center justify-center shadow-md group-hover:scale-110 transition">
@@ -485,6 +485,11 @@ async function regenerateThumbnail(encodedRelPath) {
     }
     if (res.ok && data.success) {
       showToast("Updated thumbnail with video action frame!", "success");
+      const bust = Date.now();
+      document.querySelectorAll(`img[data-relpath="${safeRelPath}"]`).forEach(img => {
+        const base = img.src.split('?')[0];
+        img.src = `${base}?t=${bust}`;
+      });
       await loadLibrary();
     } else {
       showToast(data.detail || "Could not generate thumbnail from video", "error");

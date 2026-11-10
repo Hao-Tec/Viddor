@@ -1205,26 +1205,45 @@ function closeBookmarkletModal() {
   if (modal) modal.classList.add('hidden');
 }
 
+async function copyToClipboard(text, successMsg = "Copied to clipboard!") {
+  let copied = false;
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch (_) {}
+  }
+  if (!copied) {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      ta.style.left = "-9999px";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      copied = document.execCommand("copy");
+      document.body.removeChild(ta);
+    } catch (_) {}
+  }
+  if (copied) {
+    showToast(successMsg, "success");
+  } else {
+    showToast("Copy failed. Link: " + text, "error");
+  }
+}
+
 async function copyUserscriptUrl() {
   const origin = window.location.origin;
   const scriptUrl = `${origin}/viddor-sniffer.user.js`;
-  try {
-    await navigator.clipboard.writeText(scriptUrl);
-    showToast("Userscript URL copied to clipboard", "success");
-  } catch (err) {
-    showToast("Failed to copy URL", "error");
-  }
+  await copyToClipboard(scriptUrl, "Userscript URL copied to clipboard");
 }
 
 async function copyBookmarkletCode() {
   const origin = window.location.origin;
   const code = `javascript:(function(){try{var v=document.querySelector('video source[src]')||document.querySelector('video[src]')||document.querySelector('iframe[src*="embed"], iframe[src*="player"], iframe[src*="stream"], iframe[src*="vidnest"]');var s=v?(v.currentSrc||v.src||v.getAttribute('src')):'';var p=window.location.href;var t=(s&&(s.indexOf('http://')===0||s.indexOf('https://')===0))?s:p;var r=(t!==p)?'&ref='+encodeURIComponent(p):'';var trks=Array.from(document.querySelectorAll('video track[src]')).map(function(k){return k.src}).filter(Boolean);var subQ=trks.length?'&subs='+encodeURIComponent(trks.join(',')):'';var tEl=document.querySelector('h1')||document.querySelector('[aria-label*="Video Player"]');var tStr=tEl?(tEl.innerText||tEl.getAttribute('aria-label')||''):document.title;tStr=tStr.replace(/^Video Player\\s*-\\s*/i,'').replace(/\\s*-\\s*(?:Cineby|VidNest).*$/i,'').trim();var titQ=tStr?'&title='+encodeURIComponent(tStr):'';window.open('${origin}/?url='+encodeURIComponent(t)+r+subQ+titQ,'_blank');}catch(e){window.open('${origin}/?url='+encodeURIComponent(window.location.href),'_blank');}})();`;
-  try {
-    await navigator.clipboard.writeText(code);
-    showToast("Bookmarklet JavaScript copied to clipboard", "success");
-  } catch (err) {
-    showToast("Failed to copy code to clipboard", "error");
-  }
+  await copyToClipboard(code, "Bookmarklet JavaScript copied to clipboard");
 }
 
 function handleDeepLinkQuery() {
@@ -1241,11 +1260,20 @@ function handleDeepLinkQuery() {
   if (subsUrl) {
     const inputSubs = document.getElementById('input-subtitles');
     if (inputSubs) inputSubs.value = decodeURIComponent(subsUrl);
+    const chkSub = document.getElementById('check-subtitles');
+    if (chkSub) chkSub.checked = true;
   }
   if (titleUrl) {
     const inputTitle = document.getElementById('input-custom-title');
     if (inputTitle) inputTitle.value = decodeURIComponent(titleUrl);
   }
+
+  // Automatically reveal the advanced panel if subtitles, referer, or custom title are populated
+  if (refUrl || subsUrl || titleUrl) {
+    const adv = document.getElementById('details-advanced');
+    if (adv) adv.open = true;
+  }
+
   if (targetUrl) {
     switchTab('downloader');
     const input = document.getElementById('input-url');
