@@ -28,7 +28,8 @@ from .downloader import (
 )
 from .storage import (
     get_storage_info, list_downloaded_files, delete_downloaded_file,
-    move_downloaded_file, cleanup_trash_files, format_bytes
+    move_downloaded_file, cleanup_trash_files, format_bytes,
+    ensure_video_thumbnail
 )
 from .cookies import get_cookies_status, save_cookies_text, delete_cookies
 
@@ -282,6 +283,29 @@ async def inspect_url(req: InspectRequest):
                 info = await asyncio.to_thread(_inspect_sync, first_stream["url"], req.cookies_enabled, req.player_client or "default")
             except Exception:
                 pass
+
+        if not info and detected_page_streams:
+            # Build synthetic inspection metadata from extracted page/iframe streams
+            from urllib.parse import urlparse
+            first_stream = detected_page_streams[0]
+            stream_url = first_stream.get("url", target_url)
+            ext = Path(urlparse(stream_url).path).suffix.lstrip(".").lower() or "mp4"
+            info = {
+                "id": "direct_stream",
+                "title": first_stream.get("title") or "Direct Web Media Stream",
+                "webpage_url": target_url,
+                "extractor": "DirectStream",
+                "extractor_key": "DirectStream",
+                "duration": None,
+                "duration_string": None,
+                "thumbnail": None,
+                "formats": [{
+                    "format_id": "direct",
+                    "ext": ext,
+                    "format_note": f"Direct Stream ({ext.upper()})",
+                    "filesize": None
+                }]
+            }
 
         if not info:
             clean_diag = extract_clean_error_message([raw_err], exit_code=1, target_url=target_url)
@@ -826,5 +850,20 @@ async def websocket_status(websocket: WebSocket):
 # ---------------- Static Frontend Mount ----------------
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent.parent / "frontend"
+
+@app.get("/viddor-sniffer.user.js")
+async def get_viddor_sniffer_userscript():
+    script_path = FRONTEND_DIR / "viddor-sniffer.user.js"
+    if script_path.exists():
+        return FileResponse(
+            str(script_path),
+            media_type="text/javascript",
+            headers={
+                "Content-Disposition": "inline; filename=viddor-sniffer.user.js",
+                "Cache-Control": "no-cache"
+            }
+        )
+    raise HTTPException(status_code=404, detail="Userscript not found")
+
 if FRONTEND_DIR.exists():
     app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")

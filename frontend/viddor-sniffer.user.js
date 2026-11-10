@@ -1,0 +1,423 @@
+// ==UserScript==
+// @name         Viddor Universal Media Sniffer
+// @namespace    https://github.com/Hao-Tec/Viddor
+// @version      1.0.0
+// @description  Automatically detects video streams (.m3u8, .mp4, .mkv) and subtitles (.vtt, .srt) across all streaming sites and iframes, sending them to Viddor with 1 click.
+// @author       Viddor
+// @match        *://*/*
+// @exclude      http*://localhost:8080/*
+// @exclude      http*://127.0.0.1:8080/*
+// @grant        GM_xmlhttpRequest
+// @grant        GM_setClipboard
+// @grant        GM_notification
+// @run-at       document-start
+// @allFrames    true
+// ==/UserScript==
+
+(function () {
+  'use strict';
+
+  const VIDDOR_HOST = 'http://localhost:8080';
+  const isTop = window.self === window.top;
+
+  // Stream state
+  let detectedStreams = new Map(); // url -> { url, subUrl, title, referer, type }
+  let detectedSubtitles = new Map(); // subUrl -> { url, label, lang }
+
+  // ----------------------------------------------------
+  // 1. NETWORK SNIFFER: Intercept fetch & XMLHttpRequest
+  // ----------------------------------------------------
+  function checkUrlForMedia(url, referer) {
+    if (!url || typeof url !== 'string') return;
+    try {
+      const cleanUrl = url.split('#')[0];
+      const parsed = new URL(cleanUrl, window.location.href);
+      const fullUrl = parsed.href;
+      const pathname = parsed.pathname.toLowerCase();
+
+      // Check for subtitles
+      if (pathname.endsWith('.vtt') || pathname.endsWith('.srt') || fullUrl.includes('.vtt?') || fullUrl.includes('.srt?')) {
+        const isEnglish = pathname.includes('en') || pathname.includes('eng') || fullUrl.toLowerCase().includes('english');
+        detectedSubtitles.set(fullUrl, {
+          url: fullUrl,
+          label: isEnglish ? 'English' : 'Subtitle',
+          lang: isEnglish ? 'en' : ''
+        });
+        broadcastFoundStreams();
+        return;
+      }
+
+      // Check for video streams
+      const isHls = pathname.endsWith('.m3u8') || fullUrl.includes('.m3u8?');
+      const isVideo = pathname.endsWith('.mp4') || pathname.endsWith('.mkv') || pathname.endsWith('.webm') || fullUrl.includes('.mp4?') || fullUrl.includes('.mkv?');
+
+      if (isHls || isVideo) {
+        // Exclude tiny ad clips or tracking beacons if identifiable
+        if (pathname.includes('/ads/') || pathname.includes('telemetry')) return;
+
+        const mediaType = isHls ? 'HLS (.m3u8)' : (pathname.endsWith('.mkv') ? 'MKV' : 'MP4');
+        const bestSub = getBestSubtitleUrl();
+
+        const item = {
+          url: fullUrl,
+          subUrl: bestSub,
+          title: cleanPageTitle(),
+          referer: referer || (isTop ? window.location.href : document.referrer || window.location.href),
+          type: mediaType
+        };
+
+        detectedStreams.set(fullUrl, item);
+        broadcastFoundStreams();
+      }
+    } catch (_) {}
+  }
+
+  // Intercept XHR
+  const origOpen = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function (method, url) {
+    this._viddorUrl = url;
+    return origOpen.apply(this, arguments);
+  };
+  const origSend = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.send = function () {
+    if (this._viddorUrl) checkUrlForMedia(this._viddorUrl, window.location.href);
+    return origSend.apply(this, arguments);
+  };
+
+  // Intercept fetch
+  if (window.fetch) {
+    const origFetch = window.fetch;
+    window.fetch = function (input) {
+      const url = typeof input === 'string' ? input : (input && input.url ? input.url : null);
+      if (url) checkUrlForMedia(url, window.location.href);
+      return origFetch.apply(this, arguments);
+    };
+  }
+
+  // ----------------------------------------------------
+  // 2. DOM SNIFFER: Monitor <video>, <source>, <track>
+  // ----------------------------------------------------
+  function scanDOM() {
+    try {
+      // Find subtitles <track>
+      const tracks = document.querySelectorAll('track[src]');
+      tracks.forEach(t => {
+        const src = t.src || t.getAttribute('src');
+        if (src) {
+          const abs = new URL(src, window.location.href).href;
+          const label = t.label || t.srclang || 'Subtitle';
+          const isEng = (t.srclang || '').toLowerCase().startsWith('en') || (t.label || '').toLowerCase().includes('english');
+          detectedSubtitles.set(abs, { url: abs, label: label, lang: t.srclang || (isEng ? 'en' : '') });
+        }
+      });
+
+      // Find videos
+      const videoEls = document.querySelectorAll('video');
+      videoEls.forEach(v => {
+        const src = v.currentSrc || v.src || v.getAttribute('src');
+        if (src && !src.startsWith('blob:') && !src.startsWith('data:')) {
+          checkUrlForMedia(src, isTop ? window.location.href : document.referrer || window.location.href);
+        }
+      });
+
+      const sources = document.querySelectorAll('video source[src]');
+      sources.forEach(s => {
+        const src = s.src || s.getAttribute('src');
+        if (src && !src.startsWith('blob:') && !src.startsWith('data:')) {
+          checkUrlForMedia(src, isTop ? window.location.href : document.referrer || window.location.href);
+        }
+      });
+    } catch (_) {}
+  }
+
+  function getBestSubtitleUrl() {
+    // Prefer English
+    for (const [subUrl, info] of detectedSubtitles.entries()) {
+      if (info.lang === 'en' || (info.label && info.label.toLowerCase().includes('english'))) {
+        return subUrl;
+      }
+    }
+    // Otherwise first available
+    const first = detectedSubtitles.keys().next().value;
+    return first || '';
+  }
+
+  function cleanPageTitle() {
+    let t = document.title || 'Movie Stream';
+    // Remove common streaming junk like "Watch ... Free HD Online"
+    t = t.replace(/watch\s+/i, '')
+         .replace(/\s*-\s*free\s+online.*/i, '')
+         .replace(/\s*\|\s*cineby.*/i, '')
+         .replace(/\s*\|\s*fmovies.*/i, '')
+         .replace(/\s*-\s*123movies.*/i, '')
+         .replace(/full\s+movie\s+hd/i, '')
+         .replace(/online\s+free/i, '')
+         .trim();
+    return t || 'Stream';
+  }
+
+  // ----------------------------------------------------
+  // 3. CROSS-FRAME RELAY (PostMessage)
+  // ----------------------------------------------------
+  function broadcastFoundStreams() {
+    const bestSub = getBestSubtitleUrl();
+
+    // Update existing streams with subtitle if found later
+    for (const [url, item] of detectedStreams.entries()) {
+      if (!item.subUrl && bestSub) item.subUrl = bestSub;
+    }
+
+    if (!isTop) {
+      // Send streams up to top window
+      for (const item of detectedStreams.values()) {
+        try {
+          window.top.postMessage({
+            type: 'VIDDOR_SNIFFER_DETECTED',
+            payload: item
+          }, '*');
+        } catch (_) {}
+      }
+    } else {
+      updateTopHUD();
+    }
+  }
+
+  // ----------------------------------------------------
+  // 4. TOP WINDOW FLOATING HUD & CONTROLS
+  // ----------------------------------------------------
+  if (isTop) {
+    window.addEventListener('message', (event) => {
+      if (event.data && event.data.type === 'VIDDOR_SNIFFER_DETECTED') {
+        const item = event.data.payload;
+        if (item && item.url) {
+          // Keep best title from top document
+          item.title = cleanPageTitle();
+          detectedStreams.set(item.url, item);
+          updateTopHUD();
+        }
+      }
+    });
+
+    // Create persistent Floating HUD container
+    function ensureHUDContainer() {
+      let hud = document.getElementById('viddor-sniffer-hud');
+      if (!hud) {
+        hud = document.createElement('div');
+        hud.id = 'viddor-sniffer-hud';
+        hud.style.cssText = `
+          position: fixed;
+          bottom: 20px;
+          right: 20px;
+          z-index: 2147483647;
+          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+          font-size: 13px;
+          color: #ffffff;
+        `;
+        document.body.appendChild(hud);
+      }
+      return hud;
+    }
+
+    let isExpanded = false;
+
+    function updateTopHUD() {
+      if (detectedStreams.size === 0) return;
+      const hud = ensureHUDContainer();
+      const streamsArr = Array.from(detectedStreams.values());
+      const current = streamsArr[streamsArr.length - 1]; // Latest stream
+
+      if (!isExpanded) {
+        // Collapsed Badge
+        hud.innerHTML = `
+          <div id="viddor-pill" style="
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            background: linear-gradient(135deg, #059669, #10b981);
+            padding: 9px 14px;
+            border-radius: 9999px;
+            box-shadow: 0 10px 25px -5px rgba(16, 185, 129, 0.5), 0 8px 10px -6px rgba(0, 0, 0, 0.4);
+            cursor: pointer;
+            border: 1.5px solid rgba(255, 255, 255, 0.3);
+            transition: all 0.2s ease;
+            user-select: none;
+          ">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="7 10 12 15 17 10"></polyline>
+              <line x1="12" y1="15" x2="12" y2="3"></line>
+            </svg>
+            <span style="font-weight: 700; letter-spacing: 0.02em;">Viddor Grabber</span>
+            <span style="background: rgba(0,0,0,0.3); padding: 1px 7px; border-radius: 9999px; font-size: 11px; font-weight: 800;">
+              ${streamsArr.length}
+            </span>
+          </div>
+        `;
+        document.getElementById('viddor-pill').onclick = () => {
+          isExpanded = true;
+          updateTopHUD();
+        };
+      } else {
+        // Expanded Panel
+        const shortUrl = current.url.length > 55 ? current.url.substring(0, 52) + '...' : current.url;
+        const subDisplay = current.subUrl ? '✅ Companion Subtitle Detected' : '❌ No Subtitles Found';
+
+        hud.innerHTML = `
+          <div style="
+            background: #0f172a;
+            border: 1px solid #334155;
+            border-radius: 14px;
+            padding: 16px;
+            width: 330px;
+            box-shadow: 0 20px 30px -10px rgba(0, 0, 0, 0.7);
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+          ">
+            <!-- Header -->
+            <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #1e293b; padding-bottom: 8px;">
+              <div style="display: flex; align-items: center; gap: 6px;">
+                <span style="width: 8px; height: 8px; background: #10b981; border-radius: 50%;"></span>
+                <span style="font-weight: 700; color: #f8fafc;">Viddor Stream Ready</span>
+              </div>
+              <button id="viddor-close-btn" style="background: none; border: none; color: #94a3b8; cursor: pointer; font-size: 16px;">✕</button>
+            </div>
+
+            <!-- Title & Info -->
+            <div>
+              <div style="font-size: 11px; color: #94a3b8; text-transform: uppercase; font-weight: 600;">Media Title</div>
+              <input id="viddor-title-input" value="${current.title}" style="
+                width: 100%; box-sizing: border-box; background: #1e293b; border: 1px solid #334155;
+                color: #f8fafc; border-radius: 6px; padding: 5px 8px; font-size: 12px; margin-top: 3px;
+              " />
+            </div>
+
+            <div style="font-size: 11px; color: #cbd5e1; background: #1e293b; padding: 7px 10px; border-radius: 6px; word-break: break-all;">
+              <span style="color: #38bdf8; font-weight: 700;">${current.type}:</span> ${shortUrl}
+              <div style="margin-top: 4px; font-size: 10px; color: ${current.subUrl ? '#34d399' : '#94a3b8'};">${subDisplay}</div>
+            </div>
+
+            <!-- Actions -->
+            <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 2px;">
+              <button id="viddor-quick-queue-btn" style="
+                background: #10b981; color: #ffffff; border: none; border-radius: 8px; padding: 9px;
+                font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px;
+                transition: background 0.2s;
+              ">
+                ⚡ 1-Click Send to Viddor
+              </button>
+
+              <div style="display: flex; gap: 6px;">
+                <button id="viddor-open-tab-btn" style="
+                  flex: 1; background: #334155; color: #f8fafc; border: none; border-radius: 6px; padding: 7px;
+                  font-size: 11px; font-weight: 600; cursor: pointer;
+                ">
+                  🌐 Open in Viddor
+                </button>
+                <button id="viddor-copy-btn" style="
+                  flex: 1; background: #334155; color: #f8fafc; border: none; border-radius: 6px; padding: 7px;
+                  font-size: 11px; font-weight: 600; cursor: pointer;
+                ">
+                  📋 Copy Links
+                </button>
+              </div>
+            </div>
+          </div>
+        `;
+
+        document.getElementById('viddor-close-btn').onclick = () => {
+          isExpanded = false;
+          updateTopHUD();
+        };
+
+        // Quick Queue Action
+        document.getElementById('viddor-quick-queue-btn').onclick = async () => {
+          const btn = document.getElementById('viddor-quick-queue-btn');
+          btn.disabled = true;
+          btn.textContent = '⏳ Queuing in Viddor...';
+          const title = document.getElementById('viddor-title-input').value;
+
+          const payload = {
+            url: current.url,
+            custom_title: title,
+            referer: current.referer,
+            subtitle_urls: current.subUrl ? [current.subUrl] : []
+          };
+
+          const postToViddor = (resolve, reject) => {
+            if (typeof GM_xmlhttpRequest !== 'undefined') {
+              GM_xmlhttpRequest({
+                method: 'POST',
+                url: `${VIDDOR_HOST}/api/queue`,
+                headers: { 'Content-Type': 'application/json' },
+                data: JSON.stringify(payload),
+                onload: resolve,
+                onerror: reject
+              });
+            } else {
+              fetch(`${VIDDOR_HOST}/api/queue`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+              }).then(resolve).catch(reject);
+            }
+          };
+
+          postToViddor(
+            () => {
+              btn.textContent = '✅ Download Queued!';
+              btn.style.background = '#059669';
+              setTimeout(() => {
+                isExpanded = false;
+                updateTopHUD();
+              }, 1800);
+            },
+            () => {
+              btn.textContent = '❌ Failed (Is Viddor running?)';
+              btn.style.background = '#e11d48';
+              btn.disabled = false;
+            }
+          );
+        };
+
+        // Open in Web UI
+        document.getElementById('viddor-open-tab-btn').onclick = () => {
+          const title = document.getElementById('viddor-title-input').value;
+          const params = new URLSearchParams({
+            url: current.url,
+            title: title,
+            ref: current.referer
+          });
+          if (current.subUrl) params.append('sub', current.subUrl);
+          window.open(`${VIDDOR_HOST}/?${params.toString()}`, '_blank');
+        };
+
+        // Copy Links
+        document.getElementById('viddor-copy-btn').onclick = () => {
+          const text = current.url + (current.subUrl ? '\n' + current.subUrl : '');
+          if (typeof GM_setClipboard !== 'undefined') {
+            GM_setClipboard(text);
+          } else {
+            navigator.clipboard.writeText(text);
+          }
+          const copyBtn = document.getElementById('viddor-copy-btn');
+          copyBtn.textContent = '✅ Copied!';
+          setTimeout(() => { copyBtn.textContent = '📋 Copy Links'; }, 1500);
+        };
+      }
+    }
+  }
+
+  // ----------------------------------------------------
+  // 5. LIFECYCLE INITIALIZER & PERIODIC SCANNER
+  // ----------------------------------------------------
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => {
+      scanDOM();
+      setInterval(scanDOM, 1500);
+    });
+  } else {
+    scanDOM();
+    setInterval(scanDOM, 1500);
+  }
+})();

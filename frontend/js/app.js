@@ -1196,12 +1196,24 @@ function openBookmarkletModal() {
       btn.setAttribute('href', code);
     }
     modal.classList.remove('hidden');
+    if (window.lucide) lucide.createIcons();
   }
 }
 
 function closeBookmarkletModal() {
   const modal = document.getElementById('bookmarklet-modal');
   if (modal) modal.classList.add('hidden');
+}
+
+async function copyUserscriptUrl() {
+  const origin = window.location.origin;
+  const scriptUrl = `${origin}/viddor-sniffer.user.js`;
+  try {
+    await navigator.clipboard.writeText(scriptUrl);
+    showToast("Userscript URL copied to clipboard", "success");
+  } catch (err) {
+    showToast("Failed to copy URL", "error");
+  }
 }
 
 async function copyBookmarkletCode() {
@@ -1219,7 +1231,7 @@ function handleDeepLinkQuery() {
   const params = new URLSearchParams(window.location.search);
   const targetUrl = params.get('url') || params.get('download');
   const refUrl = params.get('ref') || params.get('referer');
-  const subsUrl = params.get('subs') || params.get('subtitles');
+  const subsUrl = params.get('subs') || params.get('subtitles') || params.get('sub');
   const titleUrl = params.get('title');
 
   if (refUrl) {

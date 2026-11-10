@@ -477,7 +477,12 @@ async function regenerateThumbnail(encodedRelPath) {
     const res = await fetch(`/api/files/thumbnail/regenerate?path=${encodeURIComponent(relPath)}`, {
       method: "POST"
     });
-    const data = await res.json();
+    let data;
+    try {
+      data = await res.json();
+    } catch {
+      data = { detail: res.statusText || "Server error" };
+    }
     if (res.ok && data.success) {
       showToast("Updated thumbnail with video action frame!", "success");
       await loadLibrary();
@@ -496,12 +501,17 @@ async function repairLibraryFile(encodedPath) {
     const res = await fetch(`/api/files/repair?path=${encodeURIComponent(relPath)}`, {
       method: "POST"
     });
-    const data = await res.json();
-    if (data.success) {
+    let data;
+    try {
+      data = await res.json();
+    } catch {
+      data = { message: res.statusText || "Server error" };
+    }
+    if (res.ok && data.success) {
       showToast(`Optimized: ${data.message}`, "success");
       await loadLibrary();
     } else {
-      showToast(data.message || "File is already optimal for playback", "info");
+      showToast(data.message || data.detail || "File is already optimal for playback", "info");
     }
   } catch (err) {
     showToast("Optimization failed: " + err.message, "error");

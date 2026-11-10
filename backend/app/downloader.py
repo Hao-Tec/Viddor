@@ -222,9 +222,10 @@ def optimize_audio_and_language_priority(file_path: Path) -> dict:
     except Exception as e:
         return {"modified": False, "reason": str(e)}
 
-async def extract_page_media_streams(page_url: str, referer: Optional[str] = None) -> List[dict]:
+async def extract_page_media_streams(page_url: str, referer: Optional[str] = None, depth: int = 0) -> List[dict]:
     """
-    Scrapes an HTML webpage for ALL embedded media sources (<video>, <source>, iframes, direct .m3u8/.mp4).
+    Scrapes an HTML webpage for ALL embedded media sources (<video>, <source>, iframes, direct .m3u8/.mp4/.mkv).
+    Recursively inspects embedded player iframes (e.g. vidnest, vidsrc, streamtape, embed players) up to depth 1.
     Also extracts companion subtitle <track> elements.
     Returns list of dicts: [{"url": ..., "title": ..., "media_type": ..., "referer": ..., "subtitles": [...]}]
     """
@@ -301,35 +302,63 @@ async def extract_page_media_streams(page_url: str, referer: Optional[str] = Non
                     "subtitles": detected_tracks
                 })
 
-        # 2. Regex find all video iframe embeds (YouTube, Vimeo, Dailymotion, Bilibili)
-        for m in re.finditer(r'<iframe[^>]+src=["\']([^"\']*(?:youtube|vimeo|dailymotion|bilibili|player)[^"\']*)["\']', html, re.IGNORECASE):
+        # 2. Find direct media URLs in page scripts / JSON configs (e.g. file: "...", sources: [...], m3u8 manifests)
+        for m in re.finditer(r'["\'](https?://[^"\']+\.(?:m3u8|mp4|mkv))(?:\?[^"\']*)?["\']', html, re.IGNORECASE):
+            full_url = m.group(1).strip()
+            if full_url not in seen_urls:
+                seen_urls.add(full_url)
+                mtype = "hls" if ".m3u8" in full_url.lower() else "video"
+                fname = Path(urlparse(full_url).path).stem or f"Stream {len(streams) + 1}"
+                streams.append({
+                    "url": full_url,
+                    "title": unquote(fname),
+                    "media_type": mtype,
+                    "referer": page_url,
+                    "subtitles": detected_tracks
+                })
+
+        # 3. Detect and crawl embedded player iframes (vidnest, vidsrc, streamtape, embed, player)
+        iframe_keywords = [
+            "youtube", "vimeo", "dailymotion", "bilibili", "player", "embed",
+            "vidnest", "vidsrc", "streamtape", "rabbitstream", "megacloud",
+            "filemoon", "vidcore", "cineby", "movie", "video", "stream"
+        ]
+        found_iframes = []
+        for m in re.finditer(r'<iframe[^>]+src=["\']([^"\']+)["\']', html, re.IGNORECASE):
             raw = m.group(1).strip()
             if raw.startswith("//"):
                 raw = "https:" + raw
             full_url = urljoin(page_url, raw)
-            if full_url not in seen_urls:
-                seen_urls.add(full_url)
-                streams.append({
-                    "url": full_url,
-                    "title": f"Embedded Player ({urlparse(full_url).netloc})",
-                    "media_type": "embed",
-                    "referer": page_url,
-                    "subtitles": []
-                })
+            low_url = full_url.lower()
+            if any(k in low_url for k in iframe_keywords) and full_url not in seen_urls:
+                found_iframes.append(full_url)
 
-        # 3. Find any inline direct .m3u8 manifests in page scripts
-        for m in re.finditer(r'["\'](https?://[^"\']+\.(?:m3u8)[^"\']*)["\']', html, re.IGNORECASE):
-            full_url = m.group(1).strip()
-            if full_url not in seen_urls:
-                seen_urls.add(full_url)
-                fname = Path(urlparse(full_url).path).stem or f"HLS Stream {len(streams) + 1}"
+        # If depth < 1, recursively inspect the first 2 candidate player iframes
+        if depth == 0 and found_iframes:
+            for iframe_url in found_iframes[:2]:
+                try:
+                    sub_streams = await extract_page_media_streams(iframe_url, referer=page_url, depth=depth + 1)
+                    for ss in sub_streams:
+                        if ss["url"] not in seen_urls:
+                            seen_urls.add(ss["url"])
+                            # Merge any subtitles found on the parent page if iframe had none
+                            if not ss.get("subtitles") and detected_tracks:
+                                ss["subtitles"] = detected_tracks
+                            streams.append(ss)
+                except Exception:
+                    pass
+
+        # Also preserve known player iframes for external navigation if no direct stream was found inside
+        for iframe_url in found_iframes:
+            if iframe_url not in seen_urls and not any(s["url"] == iframe_url for s in streams):
                 streams.append({
-                    "url": full_url,
-                    "title": unquote(fname),
-                    "media_type": "hls",
+                    "url": iframe_url,
+                    "title": f"Embedded Player ({urlparse(iframe_url).netloc})",
+                    "media_type": "embed",
                     "referer": page_url,
                     "subtitles": detected_tracks
                 })
+
     except Exception:
         pass
     return streams

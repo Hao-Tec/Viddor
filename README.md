@@ -42,6 +42,18 @@ Most web frontends for `yt-dlp` spawn a subprocess and hope the resulting file p
 - **Binary Container Sanitization & FastStart Remuxing**  
   Streaming CDNs often prepend counterfeit `1x1` PNG headers (`\x89PNG...IEND`) ahead of raw `0x47` MPEG-TS sync bytes to confuse browsers and naive downloaders. Viddor inspects binary headers post-download, strips disguised preambles at the exact byte offset, remuxes streams via FFmpeg, and relocates the MP4 `moov` atom (`+faststart`) so multi-gigabyte files scrub immediately in web players. An on-demand **Auto-Repair for Web** action is also accessible directly inside the player modal.
 
+- **Intelligent Dual-Audio & English Language Prioritization**  
+  Many scene releases and streaming portal rips package multiple audio tracks where non-English dubs (Hindi, Russian, Spanish) are flagged as `forced` or `default` by original uploaders. Furthermore, Chromium-based browsers (Chrome, Edge, Brave) drop MP3 and AC3/DTS audio streams inside Matroska (`.mkv`) containers, resulting in unplayable silence in web players. Viddor automatically inspects audio stream metadata post-download, detects English audio tracks (`eng`, `en`), moves English to **Track 0 (Default)**, demotes foreign dubs, and converts incompatible codecs to web-standard AAC (192 kbps) using lossless video stream-copying (`-c:v copy`). Both web browsers and desktop players (VLC) play crisp English audio out of the box with zero quality loss.
+
+- **Universal Stream Sniffer & Cross-Origin Frame Grabber (`viddor-sniffer.user.js`)**  
+  Modern streaming portals (Cineby, Vidnest, Fmovies, Lookmovie, etc.) isolate their video players inside deeply nested, cross-origin iframes that standard bookmarklets cannot inspect due to browser Same-Origin Policy. Viddor includes a dedicated, zero-config Userscript for Tampermonkey and Violentmonkey (`@allFrames true`). It automatically intercepts network requests (`fetch`/`XHR`) and monitors DOM video elements across all nested frames, pairs `.m3u8` or direct `.mkv` streams with companion `.vtt` subtitles, and renders a floating 1-click download badge directly on the page.
+
+- **Companion Subtitle Ingestion Pipeline**  
+  Direct media streams (`.m3u8`, `.mkv`, `.mp4`) frequently deliver subtitles as separate external `.vtt` or `.srt` files rather than embedded tracks. Viddor provides first-class companion subtitle ingestion: inputting or auto-sniffing subtitle URLs automatically downloads and synchronizes the captions alongside the video, rendering instant CC toggles in the in-browser player and desktop media players.
+
+- **Action-Frame Video Thumbnail Generator**  
+  Generic thumbnail extractors often capture monotone black frames or intro bumper cards (such as 3-5 second sponsor logos). Viddor features an intelligent action-frame regenerator (accessible via the camera icon <kbd>📷</kbd>) that skips intro bumpers, analyzes frame entropy and color variance across 30 frames via FFmpeg's `thumbnail=30` filter, and produces a crisp, representative video preview image.
+
 - **Live In-Progress `.part` Streaming (HTTP 206)**  
   Media downloads utilize MPEG-TS fragment assembly (`--hls-use-mpegts`) combined with a custom `512 KB` chunked byte-range streamer (`GET`/`HEAD`, `206 Partial Content`). When a transfer is downloading or paused, the streaming layer transparently resolves the underlying `.part` file, enabling instant in-browser scrubbing before the download concludes.
 
@@ -72,7 +84,10 @@ Most web frontends for `yt-dlp` spawn a subprocess and hope the resulting file p
 - **Dynamic Format Matrix**: Intelligently couples resolutions (`Best`, `4K`, `2K`, `1080p`, `720p`, `480p`) with target containers (`MP4`, `MKV`, `WebM`) or audio extraction (`MP3 320kbps`, `M4A`, `FLAC`, `WAV`, `OPUS`).
 - **Bot Mitigation Engine**: Selectable extractor client profiles (`android`, `ios`, `web`, `android,web`) paired with exponential retry backoff (`exp=1:20`), 30 socket/fragment retries, and 4x concurrent HLS fetching.
 - **Anti-Throttling Subtitles**: Scopes subtitle downloads (`en,en-US,en-GB`) to prevent platform `HTTP 429` rate limiting.
+- **Companion Subtitle Ingestion**: Supports external `.vtt` and `.srt` caption links for direct `.m3u8` and `.mkv` streams.
+- **Custom Title & Referer Overrides**: Overrides generic filenames (like `master` or `video`) and bypasses 403 anti-hotlink protections.
 - **BitTorrent & Magnet Swarm Transport**: Direct P2P media acquisition via `aria2c` with DHT peer discovery, seed-time shutdown, and live swarm progress parsing.
+- **Universal Stream Sniffer (`viddor-sniffer.user.js`)**: Real-time iframe sniffer for Tampermonkey/Violentmonkey with 1-click video + subtitle capture across all streaming platforms.
 - **1-Click Browser Bookmarklet & Deep-Linking**: Send any video link directly to Viddor via `/?url=...` from any desktop or mobile browser.
 
 ### Queue Management & Diagnostics
@@ -84,8 +99,11 @@ Most web frontends for `yt-dlp` spawn a subprocess and hope the resulting file p
   - `/ws/terminal`: ANSI-stripped raw `stdout`/`stderr` console output with scroll-lock and one-click log export.
 
 ### Media Library & Local Storage
-- **Collection Routing**: Organize files into folders and filter via Library Category Pills.
-- **Native Range Player**: In-browser HTML5 player with byte-range seeking and web codec repair.
+- **Automated Dual-Audio & Language Prioritization**: Post-download engine automatically detects English tracks, promotes them to Track 0 Default, strips foreign default flags, and converts MP3/AC3 inside MKV to web-standard AAC without video re-encoding.
+- **On-Demand Wrench (Repair & Optimize)**: 1-click repair tool in library cards that fixes unplayable video containers, fixes audio codecs, and sets English priority.
+- **Camera Action-Frame Regenerator**: Captures representative video preview frames using FFmpeg's variance thumbnail filter (`thumbnail=30`), skipping intro bumper cards.
+- **Collection Routing & Folders**: Organize files into folders, move files between categories, and filter via Library Category Pills.
+- **Native Range Player**: In-browser HTML5 player with byte-range seeking, closed captioning, and web codec repair.
 - **Stem-Aware Artifact Deletion**: Deleting a video purges companion `.jpg`, `.webp`, `.vtt`, `.srt`, and `.part` files in one click.
 - **Disk Telemetry & Trash Sweeper**: Visual volume metrics with one-click cleanup of orphaned thumbnails and incomplete artifacts.
 - **In-App Core Updater**: Update `yt-dlp` directly from the UI with real-time pip output in the terminal.
@@ -96,13 +114,15 @@ Most web frontends for `yt-dlp` spawn a subprocess and hope the resulting file p
 
 | Workflow | How Viddor Solves It |
 | :--- | :--- |
+| **Iframe-Heavy Streaming Sites (Cineby, Vidnest, Fmovies, Lookmovie)** | Uses the built-in Universal Stream Sniffer (`viddor-sniffer.user.js`) to bypass cross-origin iframe isolation, catching hidden `.m3u8` / `.mkv` streams and companion English `.vtt` captions in 1 click. |
+| **Dual-Audio & Foreign Dub Releases** | Automatically prioritizes English as Track 0 Default, strips forced Hindi/foreign dub flags, and converts non-web audio codecs to AAC so browser playback never stays silent. |
 | **Offline Educational Courses** | Submits course videos into a `Courses` subfolder, embeds subtitles, skips intros, and streams lessons on mobile or laptop via local IP. |
 | **Protected Streaming Portals** | Ingests `.m3u8` manifests with custom `Referer` and `Origin` headers, bypassing 403 blocks and stripping counterfeit PNG headers. |
 | **High-Quality Audio Archiving** | Extracts lossless audio (`FLAC`, `WAV`) or 320kbps `MP3` with embedded metadata and artwork from YouTube, SoundCloud, or Bilibili. |
 | **Long-Form Conference Slicing** | Extracts only relevant 5-minute technical demonstrations using timestamp clipping without downloading multi-gigabyte source streams. |
 | **Private & Member Streams** | Imports and merges Netscape session cookies so subscriber-only, unlisted, and age-restricted videos download seamlessly. |
 | **BitTorrent & Magnet Swarms** | Ingests `magnet:?xt=urn:btih:...` links and `.torrent` URLs directly via `aria2c` peer-to-peer transport with real-time swarm telemetry. |
-| **Instant 1-Click Ingestion** | Click the browser bookmarklet while browsing YouTube, TikTok, or Twitter to immediately open Viddor with the stream inspected and ready. |
+| **Instant 1-Click Ingestion** | Click the browser bookmarklet or sniffer badge while browsing YouTube, TikTok, or streaming portals to immediately queue the stream in Viddor. |
 
 ---
 
