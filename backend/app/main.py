@@ -896,7 +896,9 @@ async def get_viddor_sniffer_userscript():
             media_type="text/javascript",
             headers={
                 "Content-Disposition": "inline; filename=viddor-sniffer.user.js",
-                "Cache-Control": "no-cache"
+                "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+                "Pragma": "no-cache",
+                "Expires": "0"
             }
         )
     raise HTTPException(status_code=404, detail="Userscript not found")

@@ -1244,6 +1244,23 @@ async function copyToClipboard(text, successMsg = "Copied to clipboard!") {
   }
 }
 
+function openUserscriptDirect(event) {
+  if (event) event.preventDefault();
+  const url = `${window.location.origin}/viddor-sniffer.user.js?t=${Date.now()}`;
+  window.open(url, '_blank');
+}
+
+async function copyUserscriptCode() {
+  try {
+    const res = await fetch(`/viddor-sniffer.user.js?t=${Date.now()}`);
+    if (!res.ok) throw new Error("Could not load script");
+    const code = await res.text();
+    await copyToClipboard(code, "Full userscript copied! Paste into Tampermonkey and save (Ctrl+S).");
+  } catch (e) {
+    showToast("Failed to fetch script code: " + e.message, "error");
+  }
+}
+
 async function copyUserscriptUrl() {
   const origin = window.location.origin;
   const scriptUrl = `${origin}/viddor-sniffer.user.js`;

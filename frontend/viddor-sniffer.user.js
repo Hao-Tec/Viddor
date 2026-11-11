@@ -7,6 +7,8 @@
 // @match        *://*/*
 // @exclude      http*://localhost:8080/*
 // @exclude      http*://127.0.0.1:8080/*
+// @updateURL    http://localhost:8080/viddor-sniffer.user.js
+// @downloadURL  http://localhost:8080/viddor-sniffer.user.js
 // @connect      localhost
 // @connect      localhost:8080
 // @connect      127.0.0.1
