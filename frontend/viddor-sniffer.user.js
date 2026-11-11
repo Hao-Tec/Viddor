@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Viddor Universal Media Sniffer
 // @namespace    https://github.com/Hao-Tec/Viddor
-// @version      1.3.0
+// @version      1.3.1
 // @description  Automatically detects video streams (.m3u8, .mp4, .mkv) and subtitles (.vtt, .srt) across all streaming sites and nested iframes, sending them to Viddor with 1 click.
 // @author       Viddor
 // @match        *://*/*
@@ -485,10 +485,6 @@
           } else {
             navigator.clipboard.writeText(text);
           }
-          const copyBtn = document.getElementById('viddor-copy-btn');
-          copyBtn.textContent = '✅ Copied!';
-          setTimeout(() => { copyBtn.textContent = '📋 Copy Links'; }, 1500);
-        };
           const copyBtn = document.getElementById('viddor-copy-btn');
           copyBtn.textContent = '✅ Copied!';
           setTimeout(() => { copyBtn.textContent = '📋 Copy Links'; }, 1500);
