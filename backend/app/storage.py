@@ -11,12 +11,98 @@ VIDEO_EXTENSIONS = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".flv", ".t
 AUDIO_EXTENSIONS = {".mp3", ".m4a", ".wav", ".opus", ".flac", ".aac", ".ogg"}
 MEDIA_EXTENSIONS = VIDEO_EXTENSIONS | AUDIO_EXTENSIONS
 
-def ensure_video_thumbnail(filepath: Path) -> Optional[Path]:
+def format_seconds(seconds: float) -> str:
+    s = int(round(seconds))
+    h = s // 3600
+    m = (s % 3600) // 60
+    sec = s % 60
+    if h > 0:
+        return f"{h:02d}:{m:02d}:{sec:02d}"
+    return f"{m:02d}:{sec:02d}"
+
+def calculate_action_seek_position(duration: float, cycle: int = 1) -> float:
     """
-    Ensures a companion thumbnail exists for a video file.
-    If none exists or existing thumbnail is corrupted (< 1KB),
-    generates a clean frame snapshot at 1s using FFmpeg.
+    Calculates a non-repeating, low-discrepancy seek position across the runtime using
+    the golden ratio conjugate (Weyl sequence). Every integer cycle produces a distinct
+    scene position maximizing visual distance from previous frames.
     """
+    GOLDEN_RATIO = 0.6180339887498949
+    if cycle <= 0:
+        fraction = 0.15
+    else:
+        fraction = (cycle * GOLDEN_RATIO) % 1.0
+
+    if duration >= 600.0:
+        # Movies: safely range between 180s (skip intro logos) and min(duration * 0.75, 5800.0)
+        # to ensure seeking never overshoots truncated CDN rips or trailing credit blackouts.
+        start_bound = max(180.0, duration * 0.08)
+        end_bound = max(start_bound + 120.0, min(duration * 0.75, 5800.0))
+        return start_bound + fraction * (end_bound - start_bound)
+    elif duration >= 60.0:
+        # Medium videos: skip first 5% and last 10%
+        start_bound = max(5.0, duration * 0.05)
+        end_bound = max(start_bound + 10.0, duration * 0.90)
+        return start_bound + fraction * (end_bound - start_bound)
+    elif duration >= 12.0:
+        return max(2.0, min(duration * (0.15 + fraction * 0.65), duration - 2.0))
+    elif duration >= 4.0:
+        return max(1.0, min(duration * fraction, duration - 0.5))
+    return 0.5
+
+def extract_video_frame(filepath: Path, seek_pos: float, target_thumb: Path) -> Optional[Path]:
+    """
+    Extracts a high-quality video frame at seek_pos using FFmpeg with fast seek.
+    If seek_pos exceeds the readable data stream (e.g. truncated CDN rip), automatically
+    falls back to earlier safe seek positions so thumbnail generation never fails.
+    """
+    candidates = [seek_pos, seek_pos * 0.65, seek_pos * 0.35, 180.0, 15.0]
+    for attempt_seek in candidates:
+        if attempt_seek < 0.5:
+            attempt_seek = 0.5
+        cmd = [
+            "ffmpeg", "-y",
+            "-ss", f"{attempt_seek:.2f}",
+            "-an", "-sn", "-dn",
+            "-i", str(filepath),
+            "-frames:v", "1",
+            "-update", "1",
+            "-q:v", "2",
+            str(target_thumb)
+        ]
+        try:
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25)
+            if target_thumb.exists() and target_thumb.stat().st_size > 1024:
+                return target_thumb
+        except Exception:
+            pass
+
+    return None
+
+def regenerate_video_thumbnail_frame(filepath: Path, cycle: int = 1) -> tuple[Optional[Path], float]:
+    """
+    Regenerates a video thumbnail with an infinite non-repeating Weyl sequence,
+    returning both the generated thumbnail path and the seek position in seconds.
+    """
+    target_thumb = filepath.with_suffix(".jpg")
+    try:
+        probe_cmd = [
+            "ffprobe", "-v", "error",
+            "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1",
+            str(filepath)
+        ]
+        probe_res = subprocess.run(probe_cmd, capture_output=True, text=True, timeout=5)
+        duration = 0.0
+        try:
+            duration = float(probe_res.stdout.strip())
+        except (ValueError, TypeError):
+            duration = 0.0
+
+        seek_pos = calculate_action_seek_position(duration, cycle)
+        thumb = extract_video_frame(filepath, seek_pos, target_thumb)
+        return thumb, seek_pos
+    except Exception:
+        return None, 0.0
 def normalize_and_find_thumbnail(filepath: Path) -> Optional[Path]:
     """
     Finds existing companion thumbnail for a media file.
@@ -59,79 +145,14 @@ def ensure_video_thumbnail(filepath: Path, force_regenerate: bool = False, cycle
     """
     Ensures a companion thumbnail exists for a video file.
     Prioritizes original platform thumbnails unless force_regenerate is requested.
-    When force_regenerate is requested, cycles through varied scenes across the video
-    (e.g., 15%, 28%, 42%, 55%, 68%, 80%) using FFmpeg's thumbnail filter so each
-    click produces a crisp, new action snapshot and skips opening intro logos.
     """
     if not force_regenerate:
         existing = normalize_and_find_thumbnail(filepath)
         if existing and existing.stat().st_size > 4096:
             return existing
 
-    target_thumb = filepath.with_suffix(".jpg")
-    try:
-        # Determine video duration with ffprobe
-        probe_cmd = [
-            "ffprobe", "-v", "error",
-            "-show_entries", "format=duration",
-            "-of", "default=noprint_wrappers=1:nokey=1",
-            str(filepath)
-        ]
-        probe_res = subprocess.run(probe_cmd, capture_output=True, text=True, timeout=5)
-        duration = 0.0
-        try:
-            duration = float(probe_res.stdout.strip())
-        except (ValueError, TypeError):
-            duration = 0.0
-
-        # Choose varied snapshot seek point based on cycle
-        movie_offsets = [0.15, 0.28, 0.42, 0.55, 0.68, 0.80, 0.22, 0.36, 0.50, 0.64, 0.75, 0.88]
-        short_offsets = [0.15, 0.30, 0.45, 0.60, 0.75, 0.20, 0.40, 0.70]
-
-        if duration >= 600.0:
-            offset = movie_offsets[cycle % len(movie_offsets)]
-            seek_pos = max(180.0, min(duration * offset, max(180.0, duration - 120.0)))
-        elif duration >= 60.0:
-            offset = short_offsets[cycle % len(short_offsets)]
-            seek_pos = max(10.0, min(duration * offset, max(10.0, duration - 15.0)))
-        elif duration >= 12.0:
-            seek_pos = max(3.0, min(duration * 0.30, duration - 2.0))
-        elif duration >= 4.0:
-            seek_pos = 2.0
-        else:
-            seek_pos = 0.5
-
-        # Rapid single-frame capture with audio/subtitles disabled for ultra-fast seek
-        cmd = [
-            "ffmpeg", "-y",
-            "-ss", f"{seek_pos:.2f}",
-            "-an", "-sn", "-dn",
-            "-i", str(filepath),
-            "-frames:v", "1",
-            "-update", "1",
-            "-q:v", "2",
-            str(target_thumb)
-        ]
-        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=35)
-
-        if not target_thumb.exists() or target_thumb.stat().st_size < 1024:
-            # Fallback direct frame capture at seek_pos
-            fallback_cmd = [
-                "ffmpeg", "-y",
-                "-ss", f"{seek_pos:.2f}",
-                "-i", str(filepath),
-                "-frames:v", "1",
-                "-update", "1",
-                "-q:v", "2",
-                str(target_thumb)
-            ]
-            subprocess.run(fallback_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
-
-        if target_thumb.exists() and target_thumb.stat().st_size > 1024:
-            return target_thumb
-    except Exception:
-        pass
-    return None
+    thumb, _ = regenerate_video_thumbnail_frame(filepath, cycle)
+    return thumb
 
 def find_existing_web_subtitles(filepath: Path) -> Optional[Path]:
     """

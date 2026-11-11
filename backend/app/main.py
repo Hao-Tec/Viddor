@@ -29,7 +29,7 @@ from .downloader import (
 from .storage import (
     get_storage_info, list_downloaded_files, delete_downloaded_file,
     move_downloaded_file, cleanup_trash_files, format_bytes,
-    ensure_video_thumbnail
+    ensure_video_thumbnail, regenerate_video_thumbnail_frame, format_seconds
 )
 from .cookies import get_cookies_status, save_cookies_text, delete_cookies
 
@@ -637,11 +637,17 @@ async def regenerate_file_thumbnail(path: str, cycle: int = 1):
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail="Media file not found")
     
-    thumb = await asyncio.to_thread(ensure_video_thumbnail, target, True, cycle)
+    thumb, seek_pos = await asyncio.to_thread(regenerate_video_thumbnail_frame, target, cycle)
     if not thumb or not thumb.exists():
         raise HTTPException(status_code=500, detail="Could not capture video frame for thumbnail")
     
-    return {"success": True, "thumbnail": thumb.name, "cycle": cycle}
+    return {
+        "success": True,
+        "thumbnail": thumb.name,
+        "cycle": cycle,
+        "seek_pos": round(seek_pos, 2),
+        "timestamp_str": format_seconds(seek_pos)
+    }
 
 # Range-supporting video streaming endpoint for instant HTML5 scrubbing & live preview
 @app.api_route("/api/files/stream/{file_path:path}", methods=["GET", "HEAD"])

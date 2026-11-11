@@ -564,7 +564,8 @@ async function regenerateThumbnail(event, encodedRelPath, btnEl) {
       data = { detail: res.statusText || "Server error" };
     }
     if (res.ok && data.success) {
-      showToast(`Updated thumbnail with action scene #${cycle}!`, "success");
+      const timeLabel = data.timestamp_str ? ` (${data.timestamp_str})` : '';
+      showToast(`Updated thumbnail: scene #${cycle}${timeLabel}`, "success");
       const bust = Date.now();
       if (!window.thumbBustMap) window.thumbBustMap = {};
       window.thumbBustMap[relPath] = bust;
