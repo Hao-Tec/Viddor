@@ -52,13 +52,15 @@ MERGER_PATTERN = re.compile(r'\[Merger\] Merging formats into "(.+)"')
 def sanitize_media_container(file_path: Path) -> bool:
     """
     Inspects downloaded media file for common streaming disguise tricks
-    (such as fake 1x1 PNG headers prepended to MPEG-TS streams by CDNs)
-    and ensures proper moov atom placement (faststart) for instant browser playback.
+    (such as fake 1x1 PNG headers prepended to MPEG-TS streams by CDNs,
+    raw MPEG-TS files saved with .mp4 extensions), and ensures proper
+    moov atom placement (faststart) for instant HTML5 browser playback.
     """
     if not file_path.exists() or not file_path.is_file():
         return False
     
     try:
+        import subprocess, json
         with open(file_path, "rb") as f:
             head = f.read(512)
         
@@ -69,7 +71,6 @@ def sanitize_media_container(file_path: Path) -> bool:
                 ts_offset = iend + 8
                 if ts_offset < len(head) and head[ts_offset] == 0x47:
                     temp_out = file_path.with_name(file_path.stem + "_web.mp4")
-                    import subprocess
                     # Stream pure TS stream starting at ts_offset into ffmpeg
                     with open(file_path, "rb") as src:
                         src.seek(ts_offset)
@@ -97,6 +98,51 @@ def sanitize_media_container(file_path: Path) -> bool:
                     else:
                         if temp_out.exists():
                             temp_out.unlink()
+
+        # Check for raw MPEG-TS container misnamed as .mp4/.m4v/.mov
+        is_raw_ts = (
+            len(head) > 192 and head[0] == 0x47 and (head[188] == 0x47 or head[192] == 0x47)
+        )
+        suffix = file_path.suffix.lower()
+        if not is_raw_ts and suffix in ['.mp4', '.m4v', '.mov']:
+            probe = subprocess.run([
+                'ffprobe', '-v', 'error', '-show_format', '-of', 'json', str(file_path)
+            ], capture_output=True, text=True, timeout=10)
+            if probe.returncode == 0:
+                fmt_name = json.loads(probe.stdout).get('format', {}).get('format_name', '').lower()
+                if 'mpegts' in fmt_name:
+                    is_raw_ts = True
+
+        if is_raw_ts:
+            temp_out = file_path.with_name(file_path.stem + "_fixed.mp4")
+            proc = subprocess.run([
+                "ffmpeg", "-y", "-i", str(file_path),
+                "-c", "copy", "-movflags", "+faststart",
+                str(temp_out)
+            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+            if proc.returncode == 0 and temp_out.exists() and temp_out.stat().st_size > 1000:
+                os.replace(temp_out, file_path)
+                return True
+            else:
+                if temp_out.exists():
+                    temp_out.unlink()
+
+        # For MP4 files, apply faststart if moov is at the end
+        if suffix in ['.mp4', '.m4v']:
+            temp_out = file_path.with_name(file_path.stem + "_faststart.mp4")
+            proc = subprocess.run([
+                "ffmpeg", "-y", "-i", str(file_path),
+                "-c", "copy", "-movflags", "+faststart",
+                str(temp_out)
+            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+            if proc.returncode == 0 and temp_out.exists() and temp_out.stat().st_size > 1000:
+                # If size is almost identical (faststart applied cleanly)
+                if abs(temp_out.stat().st_size - file_path.stat().st_size) < 1000000:
+                    os.replace(temp_out, file_path)
+                    return True
+                else:
+                    if temp_out.exists():
+                        temp_out.unlink()
     except Exception:
         pass
     return False

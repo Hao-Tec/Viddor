@@ -38,6 +38,7 @@ function showToast(message, type = 'info') {
 
   const toast = document.createElement('div');
   toast.className = 'toast';
+  toast.style.cssText = "display: inline-flex; align-items: center; width: auto; max-width: min(88vw, 420px); box-sizing: border-box;";
 
   if (type === 'error') {
     toast.className += ' bg-rose-600 text-white shadow-rose-950/40';
@@ -1255,6 +1256,15 @@ async function copyBookmarkletCode() {
   await copyToClipboard(code, "Bookmarklet JavaScript copied to clipboard");
 }
 
+function safeDecode(val) {
+  if (!val) return '';
+  try {
+    return decodeURIComponent(val);
+  } catch (_) {
+    return String(val);
+  }
+}
+
 function handleDeepLinkQuery() {
   const params = new URLSearchParams(window.location.search);
   const targetUrl = params.get('url') || params.get('download');
@@ -1264,17 +1274,17 @@ function handleDeepLinkQuery() {
 
   if (refUrl) {
     const inputReferer = document.getElementById('input-referer');
-    if (inputReferer) inputReferer.value = decodeURIComponent(refUrl);
+    if (inputReferer) inputReferer.value = safeDecode(refUrl);
   }
   if (subsUrl) {
     const inputSubs = document.getElementById('input-subtitles');
-    if (inputSubs) inputSubs.value = decodeURIComponent(subsUrl);
+    if (inputSubs) inputSubs.value = safeDecode(subsUrl);
     const chkSub = document.getElementById('check-subtitles');
     if (chkSub) chkSub.checked = true;
   }
   if (titleUrl) {
     const inputTitle = document.getElementById('input-custom-title');
-    if (inputTitle) inputTitle.value = decodeURIComponent(titleUrl);
+    if (inputTitle) inputTitle.value = safeDecode(titleUrl);
   }
 
   // Automatically reveal the advanced panel if subtitles, referer, or custom title are populated
@@ -1287,7 +1297,7 @@ function handleDeepLinkQuery() {
     switchTab('downloader');
     const input = document.getElementById('input-url');
     if (input) {
-      input.value = decodeURIComponent(targetUrl);
+      input.value = safeDecode(targetUrl);
       showToast("Link ingested from browser bookmarklet", "info");
 
       // Clean query string from browser address bar immediately so subsequent reloads don't re-ingest!

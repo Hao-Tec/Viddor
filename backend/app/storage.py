@@ -25,6 +25,8 @@ def calculate_action_seek_position(duration: float, cycle: int = 1) -> float:
     Calculates a non-repeating, low-discrepancy seek position across the runtime using
     the golden ratio conjugate (Weyl sequence). Every integer cycle produces a distinct
     scene position maximizing visual distance from previous frames.
+    For movies, seeks are focused on high-action early-to-mid sections (90s - 1200s)
+    to enable near-instantaneous keyframe extraction without virtiofs demux lag.
     """
     GOLDEN_RATIO = 0.6180339887498949
     if cycle <= 0:
@@ -33,15 +35,15 @@ def calculate_action_seek_position(duration: float, cycle: int = 1) -> float:
         fraction = (cycle * GOLDEN_RATIO) % 1.0
 
     if duration >= 600.0:
-        # Movies: safely range between 180s (skip intro logos) and min(duration * 0.75, 5800.0)
-        # to ensure seeking never overshoots truncated CDN rips or trailing credit blackouts.
-        start_bound = max(180.0, duration * 0.08)
-        end_bound = max(start_bound + 120.0, min(duration * 0.75, 5800.0))
+        # Movies: focus on 90s (past studio logos) to 1200s (20 mins, high octane opening scenes)
+        # for blazing fast 1-3 second keyframe extraction across virtual/mounted filesystems
+        start_bound = max(90.0, duration * 0.03)
+        end_bound = max(start_bound + 120.0, min(duration * 0.22, 1200.0))
         return start_bound + fraction * (end_bound - start_bound)
     elif duration >= 60.0:
         # Medium videos: skip first 5% and last 10%
         start_bound = max(5.0, duration * 0.05)
-        end_bound = max(start_bound + 10.0, duration * 0.90)
+        end_bound = max(start_bound + 10.0, duration * 0.85)
         return start_bound + fraction * (end_bound - start_bound)
     elif duration >= 12.0:
         return max(2.0, min(duration * (0.15 + fraction * 0.65), duration - 2.0))
@@ -51,16 +53,17 @@ def calculate_action_seek_position(duration: float, cycle: int = 1) -> float:
 
 def extract_video_frame(filepath: Path, seek_pos: float, target_thumb: Path) -> Optional[Path]:
     """
-    Extracts a high-quality video frame at seek_pos using FFmpeg with fast seek.
+    Extracts a high-quality video frame at seek_pos using FFmpeg with fast keyframe seek.
     If seek_pos exceeds the readable data stream (e.g. truncated CDN rip), automatically
     falls back to earlier safe seek positions so thumbnail generation never fails.
     """
-    candidates = [seek_pos, seek_pos * 0.65, seek_pos * 0.35, 180.0, 15.0]
+    candidates = [seek_pos, seek_pos * 0.65, seek_pos * 0.35, 90.0, 15.0]
     for attempt_seek in candidates:
         if attempt_seek < 0.5:
             attempt_seek = 0.5
         cmd = [
             "ffmpeg", "-y",
+            "-noaccurate_seek",
             "-ss", f"{attempt_seek:.2f}",
             "-an", "-sn", "-dn",
             "-i", str(filepath),
@@ -70,7 +73,7 @@ def extract_video_frame(filepath: Path, seek_pos: float, target_thumb: Path) -> 
             str(target_thumb)
         ]
         try:
-            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25)
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
             if target_thumb.exists() and target_thumb.stat().st_size > 1024:
                 return target_thumb
         except Exception:

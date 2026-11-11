@@ -1,14 +1,16 @@
 // ==UserScript==
 // @name         Viddor Universal Media Sniffer
 // @namespace    https://github.com/Hao-Tec/Viddor
-// @version      1.2.0
+// @version      1.3.0
 // @description  Automatically detects video streams (.m3u8, .mp4, .mkv) and subtitles (.vtt, .srt) across all streaming sites and nested iframes, sending them to Viddor with 1 click.
 // @author       Viddor
 // @match        *://*/*
 // @exclude      http*://localhost:8080/*
 // @exclude      http*://127.0.0.1:8080/*
 // @connect      localhost
+// @connect      localhost:8080
 // @connect      127.0.0.1
+// @connect      127.0.0.1:8080
 // @connect      *
 // @grant        GM_xmlhttpRequest
 // @grant        GM_setClipboard
@@ -23,8 +25,8 @@
   const VIDDOR_HOST = 'http://localhost:8080';
   const isTop = window.self === window.top;
 
-  // Stream state
-  let detectedStreams = new Map(); // url -> { url, subUrl, title, referer, type }
+  // Stream state: url -> { url, subUrl, title, referer, type, priority }
+  let detectedStreams = new Map();
   let detectedSubtitles = new Map(); // subUrl -> { url, label, lang }
 
   // ----------------------------------------------------
@@ -61,15 +63,41 @@
         return;
       }
 
+      // Filter out child audio-only manifests (e.g. /a1.m3u8, /a2.m3u8, /a3.m3u8, /audio/...)
+      // to ensure we never capture just the standalone audio stream instead of the full video
+      if (
+        /\/a\d+\.m3u8/i.test(pathname) ||
+        /\/audio(\/|\.|\?)/i.test(fullUrl) ||
+        /_audio\.m3u8/i.test(pathname)
+      ) {
+        return;
+      }
+
       // Check for video streams
       const isHls = pathname.endsWith('.m3u8') || fullUrl.includes('.m3u8?');
       const isVideo = pathname.endsWith('.mp4') || pathname.endsWith('.mkv') || pathname.endsWith('.webm') || fullUrl.includes('.mp4?') || fullUrl.includes('.mkv?');
 
       if (isHls || isVideo) {
-        // Exclude tiny ad clips or tracking beacons if identifiable
-        if (pathname.includes('/ads/') || pathname.includes('telemetry')) return;
+        // Exclude tiny ad clips or tracking beacons
+        if (pathname.includes('/ads/') || pathname.includes('telemetry') || pathname.includes('/beacon')) return;
 
-        const mediaType = isHls ? 'HLS (.m3u8)' : (pathname.endsWith('.mkv') ? 'MKV' : 'MP4');
+        let priority = 50;
+        let mediaType = 'HLS (.m3u8)';
+
+        if (pathname.endsWith('.mkv')) {
+          mediaType = 'MKV';
+          priority = 95;
+        } else if (pathname.endsWith('.mp4') || pathname.endsWith('.webm')) {
+          mediaType = 'MP4';
+          priority = 90;
+        } else if (isHls) {
+          if (pathname.includes('master') || pathname.includes('playlist') || pathname.includes('index')) {
+            priority = 100; // Multivariant master manifests with full 1080p video + audio
+          } else {
+            priority = 60;
+          }
+        }
+
         const bestSub = getBestSubtitleUrl();
 
         const item = {
@@ -77,7 +105,8 @@
           subUrl: bestSub,
           title: cleanPageTitle(),
           referer: referer || (isTop ? window.location.href : document.referrer || window.location.href),
-          type: mediaType
+          type: mediaType,
+          priority: priority
         };
 
         detectedStreams.set(fullUrl, item);
@@ -251,7 +280,11 @@
       if (detectedStreams.size === 0) return;
       const hud = ensureHUDContainer();
       const streamsArr = Array.from(detectedStreams.values());
-      const current = streamsArr[streamsArr.length - 1]; // Latest stream
+      // Prioritize multivariant master manifests (.m3u8) and full direct video containers (.mkv, .mp4)
+      streamsArr.sort((a, b) => (b.priority || 50) - (a.priority || 50));
+      const current = streamsArr[0]; // Best stream
+      const bestSub = getBestSubtitleUrl();
+      if (!current.subUrl && bestSub) current.subUrl = bestSub;
 
       if (!isExpanded) {
         // Collapsed Badge

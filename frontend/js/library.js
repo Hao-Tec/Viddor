@@ -3,11 +3,12 @@
 let libraryFiles = [];
 let selectedCategoryFilter = null;
 let isLibraryInitialRender = true;
+let hasInitialFetchCompleted = false;
 
-// Preload cached library from sessionStorage immediately so the UI is instantaneous
+// Preload cached library from localStorage immediately so the UI is instantaneous with 0ms flicker
 try {
-  const cached = sessionStorage.getItem("viddor_cached_library");
-  const cachedCats = sessionStorage.getItem("viddor_cached_categories");
+  const cached = localStorage.getItem("viddor_cached_library");
+  const cachedCats = localStorage.getItem("viddor_cached_categories");
   if (cached) {
     libraryFiles = JSON.parse(cached);
   }
@@ -64,6 +65,7 @@ async function loadLibrary(manual = false, silent = false) {
     });
     const filesData = await res.json().catch(() => ({ files: [], categories: [] }));
 
+    hasInitialFetchCompleted = true;
     libraryFiles = filesData.files || [];
     if (filesData.categories && Array.isArray(filesData.categories)) {
       window.cachedCategoriesDetails = filesData.categories;
@@ -71,12 +73,12 @@ async function loadLibrary(manual = false, silent = false) {
         cachedCategoriesDetails = filesData.categories;
       }
       try {
-        sessionStorage.setItem("viddor_cached_categories", JSON.stringify(filesData.categories));
+        localStorage.setItem("viddor_cached_categories", JSON.stringify(filesData.categories));
       } catch (_) {}
     }
 
     try {
-      sessionStorage.setItem("viddor_cached_library", JSON.stringify(libraryFiles));
+      localStorage.setItem("viddor_cached_library", JSON.stringify(libraryFiles));
     } catch (_) {}
 
     renderCategoryPills(libraryFiles);
@@ -210,6 +212,10 @@ function renderLibrary(files) {
   if (!container) return;
 
   if (files.length === 0) {
+    if (!hasInitialFetchCompleted) {
+      renderSkeletonGrid();
+      return;
+    }
     container.innerHTML = "";
     if (emptyState) emptyState.classList.remove("hidden");
     return;
@@ -422,6 +428,31 @@ function openPlayerModal(encodedPath, encodedTitle, encodedSubUrl = null) {
     }
   };
 
+  video.onloadedmetadata = () => {
+    let audioNotice = document.getElementById("player-audio-only-notice");
+    if (video.videoWidth === 0 && video.videoHeight === 0) {
+      if (!audioNotice) {
+        audioNotice = document.createElement("div");
+        audioNotice.id = "player-audio-only-notice";
+        audioNotice.className = "absolute inset-0 flex flex-col items-center justify-center bg-slate-950/95 text-center p-6 z-10 select-none";
+        audioNotice.innerHTML = `
+          <div class="w-16 h-16 rounded-full bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 mb-3 animate-pulse">
+            <i data-lucide="music" class="w-8 h-8"></i>
+          </div>
+          <h4 class="text-base font-semibold text-white mb-1">Audio-Only Track Detected</h4>
+          <p class="text-xs text-slate-400 max-w-sm mb-3">This media contains an audio stream without video frames (intercepted child audio manifest). Use the Viddor Grabber to download the full master movie stream.</p>
+          <span class="text-[11px] font-mono text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">Playing Audio • ${video.duration ? Math.round(video.duration) + 's' : 'AAC Stream'}</span>
+        `;
+        video.parentElement.appendChild(audioNotice);
+        if (window.lucide) lucide.createIcons({ root: audioNotice });
+      } else {
+        audioNotice.classList.remove("hidden");
+      }
+    } else {
+      if (audioNotice) audioNotice.classList.add("hidden");
+    }
+  };
+
   video.src = streamUrl;
   modal.classList.remove("hidden");
   video.play().catch(() => {});
@@ -462,11 +493,13 @@ function closePlayerModal() {
   const video = document.getElementById("player-video");
   const errBanner = document.getElementById("player-error-banner");
   const subBtn = document.getElementById("player-sub-toggle-btn");
+  const audioNotice = document.getElementById("player-audio-only-notice");
 
   if (!modal || !video) return;
 
   if (errBanner) errBanner.classList.add("hidden");
   if (subBtn) subBtn.classList.add("hidden");
+  if (audioNotice) audioNotice.classList.add("hidden");
   currentPlayerPath = null;
   currentPlayerTitle = null;
 
