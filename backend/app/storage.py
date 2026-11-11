@@ -243,32 +243,43 @@ def list_downloaded_files() -> List[FileItem]:
     items: List[FileItem] = []
     
     for root, _, files in os.walk(DOWNLOAD_DIR):
+        file_set = set(files)
+        root_path = Path(root)
+        try:
+            rel_root = root_path.relative_to(DOWNLOAD_DIR)
+        except ValueError:
+            rel_root = Path(".")
+
         for file in files:
-            filepath = Path(root) / file
-            suffix = filepath.suffix.lower()
+            suffix = Path(file).suffix.lower()
             if suffix not in MEDIA_EXTENSIONS:
                 continue
                 
+            filepath = root_path / file
             try:
                 stat = filepath.stat()
                 rel_path = filepath.relative_to(DOWNLOAD_DIR).as_posix()
                 is_video = suffix in VIDEO_EXTENSIONS
                 is_audio = suffix in AUDIO_EXTENSIONS
-                
-                # Check for companion thumbnail (pure filesystem stat check, instant response)
-                thumb_file = normalize_and_find_thumbnail(filepath)
-                thumb_url = None
-                if thumb_file and thumb_file.exists():
-                    thumb_rel = thumb_file.relative_to(DOWNLOAD_DIR).as_posix()
-                    thumb_url = f"/api/files/raw/{thumb_rel}"
+                stem = filepath.stem
 
-                # Check for companion web subtitles (.vtt) without blocking
+                # Instant in-memory check for companion thumbnail
+                thumb_url = None
+                for ext in [".jpg", ".webp", ".png", ".jpeg"]:
+                    cand_name = f"{stem}{ext}"
+                    if cand_name in file_set:
+                        rel_thumb = (rel_root / cand_name).as_posix() if rel_root != Path(".") else cand_name
+                        thumb_url = f"/api/files/raw/{rel_thumb}"
+                        break
+
+                # Instant in-memory check for companion web subtitles (.vtt)
                 sub_url = None
                 if is_video:
-                    sub_file = find_existing_web_subtitles(filepath)
-                    if sub_file and sub_file.exists():
-                        sub_rel = sub_file.relative_to(DOWNLOAD_DIR).as_posix()
-                        sub_url = f"/api/files/raw/{sub_rel}"
+                    for cand_name in files:
+                        if cand_name.startswith(stem) and cand_name.lower().endswith(".vtt"):
+                            rel_sub = (rel_root / cand_name).as_posix() if rel_root != Path(".") else cand_name
+                            sub_url = f"/api/files/raw/{rel_sub}"
+                            break
                         
                 mime = "video/mp4" if suffix == ".mp4" else \
                        "video/webm" if suffix == ".webm" else \
@@ -278,8 +289,8 @@ def list_downloaded_files() -> List[FileItem]:
                 
                 # Determine category from subfolder
                 category = None
-                if filepath.parent != DOWNLOAD_DIR:
-                    category = filepath.parent.relative_to(DOWNLOAD_DIR).as_posix()
+                if root_path != DOWNLOAD_DIR:
+                    category = rel_root.as_posix()
 
                 items.append(FileItem(
                     name=file,

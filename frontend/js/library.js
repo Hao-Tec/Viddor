@@ -8,18 +8,18 @@ async function loadLibrary(manual = false) {
   if (manual && icon) icon.classList.add("animate-spin");
 
   try {
-    if (typeof loadCategoriesList === 'function') {
-      await loadCategoriesList(true);
-    }
-    const res = await fetch(`/api/files?_t=${Date.now()}`, {
-      cache: 'no-store',
-      headers: {
-        'Cache-Control': 'no-cache, no-store, must-revalidate',
-        'Pragma': 'no-cache'
-      }
-    });
-    const data = await res.json();
-    libraryFiles = data.files || [];
+    const [, filesData] = await Promise.all([
+      typeof loadCategoriesList === 'function' ? loadCategoriesList(true, false) : Promise.resolve(),
+      fetch(`/api/files?_t=${Date.now()}`, {
+        cache: 'no-store',
+        headers: {
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          'Pragma': 'no-cache'
+        }
+      }).then(r => r.json()).catch(() => ({ files: [] }))
+    ]);
+
+    libraryFiles = filesData.files || [];
     renderCategoryPills(libraryFiles);
     filterLibrary();
 
@@ -486,7 +486,7 @@ async function regenerateThumbnail(encodedRelPath) {
     if (res.ok && data.success) {
       showToast("Updated thumbnail with video action frame!", "success");
       const bust = Date.now();
-      document.querySelectorAll(`img[data-relpath="${safeRelPath}"]`).forEach(img => {
+      document.querySelectorAll(`img[data-relpath="${encodedRelPath}"]`).forEach(img => {
         const base = img.src.split('?')[0];
         img.src = `${base}?t=${bust}`;
       });

@@ -851,7 +851,7 @@ function promptCreateCategory() {
   openCreateFolderModal();
 }
 
-async function loadCategoriesList(preserveSelection = true) {
+async function loadCategoriesList(preserveSelection = true, updatePills = true) {
   try {
     const res = await fetch('/api/categories', { cache: 'no-store' });
     const data = await res.json();
@@ -875,7 +875,7 @@ async function loadCategoriesList(preserveSelection = true) {
       }
     }
 
-    if (typeof renderCategoryPills === 'function' && typeof libraryFiles !== 'undefined') {
+    if (updatePills && typeof renderCategoryPills === 'function' && typeof libraryFiles !== 'undefined' && libraryFiles.length > 0) {
       renderCategoryPills(libraryFiles);
     }
   } catch (e) {
