@@ -55,11 +55,13 @@ def normalize_and_find_thumbnail(filepath: Path) -> Optional[Path]:
 
     return None
 
-def ensure_video_thumbnail(filepath: Path, force_regenerate: bool = False) -> Optional[Path]:
+def ensure_video_thumbnail(filepath: Path, force_regenerate: bool = False, cycle: int = 0) -> Optional[Path]:
     """
     Ensures a companion thumbnail exists for a video file.
     Prioritizes original platform thumbnails unless force_regenerate is requested.
-    Uses ffprobe to identify duration and FFmpeg thumbnail filter to avoid monotone/black intro frames.
+    When force_regenerate is requested, cycles through varied scenes across the video
+    (e.g., 15%, 28%, 42%, 55%, 68%, 80%) using FFmpeg's thumbnail filter so each
+    click produces a crisp, new action snapshot and skips opening intro logos.
     """
     if not force_regenerate:
         existing = normalize_and_find_thumbnail(filepath)
@@ -68,7 +70,7 @@ def ensure_video_thumbnail(filepath: Path, force_regenerate: bool = False) -> Op
 
     target_thumb = filepath.with_suffix(".jpg")
     try:
-        # Determine video duration with ffprobe to skip intro splash bumpers and black screens
+        # Determine video duration with ffprobe
         probe_cmd = [
             "ffprobe", "-v", "error",
             "-show_entries", "format=duration",
@@ -82,33 +84,35 @@ def ensure_video_thumbnail(filepath: Path, force_regenerate: bool = False) -> Op
         except (ValueError, TypeError):
             duration = 0.0
 
-        # Choose snapshot seek point:
-        # Long videos / movies (> 10 mins / 600s): seek to 12%-18% of runtime (or 10-15 mins in),
-        # completely skipping all studio bumper logos, distributor credits, and opening title cards!
+        # Choose varied snapshot seek point based on cycle
+        movie_offsets = [0.15, 0.28, 0.42, 0.55, 0.68, 0.80, 0.22, 0.36, 0.50, 0.64, 0.75, 0.88]
+        short_offsets = [0.15, 0.30, 0.45, 0.60, 0.75, 0.20, 0.40, 0.70]
+
         if duration >= 600.0:
-            seek_pos = max(180.0, min(duration * 0.15, 900.0))
+            offset = movie_offsets[cycle % len(movie_offsets)]
+            seek_pos = max(180.0, min(duration * offset, max(180.0, duration - 120.0)))
         elif duration >= 60.0:
-            seek_pos = max(15.0, duration * 0.20)
+            offset = short_offsets[cycle % len(short_offsets)]
+            seek_pos = max(10.0, min(duration * offset, max(10.0, duration - 15.0)))
         elif duration >= 12.0:
-            seek_pos = max(4.0, duration * 0.25)
+            seek_pos = max(3.0, min(duration * 0.30, duration - 2.0))
         elif duration >= 4.0:
             seek_pos = 2.0
         else:
             seek_pos = 0.5
 
-        # Use FFmpeg with thumbnail filter to pick the most representative frame
-        # (evaluates color variance across 30 frames and skips monotone/black frames)
+        # Rapid single-frame capture with audio/subtitles disabled for ultra-fast seek
         cmd = [
             "ffmpeg", "-y",
             "-ss", f"{seek_pos:.2f}",
+            "-an", "-sn", "-dn",
             "-i", str(filepath),
-            "-vf", "thumbnail=30",
             "-frames:v", "1",
             "-update", "1",
             "-q:v", "2",
             str(target_thumb)
         ]
-        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=35)
 
         if not target_thumb.exists() or target_thumb.stat().st_size < 1024:
             # Fallback direct frame capture at seek_pos

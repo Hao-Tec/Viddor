@@ -1207,7 +1207,7 @@ function closeBookmarkletModal() {
 
 async function copyToClipboard(text, successMsg = "Copied to clipboard!") {
   let copied = false;
-  if (navigator.clipboard && window.isSecureContext) {
+  if (navigator.clipboard && (window.isSecureContext || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) {
     try {
       await navigator.clipboard.writeText(text);
       copied = true;
@@ -1217,12 +1217,21 @@ async function copyToClipboard(text, successMsg = "Copied to clipboard!") {
     try {
       const ta = document.createElement("textarea");
       ta.value = text;
+      ta.setAttribute("readonly", "");
       ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      ta.style.left = "-9999px";
+      ta.style.top = "0";
+      ta.style.left = "0";
+      ta.style.width = "2em";
+      ta.style.height = "2em";
+      ta.style.padding = "0";
+      ta.style.border = "none";
+      ta.style.outline = "none";
+      ta.style.boxShadow = "none";
+      ta.style.background = "transparent";
       document.body.appendChild(ta);
       ta.focus();
       ta.select();
+      ta.setSelectionRange(0, ta.value.length);
       copied = document.execCommand("copy");
       document.body.removeChild(ta);
     } catch (_) {}

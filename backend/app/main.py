@@ -452,8 +452,31 @@ async def cleanup_storage():
 @app.get("/api/files")
 async def get_files():
     files = await asyncio.to_thread(list_downloaded_files)
+    cat_files = {}
+    for f in files:
+        if f.category:
+            cat_files.setdefault(f.category, []).append(f)
+    
+    details = []
+    try:
+        for item in sorted(DOWNLOAD_DIR.iterdir(), key=lambda p: p.name.lower()):
+            if item.is_dir() and not item.name.startswith("."):
+                c_files = cat_files.get(item.name, [])
+                total_size = sum(f.size for f in c_files)
+                details.append({
+                    "name": item.name,
+                    "file_count": len(c_files),
+                    "total_size": total_size,
+                    "total_size_str": format_bytes(total_size)
+                })
+    except Exception:
+        pass
+
     return JSONResponse(
-        content={"files": [f.model_dump() for f in files]},
+        content={
+            "files": [f.model_dump() for f in files],
+            "categories": details
+        },
         headers={
             "Cache-Control": "no-cache, no-store, must-revalidate",
             "Pragma": "no-cache",
@@ -603,7 +626,7 @@ async def move_file(req: MoveFileRequest):
     return {"success": True, "target_category": req.target_category}
 
 @app.post("/api/files/thumbnail/regenerate")
-async def regenerate_file_thumbnail(path: str):
+async def regenerate_file_thumbnail(path: str, cycle: int = 1):
     clean_path = path.lstrip("/\\")
     try:
         target = (DOWNLOAD_DIR / clean_path).resolve()
@@ -614,11 +637,11 @@ async def regenerate_file_thumbnail(path: str):
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail="Media file not found")
     
-    thumb = ensure_video_thumbnail(target, force_regenerate=True)
+    thumb = await asyncio.to_thread(ensure_video_thumbnail, target, True, cycle)
     if not thumb or not thumb.exists():
         raise HTTPException(status_code=500, detail="Could not capture video frame for thumbnail")
     
-    return {"success": True, "thumbnail": thumb.name}
+    return {"success": True, "thumbnail": thumb.name, "cycle": cycle}
 
 # Range-supporting video streaming endpoint for instant HTML5 scrubbing & live preview
 @app.api_route("/api/files/stream/{file_path:path}", methods=["GET", "HEAD"])

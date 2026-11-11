@@ -2,24 +2,83 @@
 
 let libraryFiles = [];
 let selectedCategoryFilter = null;
+let isLibraryInitialRender = true;
 
-async function loadLibrary(manual = false) {
+// Preload cached library from sessionStorage immediately so the UI is instantaneous
+try {
+  const cached = sessionStorage.getItem("viddor_cached_library");
+  const cachedCats = sessionStorage.getItem("viddor_cached_categories");
+  if (cached) {
+    libraryFiles = JSON.parse(cached);
+  }
+  if (cachedCats) {
+    window.cachedCategoriesDetails = JSON.parse(cachedCats);
+  }
+} catch (_) {}
+
+function renderSkeletonGrid() {
+  const container = document.getElementById("library-grid");
+  const emptyState = document.getElementById("library-empty");
+  if (!container || (libraryFiles && libraryFiles.length > 0)) return;
+  if (emptyState) emptyState.classList.add("hidden");
+  
+  let skeletons = '';
+  for (let i = 0; i < 6; i++) {
+    skeletons += `
+      <div class="v-card overflow-hidden flex flex-col justify-between animate-pulse">
+        <div class="aspect-video bg-slate-200 dark:bg-slate-800/60 w-full"></div>
+        <div class="p-4 space-y-3">
+          <div class="h-3.5 bg-slate-200 dark:bg-slate-800 rounded w-3/4"></div>
+          <div class="h-2.5 bg-slate-200 dark:bg-slate-800 rounded w-1/3"></div>
+          <div class="pt-2 border-t border-slate-200 dark:border-slate-800 flex justify-between">
+            <div class="h-6 bg-slate-200 dark:bg-slate-800 rounded w-16"></div>
+            <div class="h-6 bg-slate-200 dark:bg-slate-800 rounded w-12"></div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+  container.innerHTML = skeletons;
+}
+
+async function loadLibrary(manual = false, silent = false) {
   const icon = document.getElementById("library-refresh-icon");
   if (manual && icon) icon.classList.add("animate-spin");
 
+  // If initial load and we have cached files, render them immediately (0ms delay)
+  if (isLibraryInitialRender && libraryFiles && libraryFiles.length > 0) {
+    renderCategoryPills(libraryFiles);
+    filterLibrary();
+    isLibraryInitialRender = false;
+  } else if (!silent && (!libraryFiles || libraryFiles.length === 0)) {
+    renderSkeletonGrid();
+  }
+
   try {
-    const [, filesData] = await Promise.all([
-      typeof loadCategoriesList === 'function' ? loadCategoriesList(true, false) : Promise.resolve(),
-      fetch(`/api/files?_t=${Date.now()}`, {
-        cache: 'no-store',
-        headers: {
-          'Cache-Control': 'no-cache, no-store, must-revalidate',
-          'Pragma': 'no-cache'
-        }
-      }).then(r => r.json()).catch(() => ({ files: [] }))
-    ]);
+    const res = await fetch(`/api/files?_t=${Date.now()}`, {
+      cache: 'no-store',
+      headers: {
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        'Pragma': 'no-cache'
+      }
+    });
+    const filesData = await res.json().catch(() => ({ files: [], categories: [] }));
 
     libraryFiles = filesData.files || [];
+    if (filesData.categories && Array.isArray(filesData.categories)) {
+      window.cachedCategoriesDetails = filesData.categories;
+      if (typeof cachedCategoriesDetails !== 'undefined') {
+        cachedCategoriesDetails = filesData.categories;
+      }
+      try {
+        sessionStorage.setItem("viddor_cached_categories", JSON.stringify(filesData.categories));
+      } catch (_) {}
+    }
+
+    try {
+      sessionStorage.setItem("viddor_cached_library", JSON.stringify(libraryFiles));
+    } catch (_) {}
+
     renderCategoryPills(libraryFiles);
     filterLibrary();
 
@@ -239,12 +298,12 @@ function renderLibrary(files) {
 
             <div class="flex items-center space-x-1">
               <!-- Repair & Optimize Audio / Web Playback -->
-              <button onclick="repairLibraryFile('${safeRelPath}')" class="p-1 rounded text-slate-400 hover:text-blue-500 transition" title="Repair & optimize audio/video for browser playback">
+              <button onclick="repairLibraryFile(event, '${safeRelPath}', this)" class="p-1 rounded text-slate-400 hover:text-blue-500 transition" title="Repair & optimize audio/video for browser playback">
                 <i data-lucide="wrench" class="w-4 h-4"></i>
               </button>
 
               <!-- Regenerate Video Frame Thumbnail -->
-              <button onclick="regenerateThumbnail('${safeRelPath}')" class="p-1 rounded text-slate-400 hover:text-emerald-500 transition" title="Extract crisp action frame from video">
+              <button onclick="regenerateThumbnail(event, '${safeRelPath}', this)" class="p-1 rounded text-slate-400 hover:text-emerald-500 transition" title="Extract crisp action frame from video">
                 <i data-lucide="camera" class="w-4 h-4"></i>
               </button>
 
@@ -473,11 +532,29 @@ function promptDeleteFile(encodedPath) {
   });
 }
 
-async function regenerateThumbnail(encodedRelPath) {
+async function regenerateThumbnail(event, encodedRelPath, btnEl) {
+  if (event) {
+    event.stopPropagation();
+    event.preventDefault();
+  }
   const relPath = decodeURIComponent(encodedRelPath);
+  
+  if (!window.thumbCycles) window.thumbCycles = {};
+  window.thumbCycles[relPath] = (window.thumbCycles[relPath] || 0) + 1;
+  const cycle = window.thumbCycles[relPath];
+
+  // Immediate visual feedback on the button
+  let origHTML = '';
+  if (btnEl) {
+    btnEl.disabled = true;
+    origHTML = btnEl.innerHTML;
+    btnEl.innerHTML = `<i data-lucide="loader-2" class="w-4 h-4 animate-spin text-emerald-500"></i>`;
+    if (window.lucide) lucide.createIcons({ root: btnEl });
+  }
+
   try {
-    showToast("Extracting action frame from video...", "info");
-    const res = await fetch(`/api/files/thumbnail/regenerate?path=${encodeURIComponent(relPath)}`, {
+    showToast(`Extracting action frame (scene #${cycle})...`, "info");
+    const res = await fetch(`/api/files/thumbnail/regenerate?path=${encodeURIComponent(relPath)}&cycle=${cycle}`, {
       method: "POST"
     });
     let data;
@@ -487,7 +564,7 @@ async function regenerateThumbnail(encodedRelPath) {
       data = { detail: res.statusText || "Server error" };
     }
     if (res.ok && data.success) {
-      showToast("Updated thumbnail with video action frame!", "success");
+      showToast(`Updated thumbnail with action scene #${cycle}!`, "success");
       const bust = Date.now();
       if (!window.thumbBustMap) window.thumbBustMap = {};
       window.thumbBustMap[relPath] = bust;
@@ -496,17 +573,51 @@ async function regenerateThumbnail(encodedRelPath) {
         const base = img.src.split('?')[0];
         img.src = `${base}?v=${bust}`;
       });
-      await loadLibrary();
+
+      if (btnEl) {
+        btnEl.innerHTML = `<i data-lucide="check" class="w-4 h-4 text-emerald-500"></i>`;
+        if (window.lucide) lucide.createIcons({ root: btnEl });
+        setTimeout(() => {
+          btnEl.disabled = false;
+          btnEl.innerHTML = origHTML || `<i data-lucide="camera" class="w-4 h-4"></i>`;
+          if (window.lucide) lucide.createIcons({ root: btnEl });
+        }, 1200);
+      }
+
+      await loadLibrary(false, true);
     } else {
       showToast(data.detail || "Could not generate thumbnail from video", "error");
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.innerHTML = origHTML || `<i data-lucide="camera" class="w-4 h-4"></i>`;
+        if (window.lucide) lucide.createIcons({ root: btnEl });
+      }
     }
   } catch (err) {
-    showToast("Thumbnail generation failed: " + err.message, "error");
+    showToast("Thumbnail generation failed: " + (err.message || err), "error");
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.innerHTML = origHTML || `<i data-lucide="camera" class="w-4 h-4"></i>`;
+      if (window.lucide) lucide.createIcons({ root: btnEl });
+    }
   }
 }
 
-async function repairLibraryFile(encodedPath) {
+async function repairLibraryFile(event, encodedPath, btnEl) {
+  if (event) {
+    event.stopPropagation();
+    event.preventDefault();
+  }
   const relPath = decodeURIComponent(encodedPath);
+
+  let origHTML = '';
+  if (btnEl) {
+    btnEl.disabled = true;
+    origHTML = btnEl.innerHTML;
+    btnEl.innerHTML = `<i data-lucide="loader-2" class="w-4 h-4 animate-spin text-blue-500"></i>`;
+    if (window.lucide) lucide.createIcons({ root: btnEl });
+  }
+
   showToast("Repairing & optimizing audio/video...", "info");
   try {
     const res = await fetch(`/api/files/repair?path=${encodeURIComponent(relPath)}`, {
@@ -520,12 +631,31 @@ async function repairLibraryFile(encodedPath) {
     }
     if (res.ok && data.success) {
       showToast(`Optimized: ${data.message}`, "success");
-      await loadLibrary();
+      if (btnEl) {
+        btnEl.innerHTML = `<i data-lucide="check" class="w-4 h-4 text-blue-500"></i>`;
+        if (window.lucide) lucide.createIcons({ root: btnEl });
+        setTimeout(() => {
+          btnEl.disabled = false;
+          btnEl.innerHTML = origHTML || `<i data-lucide="wrench" class="w-4 h-4"></i>`;
+          if (window.lucide) lucide.createIcons({ root: btnEl });
+        }, 1200);
+      }
+      await loadLibrary(false, true);
     } else {
       showToast(data.message || data.detail || "File is already optimal for playback", "info");
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.innerHTML = origHTML || `<i data-lucide="wrench" class="w-4 h-4"></i>`;
+        if (window.lucide) lucide.createIcons({ root: btnEl });
+      }
     }
   } catch (err) {
-    showToast("Optimization failed: " + err.message, "error");
+    showToast("Optimization failed: " + (err.message || err), "error");
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.innerHTML = origHTML || `<i data-lucide="wrench" class="w-4 h-4"></i>`;
+      if (window.lucide) lucide.createIcons({ root: btnEl });
+    }
   }
 }
 

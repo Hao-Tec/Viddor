@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Viddor Universal Media Sniffer
 // @namespace    https://github.com/Hao-Tec/Viddor
-// @version      1.1.0
-// @description  Automatically detects video streams (.m3u8, .mp4, .mkv) and subtitles (.vtt, .srt) across all streaming sites and iframes, sending them to Viddor with 1 click.
+// @version      1.2.0
+// @description  Automatically detects video streams (.m3u8, .mp4, .mkv) and subtitles (.vtt, .srt) across all streaming sites and nested iframes, sending them to Viddor with 1 click.
 // @author       Viddor
 // @match        *://*/*
 // @exclude      http*://localhost:8080/*
@@ -41,12 +41,23 @@
       // Check for subtitles
       if (pathname.endsWith('.vtt') || pathname.endsWith('.srt') || fullUrl.includes('.vtt?') || fullUrl.includes('.srt?')) {
         const isEnglish = pathname.includes('en') || pathname.includes('eng') || fullUrl.toLowerCase().includes('english');
-        detectedSubtitles.set(fullUrl, {
+        const subData = {
           url: fullUrl,
           label: isEnglish ? 'English' : 'Subtitle',
           lang: isEnglish ? 'en' : ''
-        });
+        };
+        detectedSubtitles.set(fullUrl, subData);
         broadcastFoundStreams();
+
+        // Broadcast subtitle to top window across cross-origin iframe boundaries
+        if (!isTop) {
+          try {
+            window.top.postMessage({
+              type: 'VIDDOR_SUBTITLE_DETECTED',
+              payload: subData
+            }, '*');
+          } catch (_) {}
+        }
         return;
       }
 
@@ -195,7 +206,20 @@
         if (item && item.url) {
           // Keep best title from top document
           item.title = cleanPageTitle();
+          if (!item.subUrl) {
+            item.subUrl = getBestSubtitleUrl();
+          }
           detectedStreams.set(item.url, item);
+          updateTopHUD();
+        }
+      } else if (event.data && event.data.type === 'VIDDOR_SUBTITLE_DETECTED') {
+        const sub = event.data.payload;
+        if (sub && sub.url) {
+          detectedSubtitles.set(sub.url, sub);
+          const bestSub = getBestSubtitleUrl();
+          for (const [u, sItem] of detectedStreams.entries()) {
+            if (!sItem.subUrl && bestSub) sItem.subUrl = bestSub;
+          }
           updateTopHUD();
         }
       }
@@ -339,6 +363,7 @@
           btn.disabled = true;
           btn.textContent = '⏳ Queuing in Viddor...';
           const title = document.getElementById('viddor-title-input').value;
+          const subUrl = current.subUrl || getBestSubtitleUrl();
 
           const payload = {
             urls: [current.url],
@@ -346,7 +371,7 @@
             custom_title: title,
             custom_referer: current.referer,
             referer: current.referer,
-            subtitle_urls: current.subUrl ? [current.subUrl] : []
+            subtitle_urls: subUrl ? [subUrl] : []
           };
 
           const postToViddor = (resolve, reject) => {
@@ -403,26 +428,32 @@
         // Open in Web UI
         document.getElementById('viddor-open-tab-btn').onclick = () => {
           const title = document.getElementById('viddor-title-input').value;
+          const subUrl = current.subUrl || getBestSubtitleUrl();
           const params = new URLSearchParams({
             url: current.url,
             title: title,
             ref: current.referer
           });
-          if (current.subUrl) {
-            params.append('subs', current.subUrl);
-            params.append('sub', current.subUrl);
+          if (subUrl) {
+            params.append('subs', subUrl);
+            params.append('sub', subUrl);
           }
           window.open(`${VIDDOR_HOST}/?${params.toString()}`, '_blank');
         };
 
         // Copy Links
         document.getElementById('viddor-copy-btn').onclick = () => {
-          const text = current.url + (current.subUrl ? '\n' + current.subUrl : '');
+          const subUrl = current.subUrl || getBestSubtitleUrl();
+          const text = current.url + (subUrl ? '\n' + subUrl : '');
           if (typeof GM_setClipboard !== 'undefined') {
             GM_setClipboard(text);
           } else {
             navigator.clipboard.writeText(text);
           }
+          const copyBtn = document.getElementById('viddor-copy-btn');
+          copyBtn.textContent = '✅ Copied!';
+          setTimeout(() => { copyBtn.textContent = '📋 Copy Links'; }, 1500);
+        };
           const copyBtn = document.getElementById('viddor-copy-btn');
           copyBtn.textContent = '✅ Copied!';
           setTimeout(() => { copyBtn.textContent = '📋 Copy Links'; }, 1500);
