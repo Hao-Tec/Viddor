@@ -749,7 +749,7 @@ async def get_raw_file(file_path: str):
     return FileResponse(
         target,
         headers={
-            "Cache-Control": "no-cache, must-revalidate",
+            "Cache-Control": "no-cache, no-store, must-revalidate",
             "Pragma": "no-cache"
         }
     )

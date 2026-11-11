@@ -165,13 +165,16 @@ function renderLibrary(files) {
     const safeSub = file.subtitle_url ? encodeURIComponent(file.subtitle_url).replace(/'/g, "%27") : "";
     const downloadUrl = `/api/files/download/${safeRelPath}`;
     const displayTitle = file.name.replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const thumbBust = (window.thumbBustMap && window.thumbBustMap[file.relative_path])
+      ? window.thumbBustMap[file.relative_path]
+      : encodeURIComponent(file.modified || '');
 
     return `
       <div class="v-card v-card-hover overflow-hidden flex flex-col justify-between">
         <!-- Thumbnail / Preview Area -->
         <div class="relative aspect-video bg-slate-900 flex items-center justify-center overflow-hidden group cursor-pointer" onclick="openPlayerModal('${safeRelPath}', '${safeTitle}', '${safeSub}')">
           ${file.thumbnail_url ? `
-            <img src="${file.thumbnail_url}?v=${encodeURIComponent(file.modified || '')}" data-relpath="${safeRelPath}" alt="${displayTitle}" class="w-full h-full object-cover group-hover:scale-105 transition duration-200" onerror="this.style.display='none'">
+            <img src="${file.thumbnail_url}?v=${thumbBust}" data-relpath="${safeRelPath}" alt="${displayTitle}" class="w-full h-full object-cover group-hover:scale-105 transition duration-200" onerror="this.style.display='none'">
           ` : ''}
           <div class="absolute inset-0 bg-black/40 group-hover:bg-black/20 flex items-center justify-center transition">
             <div class="w-10 h-10 rounded-full bg-emerald-600 text-white flex items-center justify-center shadow-md group-hover:scale-110 transition">
@@ -486,9 +489,12 @@ async function regenerateThumbnail(encodedRelPath) {
     if (res.ok && data.success) {
       showToast("Updated thumbnail with video action frame!", "success");
       const bust = Date.now();
+      if (!window.thumbBustMap) window.thumbBustMap = {};
+      window.thumbBustMap[relPath] = bust;
+
       document.querySelectorAll(`img[data-relpath="${encodedRelPath}"]`).forEach(img => {
         const base = img.src.split('?')[0];
-        img.src = `${base}?t=${bust}`;
+        img.src = `${base}?v=${bust}`;
       });
       await loadLibrary();
     } else {

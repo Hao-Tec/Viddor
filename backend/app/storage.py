@@ -83,42 +83,45 @@ def ensure_video_thumbnail(filepath: Path, force_regenerate: bool = False) -> Op
             duration = 0.0
 
         # Choose snapshot seek point:
-        # If duration > 12s, seek to 5s or 15% (past 3-5s intro bumpers like GoPro logos)
-        # If duration between 4s and 12s, seek to 2s
-        # If short (<4s), seek to 0.5s or 0.1s
-        if duration >= 12.0:
-            seek_pos = min(6.0, duration * 0.15)
+        # Long videos / movies (> 10 mins / 600s): seek to 12%-18% of runtime (or 10-15 mins in),
+        # completely skipping all studio bumper logos, distributor credits, and opening title cards!
+        if duration >= 600.0:
+            seek_pos = max(180.0, min(duration * 0.15, 900.0))
+        elif duration >= 60.0:
+            seek_pos = max(15.0, duration * 0.20)
+        elif duration >= 12.0:
+            seek_pos = max(4.0, duration * 0.25)
         elif duration >= 4.0:
             seek_pos = 2.0
-        elif duration > 0.5:
-            seek_pos = duration * 0.3
         else:
-            seek_pos = 0.1
+            seek_pos = 0.5
 
         # Use FFmpeg with thumbnail filter to pick the most representative frame
-        # (evaluates color variance and skips monotone/black frames)
+        # (evaluates color variance across 30 frames and skips monotone/black frames)
         cmd = [
             "ffmpeg", "-y",
             "-ss", f"{seek_pos:.2f}",
             "-i", str(filepath),
             "-vf", "thumbnail=30",
             "-frames:v", "1",
+            "-update", "1",
             "-q:v", "2",
             str(target_thumb)
         ]
-        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12)
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
 
         if not target_thumb.exists() or target_thumb.stat().st_size < 1024:
-            # Fallback direct frame capture
+            # Fallback direct frame capture at seek_pos
             fallback_cmd = [
                 "ffmpeg", "-y",
-                "-ss", "00:00:03",
+                "-ss", f"{seek_pos:.2f}",
                 "-i", str(filepath),
                 "-frames:v", "1",
+                "-update", "1",
                 "-q:v", "2",
                 str(target_thumb)
             ]
-            subprocess.run(fallback_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
+            subprocess.run(fallback_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
 
         if target_thumb.exists() and target_thumb.stat().st_size > 1024:
             return target_thumb
