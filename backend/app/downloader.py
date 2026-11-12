@@ -209,8 +209,16 @@ def optimize_audio_and_language_priority(file_path: Path) -> dict:
         elif suffix == '.mp4' and codec in ['ac3', 'eac3', 'dts']:
             needs_audio_transcode = True
 
-        if not needs_reorder and not needs_audio_transcode:
-            return {"modified": False, "reason": "Audio track order and codec already optimal"}
+        # Check if video codec is HEVC/H.265 which is unsupported by Chrome/Brave HTML5 on Windows
+        video_streams = [s for s in streams if s.get('codec_type') == 'video']
+        needs_video_transcode = False
+        if video_streams:
+            vcodec = (video_streams[0].get('codec_name') or '').lower()
+            if vcodec in ['hevc', 'h265']:
+                needs_video_transcode = True
+
+        if not needs_reorder and not needs_audio_transcode and not needs_video_transcode:
+            return {"modified": False, "reason": "Audio/video tracks and codecs already optimal"}
 
         # Build stream ordering: English first, then remaining audio streams
         ordered_audio_indices = []
@@ -231,8 +239,11 @@ def optimize_audio_and_language_priority(file_path: Path) -> dict:
         # Also copy any subtitle streams
         cmd.extend(['-map', '0:s?'])
         
-        # Video is always lossless copy
-        cmd.extend(['-c:v', 'copy'])
+        # Video configuration: transcode HEVC to web-standard H.264 if needed, else lossless stream copy
+        if needs_video_transcode:
+            cmd.extend(['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p'])
+        else:
+            cmd.extend(['-c:v', 'copy'])
         
         # Audio configuration
         if needs_audio_transcode:
@@ -253,12 +264,14 @@ def optimize_audio_and_language_priority(file_path: Path) -> dict:
         cmd.append(str(temp_out))
 
         remux_res = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
-        if remux_res.returncode == 0 and temp_out.exists() and temp_out.stat().st_size > (file_path.stat().st_size * 0.8):
+        min_expected = 1024 * 100 if (needs_video_transcode or needs_audio_transcode) else (file_path.stat().st_size * 0.8)
+        if remux_res.returncode == 0 and temp_out.exists() and temp_out.stat().st_size > min_expected:
             os.replace(temp_out, file_path)
             return {
                 "modified": True,
                 "reordered": needs_reorder,
                 "transcoded": needs_audio_transcode,
+                "video_transcoded": needs_video_transcode,
                 "english_prioritized": eng_index is not None
             }
         else:
@@ -675,7 +688,11 @@ class DownloadManager:
         if job_id in self.active_processes:
             proc = self.active_processes[job_id]
             try:
-                proc.terminate()
+                import signal
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                except Exception:
+                    proc.terminate()
                 await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Queue] Job #{job_id} cancelled.")
             except Exception:
                 pass
@@ -693,7 +710,11 @@ class DownloadManager:
         if job_id in self.active_processes:
             proc = self.active_processes[job_id]
             try:
-                proc.terminate()
+                import signal
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                except Exception:
+                    proc.terminate()
                 await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Queue] Job #{job_id} paused. Partial progress saved.")
             except Exception:
                 pass
@@ -870,15 +891,27 @@ class DownloadManager:
         else:
             video_fmt = req.format_container.lower() if req.format_container.lower() in ["mp4", "mkv", "webm"] else "mp4"
             if quality.isdigit():
-                cmd.extend([
-                    "-f", f"bestvideo[height<={quality}]+bestaudio/best[height<={quality}]/best",
-                    "--merge-output-format", video_fmt
-                ])
+                if video_fmt == "mp4":
+                    cmd.extend([
+                        "-f", f"bestvideo[vcodec^=avc1][height<={quality}]+bestaudio/bestvideo[vcodec^=h264][height<={quality}]+bestaudio/bestvideo[height<={quality}]+bestaudio/best[height<={quality}]/best",
+                        "--merge-output-format", video_fmt
+                    ])
+                else:
+                    cmd.extend([
+                        "-f", f"bestvideo[height<={quality}]+bestaudio/best[height<={quality}]/best",
+                        "--merge-output-format", video_fmt
+                    ])
             else:
-                cmd.extend([
-                    "-f", "bestvideo+bestaudio/best",
-                    "--merge-output-format", video_fmt
-                ])
+                if video_fmt == "mp4":
+                    cmd.extend([
+                        "-f", "bestvideo[vcodec^=avc1]+bestaudio/bestvideo[vcodec^=h264]+bestaudio/bestvideo+bestaudio/best",
+                        "--merge-output-format", video_fmt
+                    ])
+                else:
+                    cmd.extend([
+                        "-f", "bestvideo+bestaudio/best",
+                        "--merge-output-format", video_fmt
+                    ])
 
             # Ensure faststart (moov atom at beginning) so MP4 files stream and play immediately in browsers
             if video_fmt == "mp4":
@@ -945,7 +978,8 @@ class DownloadManager:
                 proc = await asyncio.create_subprocess_exec(
                     *cmd,
                     stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.STDOUT
+                    stderr=asyncio.subprocess.STDOUT,
+                    start_new_session=True
                 )
                 self.active_processes[job_id] = proc
 
@@ -1106,10 +1140,11 @@ class DownloadManager:
                                             await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] External subtitle download skipped: {sub_err}")
 
                                 # Normalize platform thumbnails and extract browser WebVTT subtitles
-                                from .storage import normalize_and_find_thumbnail, ensure_video_thumbnail, find_or_extract_web_subtitles
+                                from .storage import normalize_and_find_thumbnail, ensure_video_thumbnail, find_or_extract_web_subtitles, invalidate_files_cache
                                 normalize_and_find_thumbnail(fp)
                                 ensure_video_thumbnail(fp)
                                 find_or_extract_web_subtitles(fp)
+                                invalidate_files_cache()
 
                                 # Clean up intermediate temporary part files without touching real thumbnails or browser subtitles
                                 parent = fp.parent

@@ -9,11 +9,15 @@ let hasInitialFetchCompleted = false;
 try {
   const cached = localStorage.getItem("viddor_cached_library");
   const cachedCats = localStorage.getItem("viddor_cached_categories");
+  const cachedBusts = localStorage.getItem("viddor_thumb_busts");
   if (cached) {
     libraryFiles = JSON.parse(cached);
   }
   if (cachedCats) {
     window.cachedCategoriesDetails = JSON.parse(cachedCats);
+  }
+  if (cachedBusts) {
+    window.thumbBustMap = JSON.parse(cachedBusts);
   }
 } catch (_) {}
 
@@ -46,12 +50,12 @@ async function loadLibrary(manual = false, silent = false) {
   const icon = document.getElementById("library-refresh-icon");
   if (manual && icon) icon.classList.add("animate-spin");
 
-  // If initial load and we have cached files, render them immediately (0ms delay)
-  if (isLibraryInitialRender && libraryFiles && libraryFiles.length > 0) {
+  // Immediate 0ms instant display if we have any files in memory or cache
+  if (libraryFiles && libraryFiles.length > 0) {
     renderCategoryPills(libraryFiles);
     filterLibrary();
     isLibraryInitialRender = false;
-  } else if (!silent && (!libraryFiles || libraryFiles.length === 0)) {
+  } else if (!silent && (!libraryFiles || libraryFiles.length === 0) && !hasInitialFetchCompleted) {
     renderSkeletonGrid();
   }
 
@@ -602,11 +606,22 @@ async function regenerateThumbnail(event, encodedRelPath, btnEl) {
       const bust = Date.now();
       if (!window.thumbBustMap) window.thumbBustMap = {};
       window.thumbBustMap[relPath] = bust;
+      try {
+        const stored = JSON.parse(localStorage.getItem('viddor_thumb_busts') || '{}');
+        stored[relPath] = bust;
+        localStorage.setItem('viddor_thumb_busts', JSON.stringify(stored));
+      } catch (_) {}
 
-      document.querySelectorAll(`img[data-relpath="${encodedRelPath}"]`).forEach(img => {
-        const base = img.src.split('?')[0];
-        img.src = `${base}?v=${bust}`;
-      });
+      const imgs = document.querySelectorAll(`img[data-relpath="${encodedRelPath}"]`);
+      if (imgs.length > 0) {
+        imgs.forEach(img => {
+          const base = img.src.split('?')[0];
+          img.src = `${base}?v=${bust}`;
+        });
+      } else {
+        // If the card did not have an img element yet, reload library display immediately
+        filterLibrary();
+      }
 
       if (btnEl) {
         btnEl.innerHTML = `<i data-lucide="check" class="w-4 h-4 text-emerald-500"></i>`;

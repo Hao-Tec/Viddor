@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import subprocess
 from datetime import datetime
@@ -103,6 +104,8 @@ def regenerate_video_thumbnail_frame(filepath: Path, cycle: int = 1) -> tuple[Op
 
         seek_pos = calculate_action_seek_position(duration, cycle)
         thumb = extract_video_frame(filepath, seek_pos, target_thumb)
+        if thumb and thumb.exists():
+            invalidate_files_cache()
         return thumb, seek_pos
     except Exception:
         return None, 0.0
@@ -247,7 +250,8 @@ def get_storage_info() -> StorageInfo:
                 downloads_bytes += stat.st_size
                 total_files += 1
                 if Path(f).suffix.lower() in MEDIA_EXTENSIONS:
-                    media_files_count += 1
+                    if not ('.temp.' in f.lower() or '.part' in f.lower() or '.tmp.' in f.lower() or re.search(r'\.(f\d+|faudio[a-z0-9_-]*)\.(mp4|mkv|webm|m4a|mp3)$', f, re.I)):
+                        media_files_count += 1
             except OSError:
                 pass
                 
@@ -269,7 +273,22 @@ def get_storage_info() -> StorageInfo:
         percent_downloads=percent_downloads
     )
 
-def list_downloaded_files() -> List[FileItem]:
+_cached_files: Optional[List[FileItem]] = None
+_cached_time: float = 0.0
+FILES_CACHE_TTL: float = 2.5
+
+def invalidate_files_cache():
+    global _cached_files, _cached_time
+    _cached_files = None
+    _cached_time = 0.0
+
+def list_downloaded_files(bypass_cache: bool = False) -> List[FileItem]:
+    global _cached_files, _cached_time
+    import time
+    now = time.time()
+    if not bypass_cache and _cached_files is not None and (now - _cached_time) < FILES_CACHE_TTL:
+        return _cached_files
+
     DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
     items: List[FileItem] = []
     
@@ -285,6 +304,12 @@ def list_downloaded_files() -> List[FileItem]:
             suffix = Path(file).suffix.lower()
             if suffix not in MEDIA_EXTENSIONS:
                 continue
+
+            # Exclude intermediate yt-dlp temporary merger fragments
+            if '.temp.' in file.lower() or '.part' in file.lower() or '.tmp.' in file.lower():
+                continue
+            if re.search(r'\.(f\d+|faudio[a-z0-9_-]*)\.(mp4|mkv|webm|m4a|mp3)$', file, re.I):
+                continue
                 
             filepath = root_path / file
             try:
@@ -294,19 +319,24 @@ def list_downloaded_files() -> List[FileItem]:
                 is_audio = suffix in AUDIO_EXTENSIONS
                 stem = filepath.stem
 
-                # Instant in-memory check for companion thumbnail
+                # Instant in-memory check for companion thumbnail with accurate file mtime
                 thumb_url = None
                 for ext in [".jpg", ".webp", ".png", ".jpeg"]:
                     cand_name = f"{stem}{ext}"
                     if cand_name in file_set:
                         rel_thumb = (rel_root / cand_name).as_posix() if rel_root != Path(".") else cand_name
-                        thumb_url = f"/api/files/raw/{rel_thumb}"
+                        cand_file = root_path / cand_name
+                        try:
+                            t_mtime = int(cand_file.stat().st_mtime)
+                        except Exception:
+                            t_mtime = int(stat.st_mtime)
+                        thumb_url = f"/api/files/raw/{rel_thumb}?t={t_mtime}"
                         break
 
                 # Instant in-memory check for companion web subtitles (.vtt)
                 sub_url = None
                 if is_video:
-                    for cand_name in files:
+                    for cand_name in file_set:
                         if cand_name.startswith(stem) and cand_name.lower().endswith(".vtt"):
                             rel_sub = (rel_root / cand_name).as_posix() if rel_root != Path(".") else cand_name
                             sub_url = f"/api/files/raw/{rel_sub}"
@@ -341,6 +371,8 @@ def list_downloaded_files() -> List[FileItem]:
                 
     # Sort newest first
     items.sort(key=lambda x: x.modified, reverse=True)
+    _cached_files = items
+    _cached_time = now
     return items
 
 def delete_downloaded_file(relative_path: str) -> bool:
@@ -366,6 +398,7 @@ def delete_downloaded_file(relative_path: str) -> bool:
                             item.unlink()
                         except Exception:
                             pass
+            invalidate_files_cache()
             return True
     except Exception:
         return False
@@ -420,6 +453,7 @@ def move_downloaded_file(relative_path: str, target_category: Optional[str] = No
                     except Exception:
                         pass
 
+        invalidate_files_cache()
         return True
     except Exception as e:
         print(f"[Storage] Move error: {e}")
@@ -506,6 +540,9 @@ def cleanup_trash_files(active_paths: Optional[Set[Path]] = None) -> dict:
                     deleted_bytes += size
                 except Exception:
                     pass
+
+    if deleted_count > 0:
+        invalidate_files_cache()
 
     return {
         "deleted_count": deleted_count,

@@ -38,7 +38,7 @@ function showToast(message, type = 'info') {
 
   const toast = document.createElement('div');
   toast.className = 'toast';
-  toast.style.cssText = "display: inline-flex; align-items: center; width: auto; max-width: min(88vw, 420px); box-sizing: border-box;";
+  toast.style.cssText = "display: inline-flex; align-items: center; justify-content: center; width: fit-content; max-width: min(88vw, 380px); box-sizing: border-box; white-space: nowrap;";
 
   if (type === 'error') {
     toast.className += ' bg-rose-600 text-white shadow-rose-950/40';
@@ -53,8 +53,8 @@ function showToast(message, type = 'info') {
     : String(message);
 
   toast.innerHTML = `
-    <i data-lucide="${type === 'error' ? 'alert-circle' : type === 'success' ? 'check-circle' : 'info'}" class="w-4 h-4 mt-0.5 flex-shrink-0"></i>
-    <div class="flex-1 min-w-0 leading-snug break-words">${safeMsg}</div>
+    <i data-lucide="${type === 'error' ? 'alert-circle' : type === 'success' ? 'check-circle' : 'info'}" class="w-3.5 h-3.5 flex-shrink-0"></i>
+    <span class="text-xs font-medium leading-none truncate">${safeMsg}</span>
   `;
 
   container.appendChild(toast);
@@ -1218,17 +1218,10 @@ async function copyToClipboard(text, successMsg = "Copied to clipboard!") {
     try {
       const ta = document.createElement("textarea");
       ta.value = text;
-      ta.setAttribute("readonly", "");
       ta.style.position = "fixed";
-      ta.style.top = "0";
-      ta.style.left = "0";
-      ta.style.width = "2em";
-      ta.style.height = "2em";
-      ta.style.padding = "0";
-      ta.style.border = "none";
-      ta.style.outline = "none";
-      ta.style.boxShadow = "none";
-      ta.style.background = "transparent";
+      ta.style.top = "-9999px";
+      ta.style.left = "-9999px";
+      ta.style.opacity = "0";
       document.body.appendChild(ta);
       ta.focus();
       ta.select();
@@ -1240,8 +1233,13 @@ async function copyToClipboard(text, successMsg = "Copied to clipboard!") {
   if (copied) {
     showToast(successMsg, "success");
   } else {
-    showToast("Copy failed. Link: " + text, "error");
+    try {
+      window.prompt("Press Ctrl+C to copy script link:", text);
+    } catch (_) {
+      showToast("Copy failed: " + text, "error");
+    }
   }
+  return copied;
 }
 
 function openUserscriptDirect(event) {

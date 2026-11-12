@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Viddor Universal Media Sniffer
 // @namespace    https://github.com/Hao-Tec/Viddor
-// @version      1.3.1
+// @version      1.3.2
 // @description  Automatically detects video streams (.m3u8, .mp4, .mkv) and subtitles (.vtt, .srt) across all streaming sites and nested iframes, sending them to Viddor with 1 click.
 // @author       Viddor
 // @match        *://*/*
@@ -277,6 +277,7 @@
     }
 
     let isExpanded = false;
+    let userEditedTitle = '';
 
     function updateTopHUD() {
       if (detectedStreams.size === 0) return;
@@ -320,7 +321,21 @@
           updateTopHUD();
         };
       } else {
-        // Expanded Panel
+        // Expanded Panel - if already rendered, preserve title input state and avoid focus loss
+        const existingInput = document.getElementById('viddor-title-input');
+        if (existingInput) {
+          const subEl = document.getElementById('viddor-sub-display');
+          if (subEl) {
+            subEl.textContent = current.subUrl ? '✅ Companion Subtitle Detected' : '❌ No Subtitles Found';
+            subEl.style.color = current.subUrl ? '#34d399' : '#94a3b8';
+          }
+          if (!userEditedTitle) {
+            existingInput.value = current.title;
+          }
+          return;
+        }
+
+        const displayTitle = userEditedTitle || current.title;
         const shortUrl = current.url.length > 55 ? current.url.substring(0, 52) + '...' : current.url;
         const subDisplay = current.subUrl ? '✅ Companion Subtitle Detected' : '❌ No Subtitles Found';
 
@@ -348,7 +363,7 @@
             <!-- Title & Info -->
             <div>
               <div style="font-size: 11px; color: #94a3b8; text-transform: uppercase; font-weight: 600;">Media Title</div>
-              <input id="viddor-title-input" value="${current.title}" style="
+              <input id="viddor-title-input" value="${displayTitle}" style="
                 width: 100%; box-sizing: border-box; background: #1e293b; border: 1px solid #334155;
                 color: #f8fafc; border-radius: 6px; padding: 5px 8px; font-size: 12px; margin-top: 3px;
               " />
@@ -356,7 +371,7 @@
 
             <div style="font-size: 11px; color: #cbd5e1; background: #1e293b; padding: 7px 10px; border-radius: 6px; word-break: break-all;">
               <span style="color: #38bdf8; font-weight: 700;">${current.type}:</span> ${shortUrl}
-              <div style="margin-top: 4px; font-size: 10px; color: ${current.subUrl ? '#34d399' : '#94a3b8'};">${subDisplay}</div>
+              <div id="viddor-sub-display" style="margin-top: 4px; font-size: 10px; color: ${current.subUrl ? '#34d399' : '#94a3b8'};">${subDisplay}</div>
             </div>
 
             <!-- Actions -->
@@ -392,6 +407,14 @@
           updateTopHUD();
         };
 
+        const titleInp = document.getElementById('viddor-title-input');
+        if (titleInp) {
+          titleInp.oninput = (e) => {
+            userEditedTitle = e.target.value;
+            current.title = userEditedTitle;
+          };
+        }
+
         // Quick Queue Action
         document.getElementById('viddor-quick-queue-btn').onclick = async () => {
           const btn = document.getElementById('viddor-quick-queue-btn');
@@ -400,13 +423,15 @@
           const title = document.getElementById('viddor-title-input').value;
           const subUrl = current.subUrl || getBestSubtitleUrl();
 
+          const formatContainer = (current.type === 'MKV' || current.url.includes('.mkv')) ? 'mkv' : 'mp4';
           const payload = {
             urls: [current.url],
             url: current.url,
             custom_title: title,
             custom_referer: current.referer,
             referer: current.referer,
-            subtitle_urls: subUrl ? [subUrl] : []
+            subtitle_urls: subUrl ? [subUrl] : [],
+            format_container: formatContainer
           };
 
           const postToViddor = (resolve, reject) => {

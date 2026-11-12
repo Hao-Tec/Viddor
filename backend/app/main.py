@@ -267,7 +267,9 @@ async def inspect_url(req: InspectRequest):
     detected_page_streams = []
 
     # Check for multiple embedded media streams on generic web pages
-    if not target_url.startswith("magnet:?") and not any(k in target_url for k in ["youtube.com", "youtu.be", "tiktok.com", "instagram.com"]):
+    # Skip scraping if target_url is already a direct streaming manifest or media file (.m3u8, .mpd, .mp4, etc.)
+    is_direct_stream = any(target_url.lower().endswith(ext) or f"{ext}?" in target_url.lower() for ext in [".m3u8", ".mpd", ".mp4", ".mkv", ".webm", ".ts"])
+    if not target_url.startswith("magnet:?") and not is_direct_stream and not any(k in target_url for k in ["youtube.com", "youtu.be", "tiktok.com", "instagram.com"]):
         try:
             detected_page_streams = await extract_page_media_streams(target_url)
         except Exception:
@@ -627,7 +629,7 @@ async def move_file(req: MoveFileRequest):
 
 @app.post("/api/files/thumbnail/regenerate")
 async def regenerate_file_thumbnail(path: str, cycle: int = 1):
-    clean_path = path.lstrip("/\\")
+    clean_path = unquote(path).lstrip("/\\")
     try:
         target = (DOWNLOAD_DIR / clean_path).resolve()
         target.relative_to(DOWNLOAD_DIR.resolve())
@@ -641,6 +643,7 @@ async def regenerate_file_thumbnail(path: str, cycle: int = 1):
     if not thumb or not thumb.exists():
         raise HTTPException(status_code=500, detail="Could not capture video frame for thumbnail")
     
+    invalidate_files_cache()
     return {
         "success": True,
         "thumbnail": thumb.name,
@@ -652,7 +655,7 @@ async def regenerate_file_thumbnail(path: str, cycle: int = 1):
 # Range-supporting video streaming endpoint for instant HTML5 scrubbing & live preview
 @app.api_route("/api/files/stream/{file_path:path}", methods=["GET", "HEAD"])
 async def stream_file(file_path: str, request: Request):
-    clean_path = file_path.lstrip("/\\")
+    clean_path = unquote(file_path).lstrip("/\\")
     try:
         target = (DOWNLOAD_DIR / clean_path).resolve()
         target.relative_to(DOWNLOAD_DIR.resolve())
@@ -718,7 +721,7 @@ async def stream_file(file_path: str, request: Request):
 # Repair endpoint to strip disguised CDN headers and fix browser playback
 @app.post("/api/files/repair")
 async def repair_file(path: str):
-    clean_path = path.lstrip("/\\")
+    clean_path = unquote(path).lstrip("/\\")
     try:
         target = (DOWNLOAD_DIR / clean_path).resolve()
         target.relative_to(DOWNLOAD_DIR.resolve())
@@ -732,6 +735,7 @@ async def repair_file(path: str):
     opt_res = optimize_audio_and_language_priority(target)
     
     if repaired or opt_res.get("modified"):
+        invalidate_files_cache()
         details = []
         if repaired:
             details.append("Fixed streaming headers & applied FastStart")
@@ -739,6 +743,8 @@ async def repair_file(path: str):
             details.append("English prioritized as primary audio track")
         if opt_res.get("transcoded"):
             details.append("Audio converted to web-compatible AAC")
+        if opt_res.get("video_transcoded"):
+            details.append("Transcoded HEVC video to web-compatible H.264")
         msg = "; ".join(details) if details else "Media file optimized"
         await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Media] Repaired and optimized '{target.name}': {msg}.")
         return {"success": True, "message": msg}
@@ -747,7 +753,7 @@ async def repair_file(path: str):
 # Direct browser download endpoint
 @app.get("/api/files/download/{file_path:path}")
 async def download_file_browser(file_path: str):
-    clean_path = file_path.lstrip("/\\")
+    clean_path = unquote(file_path).lstrip("/\\")
     try:
         target = (DOWNLOAD_DIR / clean_path).resolve()
         target.relative_to(DOWNLOAD_DIR.resolve())
@@ -766,7 +772,7 @@ async def download_file_browser(file_path: str):
 # Raw files endpoint (thumbnails, etc.)
 @app.get("/api/files/raw/{file_path:path}")
 async def get_raw_file(file_path: str):
-    clean_path = file_path.lstrip("/\\")
+    clean_path = unquote(file_path).lstrip("/\\")
     try:
         target = (DOWNLOAD_DIR / clean_path).resolve()
         target.relative_to(DOWNLOAD_DIR.resolve())
