@@ -157,10 +157,14 @@ def _inspect_sync(url: str, cookies_enabled: bool, player_client: str = "default
         'socket_timeout': 15,
         'user_agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36',
     }
-    if cookies_enabled and COOKIES_FILE.exists() and COOKIES_FILE.stat().st_size > 0:
+    using_cookies = bool(cookies_enabled and COOKIES_FILE.exists() and COOKIES_FILE.stat().st_size > 0)
+    if using_cookies:
         ydl_opts['cookiefile'] = str(COOKIES_FILE)
     
-    if player_client and player_client != "default":
+    if using_cookies and (not player_client or player_client in ("default", "android,web,ios")):
+        # Let yt-dlp use its native cookie-compatible default clients instead of forcing android/ios
+        pass
+    elif player_client and player_client != "default":
         clients = [c.strip() for c in player_client.split(",") if c.strip()]
         ydl_opts['extractor_args'] = {'youtube': {'player_client': clients}}
     else:
@@ -830,7 +834,7 @@ async def update_ytdlp():
     await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [System] Checking and updating yt-dlp to latest version...")
     try:
         proc = await asyncio.create_subprocess_exec(
-            sys.executable, "-m", "pip", "install", "--upgrade", "yt-dlp",
+            sys.executable, "-m", "pip", "install", "--upgrade", "yt-dlp[default]",
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT
         )

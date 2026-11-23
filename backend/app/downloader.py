@@ -833,7 +833,8 @@ class DownloadManager:
             cmd.extend(["--referer", ref, "--add-header", f"Origin: {ref}"])
 
         # Cookie integration
-        if req.cookies_enabled and COOKIES_FILE.exists() and COOKIES_FILE.stat().st_size > 0:
+        using_cookies = bool(req.cookies_enabled and COOKIES_FILE.exists() and COOKIES_FILE.stat().st_size > 0)
+        if using_cookies:
             cmd.extend(["--cookies", str(COOKIES_FILE)])
 
         # Bulletproof network resiliency and timeout recovery options
@@ -869,8 +870,11 @@ class DownloadManager:
         if req.embed_chapters:
             cmd.append("--embed-chapters")
 
-        # YouTube extractor client selection for bypassing bot checks
-        if req.player_client and req.player_client != "default":
+        # YouTube extractor client selection for bypassing bot checks (cookie-aware)
+        if using_cookies and (not req.player_client or req.player_client in ("default", "android,web,ios")):
+            # Let yt-dlp use its native cookie-compatible default clients
+            pass
+        elif req.player_client and req.player_client != "default":
             cmd.extend(["--extractor-args", f"youtube:player_client={req.player_client}"])
         else:
             cmd.extend(["--extractor-args", "youtube:player_client=android,web,ios"])

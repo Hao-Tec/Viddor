@@ -1,6 +1,6 @@
 fastapi>=0.110.0
 uvicorn[standard]>=0.28.0
-yt-dlp>=2024.12.23
+yt-dlp[default]>=2026.10.26
 pydantic>=2.6.0
 aiofiles>=23.2.0
 websockets>=12.0
