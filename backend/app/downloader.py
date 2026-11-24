@@ -14,6 +14,19 @@ from typing import Dict, List, Optional, Set
 from .config import DOWNLOAD_DIR, COOKIES_FILE, QUEUE_FILE, MAX_CONCURRENT
 from .models import DownloadRequest, JobInfo
 
+
+def _origin_from_url(url: str) -> str:
+    """Extracts RFC 6454 scheme://host[:port] origin from an arbitrary URL."""
+    if not url or not isinstance(url, str):
+        return ""
+    try:
+        parsed = urlparse(url.strip())
+        if parsed.scheme in ("http", "https") and parsed.netloc:
+            return f"{parsed.scheme}://{parsed.netloc}"
+    except Exception:
+        pass
+    return ""
+
 def is_valid_media_target(url: str) -> bool:
     """
     Validates whether an input string is a valid HTTP/HTTPS media stream URL,
@@ -307,29 +320,66 @@ async def extract_page_media_streams(page_url: str, referer: Optional[str] = Non
                 "subtitles": []
             }]
 
+        effective_ref = (referer.strip() if referer and referer.strip() else "") or _origin_from_url(page_url)
         headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
         }
-        if referer:
-            headers["Referer"] = referer
-
-        req = urllib.request.Request(page_url, headers=headers)
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
+        if effective_ref:
+            headers["Referer"] = effective_ref
+            origin = _origin_from_url(effective_ref)
+            if origin:
+                headers["Origin"] = origin
 
         loop = asyncio.get_running_loop()
         def _fetch():
+            # Primary: TLS + HTTP/2 browser impersonation via curl_cffi to bypass WAF / Cloudflare TLS fingerprinting
+            try:
+                from curl_cffi import requests as cffi_requests
+                for profile in ("chrome", "firefox"):
+                    try:
+                        with cffi_requests.get(
+                            page_url,
+                            headers=headers,
+                            impersonate=profile,
+                            timeout=12,
+                            verify=False,
+                            allow_redirects=True,
+                            stream=True,
+                        ) as resp:
+                            if resp.status_code in (403, 429, 503) and profile == "chrome":
+                                continue
+                            ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                            if ctype.startswith("video/") or ctype.startswith("audio/") or ctype in ("application/x-matroska", "application/octet-stream"):
+                                return ""
+                            buf = bytearray()
+                            max_bytes = 2560 * 1024
+                            for part in resp.iter_content(chunk_size=65536):
+                                if not part:
+                                    continue
+                                buf.extend(part)
+                                if len(buf) >= max_bytes:
+                                    break
+                            return bytes(buf[:max_bytes]).decode("utf-8", errors="ignore")
+                    except Exception:
+                        if profile == "chrome":
+                            continue
+            except ImportError:
+                pass
+
+            # Fallback: standard library urllib
+            req = urllib.request.Request(page_url, headers=headers)
+            ctx = ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
             with urllib.request.urlopen(req, timeout=10, context=ctx) as resp:
                 ctype = (resp.headers.get_content_type() or "").lower()
-                # If remote server responds with binary media, abort reading body
                 if ctype.startswith("video/") or ctype.startswith("audio/") or ctype in ["application/x-matroska", "application/octet-stream"]:
                     return ""
-                # Cap HTML read at 2.5 MB to provide generous room for heavy SPAs while preventing hanging on large files
                 chunk = resp.read(2560 * 1024)
                 return chunk.decode('utf-8', errors='ignore')
-        
+
         html = await loop.run_in_executor(None, _fetch)
         if not html:
             return streams
@@ -788,7 +838,17 @@ class DownloadManager:
         self._save_queue()
         await self.broadcast_status()
 
-    def _build_command(self, job: JobInfo, req: DownloadRequest) -> List[str]:
+    def _build_command(
+        self,
+        job: JobInfo,
+        req: DownloadRequest,
+        impersonate_target: Optional[str] = "chrome",
+        force_native_downloader: bool = False,
+        bypass_cookies: bool = False,
+        relaxed_format: bool = False,
+        extra_referer: Optional[str] = None,
+        insecure_ssl: bool = False,
+    ) -> List[str]:
         # BitTorrent / Magnet stream ingestion via aria2c
         is_torrent = job.url.startswith("magnet:?") or job.url.lower().endswith(".torrent") or ".torrent?" in job.url.lower()
         if is_torrent:
@@ -849,18 +909,26 @@ class DownloadManager:
             cmd.append("--continue")
 
         # Custom Referer / Origin header (for anti-hotlinking CDN streams like OpenResty / Cloudflare)
-        if req.custom_referer and req.custom_referer.strip():
-            ref = req.custom_referer.strip()
-            cmd.extend(["--referer", ref, "--add-header", f"Origin: {ref}"])
+        ref = (req.custom_referer.strip() if req.custom_referer and req.custom_referer.strip() else "") or (extra_referer or "")
+        if ref:
+            origin = _origin_from_url(ref) or ref
+            cmd.extend(["--referer", ref, "--add-header", f"Origin: {origin}"])
 
-        # Cookie integration
-        using_cookies = bool(req.cookies_enabled and COOKIES_FILE.exists() and COOKIES_FILE.stat().st_size > 0)
+        # Cookie integration (can be bypassed during self-healing when stale cookies block public streams)
+        using_cookies = bool(not bypass_cookies and req.cookies_enabled and COOKIES_FILE.exists() and COOKIES_FILE.stat().st_size > 0)
         if using_cookies:
             cmd.extend(["--cookies", str(COOKIES_FILE)])
 
-        # Bulletproof network resiliency and timeout recovery options
+        # Browser TLS/JA3 impersonation, remote EJS challenge solver, and network resiliency
+        if impersonate_target:
+            cmd.extend(["--impersonate", impersonate_target])
+        else:
+            cmd.extend([
+                "--user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
+            ])
+
         cmd.extend([
-            "--user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
+            "--remote-components", "ejs:github",
             "--socket-timeout", "30",
             "--retries", "30",
             "--fragment-retries", "30",
@@ -869,10 +937,12 @@ class DownloadManager:
             "--hls-use-mpegts",
             "--concurrent-fragments", "4"
         ])
+        if insecure_ssl:
+            cmd.append("--no-check-certificates")
 
-        # Turbo Multi-Connection Accelerator via aria2c (16 parallel socket streams)
+        # Turbo Multi-Connection Accelerator via aria2c (disabled during self-healing native fallback or clips)
         is_clip = bool((req.start_time and req.start_time.strip()) or (req.end_time and req.end_time.strip()))
-        if req.turbo_mode and not is_clip:
+        if req.turbo_mode and not is_clip and not force_native_downloader:
             cmd.extend([
                 "--downloader", "dash,m3u8:native",
                 "--downloader", "http,https,ftp:aria2c",
@@ -915,7 +985,12 @@ class DownloadManager:
             ])
         else:
             video_fmt = req.format_container.lower() if req.format_container.lower() in ["mp4", "mkv", "webm"] else "mp4"
-            if quality.isdigit():
+            if relaxed_format:
+                cmd.extend([
+                    "-f", "bv*+ba/b",
+                    "--merge-output-format", video_fmt
+                ])
+            elif quality.isdigit():
                 if video_fmt == "mp4":
                     cmd.extend([
                         "-f", f"bestvideo[vcodec^=avc1][height<={quality}]+bestaudio/bestvideo[vcodec^=h264][height<={quality}]+bestaudio/bestvideo[height<={quality}]+bestaudio/best[height<={quality}]/best",
@@ -995,118 +1070,193 @@ class DownloadManager:
             await self.broadcast_status()
             await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [{worker_name}] Starting download for Job #{job_id}: {job.url}")
 
-            cmd = self._build_command(job, req)
             unsupported_url_detected = False
             captured_output_lines: List[str] = []
+            return_code = 1
+
+            # Self-healing retry parameters across transient blocks, stale cookies, aria2c failures, or format issues
+            impersonate_target: Optional[str] = "chrome"
+            force_native_downloader = False
+            bypass_cookies = False
+            relaxed_format = False
+            extra_referer: Optional[str] = None
+            insecure_ssl = False
+            max_attempts = 3
             
             try:
-                proc = await asyncio.create_subprocess_exec(
-                    *cmd,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.STDOUT,
-                    start_new_session=True
-                )
-                self.active_processes[job_id] = proc
-
-                last_broadcast_time = datetime.now().timestamp()
-
-                while True:
-                    line_bytes = await proc.stdout.readline()
-                    if not line_bytes:
+                for attempt in range(max_attempts):
+                    if job.status in ("cancelled", "paused") or not self._running:
                         break
-                    line = line_bytes.decode('utf-8', errors='replace').rstrip('\r\n')
-                    
-                    # Track output lines for error extraction
-                    captured_output_lines.append(line)
-                    if len(captured_output_lines) > 50:
-                        captured_output_lines.pop(0)
 
-                    # Stream line directly to terminal
-                    await self.broadcast_log(f"[{job_id}] {line}")
+                    unsupported_url_detected = False
+                    captured_output_lines = []
+                    cmd = self._build_command(
+                        job,
+                        req,
+                        impersonate_target=impersonate_target,
+                        force_native_downloader=force_native_downloader,
+                        bypass_cookies=bypass_cookies,
+                        relaxed_format=relaxed_format,
+                        extra_referer=extra_referer,
+                        insecure_ssl=insecure_ssl,
+                    )
 
-                    # Detect unsupported URL on generic embed pages
-                    if "Unsupported URL" in line:
-                        unsupported_url_detected = True
+                    proc = await asyncio.create_subprocess_exec(
+                        *cmd,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.STDOUT,
+                        start_new_session=True
+                    )
+                    self.active_processes[job_id] = proc
 
-                    prog_match = PROGRESS_PATTERN.search(line)
-                    if prog_match:
-                        pct, total_str, spd, eta = prog_match.groups()
-                        try:
-                            job.progress = float(pct)
-                            job.total_bytes_str = total_str
-                            job.speed = spd
-                            job.eta = eta
-                        except ValueError:
-                            pass
-                    else:
-                        aria2_match = ARIA2_PROGRESS_PATTERN.search(line)
-                        if aria2_match:
-                            done_b, total_b, pct_val, spd_val, eta_val = aria2_match.groups()
+                    last_broadcast_time = datetime.now().timestamp()
+
+                    while True:
+                        line_bytes = await proc.stdout.readline()
+                        if not line_bytes:
+                            break
+                        line = line_bytes.decode('utf-8', errors='replace').rstrip('\r\n')
+                        
+                        # Track output lines for error extraction
+                        captured_output_lines.append(line)
+                        if len(captured_output_lines) > 50:
+                            captured_output_lines.pop(0)
+
+                        # Stream line directly to terminal
+                        await self.broadcast_log(f"[{job_id}] {line}")
+
+                        # Detect unsupported URL on generic embed pages
+                        if "Unsupported URL" in line:
+                            unsupported_url_detected = True
+
+                        prog_match = PROGRESS_PATTERN.search(line)
+                        if prog_match:
+                            pct, total_str, spd, eta = prog_match.groups()
                             try:
-                                job.progress = float(pct_val)
-                                job.total_bytes_str = total_b
-                                job.speed = spd_val if spd_val.endswith("/s") else f"{spd_val}/s"
-                                job.eta = eta_val if eta_val else "--"
+                                job.progress = float(pct)
+                                job.total_bytes_str = total_str
+                                job.speed = spd
+                                job.eta = eta
                             except ValueError:
                                 pass
+                        else:
+                            aria2_match = ARIA2_PROGRESS_PATTERN.search(line)
+                            if aria2_match:
+                                done_b, total_b, pct_val, spd_val, eta_val = aria2_match.groups()
+                                try:
+                                    job.progress = float(pct_val)
+                                    job.total_bytes_str = total_b
+                                    job.speed = spd_val if spd_val.endswith("/s") else f"{spd_val}/s"
+                                    job.eta = eta_val if eta_val else "--"
+                                except ValueError:
+                                    pass
 
-                    # Parse destination / filename
-                    dest_match = DESTINATION_PATTERN.search(line)
-                    if dest_match:
-                        raw_dest = dest_match.group(1).strip()
-                        job.filename = os.path.basename(raw_dest)
-                        job.filepath = raw_dest
-                        job.relative_path = _compute_relative_path(raw_dest)
-                        job.title = job.filename
+                        # Parse destination / filename
+                        dest_match = DESTINATION_PATTERN.search(line)
+                        if dest_match:
+                            raw_dest = dest_match.group(1).strip()
+                            job.filename = os.path.basename(raw_dest)
+                            job.filepath = raw_dest
+                            job.relative_path = _compute_relative_path(raw_dest)
+                            job.title = job.filename
 
-                        # Check for live preview availability
-                        part_file = Path(raw_dest + ".part")
-                        if part_file.exists() and part_file.stat().st_size > 1024 * 1024:
+                            # Check for live preview availability
+                            part_file = Path(raw_dest + ".part")
+                            if part_file.exists() and part_file.stat().st_size > 1024 * 1024:
+                                job.can_preview = True
+                                job.part_filepath = job.relative_path or os.path.basename(raw_dest)
+                            elif Path(raw_dest).exists() and Path(raw_dest).stat().st_size > 1024 * 1024:
+                                job.can_preview = True
+                                job.part_filepath = job.relative_path or os.path.basename(raw_dest)
+
+                        aria2_dest_match = ARIA2_COMPLETE_PATTERN.search(line)
+                        if aria2_dest_match:
+                            raw_dest = aria2_dest_match.group(1).strip()
+                            job.filename = os.path.basename(raw_dest)
+                            job.filepath = raw_dest
+                            job.relative_path = _compute_relative_path(raw_dest)
+                            job.title = job.filename
+                            job.progress = 100.0
                             job.can_preview = True
-                            job.part_filepath = job.relative_path or os.path.basename(raw_dest)
-                        elif Path(raw_dest).exists() and Path(raw_dest).stat().st_size > 1024 * 1024:
+
+                        already_match = ALREADY_DOWNLOADED_PATTERN.search(line)
+                        if already_match:
+                            raw_dest = already_match.group(1).strip()
+                            job.filename = os.path.basename(raw_dest)
+                            job.filepath = raw_dest
+                            job.relative_path = _compute_relative_path(raw_dest)
+                            job.title = job.filename
+                            job.progress = 100.0
                             job.can_preview = True
-                            job.part_filepath = job.relative_path or os.path.basename(raw_dest)
 
-                    aria2_dest_match = ARIA2_COMPLETE_PATTERN.search(line)
-                    if aria2_dest_match:
-                        raw_dest = aria2_dest_match.group(1).strip()
-                        job.filename = os.path.basename(raw_dest)
-                        job.filepath = raw_dest
-                        job.relative_path = _compute_relative_path(raw_dest)
-                        job.title = job.filename
-                        job.progress = 100.0
-                        job.can_preview = True
+                        merger_match = MERGER_PATTERN.search(line)
+                        if merger_match:
+                            job.status = "merging"
+                            merged_dest = merger_match.group(1).strip()
+                            job.filename = os.path.basename(merged_dest)
+                            job.filepath = merged_dest
+                            job.relative_path = _compute_relative_path(merged_dest)
 
-                    already_match = ALREADY_DOWNLOADED_PATTERN.search(line)
-                    if already_match:
-                        raw_dest = already_match.group(1).strip()
-                        job.filename = os.path.basename(raw_dest)
-                        job.filepath = raw_dest
-                        job.relative_path = _compute_relative_path(raw_dest)
-                        job.title = job.filename
-                        job.progress = 100.0
-                        job.can_preview = True
+                        # Throttle status updates to UI to avoid flooding websockets
+                        now = datetime.now().timestamp()
+                        if now - last_broadcast_time > 0.4:
+                            last_broadcast_time = now
+                            await self.broadcast_status()
 
-                    merger_match = MERGER_PATTERN.search(line)
-                    if merger_match:
-                        job.status = "merging"
-                        merged_dest = merger_match.group(1).strip()
-                        job.filename = os.path.basename(merged_dest)
-                        job.filepath = merged_dest
-                        job.relative_path = _compute_relative_path(merged_dest)
+                    await proc.wait()
+                    return_code = proc.returncode
 
-                    # Throttle status updates to UI to avoid flooding websockets
-                    now = datetime.now().timestamp()
-                    if now - last_broadcast_time > 0.4:
-                        last_broadcast_time = now
-                        await self.broadcast_status()
+                    if job_id in self.active_processes:
+                        del self.active_processes[job_id]
 
-                await proc.wait()
-                return_code = proc.returncode
+                    if return_code == 0 or job.status in ("cancelled", "paused") or unsupported_url_detected or attempt + 1 >= max_attempts:
+                        break
 
-                if job_id in self.active_processes:
-                    del self.active_processes[job_id]
+                    err_blob = "\n".join(captured_output_lines).lower()
+                    using_cookies = bool(not bypass_cookies and req.cookies_enabled and COOKIES_FILE.exists() and COOKIES_FILE.stat().st_size > 0)
+                    heal_reason = None
+
+                    if any(k in err_blob for k in ("certificate verify failed", "ssl:", "tlsv1", "unable to get local issuer certificate")) and not insecure_ssl:
+                        insecure_ssl = True
+                        heal_reason = "SSL certificate verification failed — retrying with relaxed certificate check"
+                    elif any(k in err_blob for k in ("aria2c exited", "aria2")) and not force_native_downloader:
+                        force_native_downloader = True
+                        heal_reason = "aria2c transport interrupted — switching to resilient native downloader"
+                    elif using_cookies and "private video" not in err_blob and "members-only" not in err_blob and any(
+                        k in err_blob for k in ("requested format is not available", "n challenge", "only images are available", "sign in to confirm", "cookies are no longer valid", "http error 403")
+                    ):
+                        bypass_cookies = True
+                        impersonate_target = "firefox"
+                        heal_reason = "Stored cookies appear stale/rejected for this public stream — retrying without cookies & Firefox TLS profile"
+                    elif any(k in err_blob for k in ("403", "forbidden", "cloudflare", "just a moment", "captcha", "429", "too many requests", "unable to download webpage", "http error 4", "connection reset", "timed out")):
+                        changed = False
+                        if impersonate_target == "chrome":
+                            impersonate_target = "firefox"
+                            changed = True
+                        elif impersonate_target == "firefox":
+                            impersonate_target = "safari"
+                            changed = True
+                        if not force_native_downloader:
+                            force_native_downloader = True
+                            changed = True
+                        if not req.custom_referer and not extra_referer:
+                            inferred = _origin_from_url(job.url)
+                            if inferred:
+                                extra_referer = inferred
+                                changed = True
+                        if changed:
+                            heal_reason = f"Site blocked or throttled request — switching to {impersonate_target} TLS profile + native transport"
+                    elif any(k in err_blob for k in ("requested format is not available", "no video formats found")) and not relaxed_format:
+                        relaxed_format = True
+                        heal_reason = "Preferred codec selector unavailable — retrying with universal best format selector"
+
+                    if not heal_reason:
+                        break
+
+                    await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] [Self-Heal] {heal_reason}...")
+                    job.status = "downloading"
+                    await self.broadcast_status()
+                    await asyncio.sleep(1.2)
 
                 if job.status in ("cancelled", "paused"):
                     # Process was stopped intentionally by user
@@ -1154,19 +1304,33 @@ class DownloadManager:
                                             stem_label = unquote(Path(sub_parsed.path).stem) or f"track_{sub_idx + 1}"
                                             target_sub_file = fp.parent / f"{fp.stem}.{stem_label}{sub_ext}"
                                             
-                                            s_req = urllib.request.Request(sub_url, headers={
-                                                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
-                                                "Referer": req.custom_referer or job.url
-                                            })
-                                            s_ctx = ssl.create_default_context()
-                                            s_ctx.check_hostname = False
-                                            s_ctx.verify_mode = ssl.CERT_NONE
-                                            with urllib.request.urlopen(s_req, timeout=12, context=s_ctx) as s_resp:
-                                                sub_bytes = s_resp.read(5 * 1024 * 1024)
-                                                if sub_bytes and len(sub_bytes) > 20:
-                                                    with open(target_sub_file, "wb") as sf:
-                                                        sf.write(sub_bytes)
-                                                    await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Saved companion subtitle: {target_sub_file.name}")
+                                            sub_referer = (req.custom_referer.strip() if req.custom_referer and req.custom_referer.strip() else "") or _origin_from_url(job.url) or job.url
+                                            sub_headers = {
+                                                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
+                                                "Referer": sub_referer
+                                            }
+                                            sub_origin = _origin_from_url(sub_referer)
+                                            if sub_origin:
+                                                sub_headers["Origin"] = sub_origin
+                                            sub_bytes = None
+                                            try:
+                                                from curl_cffi import requests as cffi_requests
+                                                c_resp = cffi_requests.get(sub_url, headers=sub_headers, impersonate="chrome", timeout=12, verify=False)
+                                                if 200 <= c_resp.status_code < 400:
+                                                    sub_bytes = c_resp.content[:5 * 1024 * 1024]
+                                            except Exception:
+                                                sub_bytes = None
+                                            if sub_bytes is None:
+                                                s_req = urllib.request.Request(sub_url, headers=sub_headers)
+                                                s_ctx = ssl.create_default_context()
+                                                s_ctx.check_hostname = False
+                                                s_ctx.verify_mode = ssl.CERT_NONE
+                                                with urllib.request.urlopen(s_req, timeout=12, context=s_ctx) as s_resp:
+                                                    sub_bytes = s_resp.read(5 * 1024 * 1024)
+                                            if sub_bytes and len(sub_bytes) > 20:
+                                                with open(target_sub_file, "wb") as sf:
+                                                    sf.write(sub_bytes)
+                                                await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Saved companion subtitle: {target_sub_file.name}")
                                         except Exception as sub_err:
                                             await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] External subtitle download skipped: {sub_err}")
 

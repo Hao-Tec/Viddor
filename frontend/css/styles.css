@@ -333,6 +333,22 @@ dialog.v-dialog[open] {
   to { transform: translateY(0); opacity: 1; }
 }
 
+/* Hide thick native scrollbars on horizontal pill/tab rails while keeping touch & wheel scroll smooth */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+#player-modal-card {
+  overscroll-behavior: contain;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

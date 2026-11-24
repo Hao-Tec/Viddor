@@ -24,7 +24,7 @@ from .models import (
 )
 from .downloader import (
     manager, sanitize_media_container, optimize_audio_and_language_priority, extract_embedded_media_url,
-    extract_page_media_streams, extract_clean_error_message, is_valid_media_target
+    extract_page_media_streams, extract_clean_error_message, is_valid_media_target, _origin_from_url
 )
 from .storage import (
     get_storage_info, list_downloaded_files, delete_downloaded_file,
@@ -58,7 +58,13 @@ app.add_middleware(
 
 # ---------------- API: Downloader & Queue ----------------
 
-def _inspect_sync(url: str, cookies_enabled: bool, player_client: str = "default") -> dict:
+def _inspect_sync(
+    url: str,
+    cookies_enabled: bool,
+    player_client: str = "default",
+    custom_referer: Optional[str] = None,
+    impersonate_target: Optional[str] = "chrome",
+) -> dict:
     if url.startswith("magnet:?"):
         parsed = urlparse(url)
         qs = parse_qs(parsed.query)
@@ -85,51 +91,81 @@ def _inspect_sync(url: str, cookies_enabled: bool, player_client: str = "default
 
     # Fast path for direct media files (.mkv, .mp4, .webm, .mov, .avi, .flv, .ts, .mp3, .m4a, etc.)
     parsed_check = urlparse(url)
+    effective_ref = (custom_referer.strip() if custom_referer and custom_referer.strip() else "") or _origin_from_url(url)
+    effective_origin = _origin_from_url(effective_ref) or _origin_from_url(url)
+
     direct_ext = Path(parsed_check.path).suffix.lower()
     media_file_exts = {'.mkv', '.mp4', '.webm', '.mov', '.avi', '.flv', '.ts', '.mp3', '.m4a', '.aac', '.flac', '.wav', '.opus', '.ogg'}
     if direct_ext in media_file_exts:
         try:
-            head_req = urllib.request.Request(
-                url,
-                headers={
-                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36',
-                    'Accept': '*/*'
-                },
-                method='HEAD'
-            )
-            head_ctx = ssl.create_default_context()
-            head_ctx.check_hostname = False
-            head_ctx.verify_mode = ssl.CERT_NONE
-            with urllib.request.urlopen(head_req, timeout=6, context=head_ctx) as head_resp:
-                cl_header = head_resp.headers.get('Content-Length')
-                ctype = (head_resp.headers.get_content_type() or "").lower()
-                final_url = head_resp.geturl() or url
-                filesize = int(cl_header) if cl_header and cl_header.isdigit() else None
-                
-                # Pick the cleanest readable title from original URL or redirected filename
-                orig_stem = unquote(Path(parsed_check.path).stem)
-                final_stem = unquote(Path(urlparse(final_url).path).stem)
-                chosen_title = orig_stem if orig_stem and len(orig_stem) < 40 and not orig_stem.isalnum() else (orig_stem or final_stem or "Direct Media Stream")
-                clean_ext = direct_ext.lstrip('.')
+            head_headers = {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
+                'Accept': '*/*'
+            }
+            if effective_ref:
+                head_headers['Referer'] = effective_ref
+            if effective_origin:
+                head_headers['Origin'] = effective_origin
 
-                return {
-                    'id': chosen_title,
-                    'title': chosen_title,
-                    'url': url,
+            cl_header = None
+            ctype = ""
+            final_url = url
+            resolved_head = False
+
+            try:
+                from curl_cffi import requests as cffi_requests
+                h_resp = cffi_requests.head(
+                    url,
+                    headers=head_headers,
+                    impersonate=impersonate_target or "chrome",
+                    timeout=6,
+                    verify=False,
+                    allow_redirects=True,
+                )
+                if 200 <= h_resp.status_code < 400:
+                    cl_header = h_resp.headers.get('Content-Length')
+                    ctype = (h_resp.headers.get('Content-Type') or "").split(";")[0].strip().lower()
+                    final_url = str(h_resp.url or url)
+                    resolved_head = True
+            except Exception:
+                resolved_head = False
+
+            if not resolved_head:
+                head_req = urllib.request.Request(url, headers=head_headers, method='HEAD')
+                head_ctx = ssl.create_default_context()
+                head_ctx.check_hostname = False
+                head_ctx.verify_mode = ssl.CERT_NONE
+                with urllib.request.urlopen(head_req, timeout=6, context=head_ctx) as head_resp:
+                    cl_header = head_resp.headers.get('Content-Length')
+                    ctype = (head_resp.headers.get_content_type() or "").lower()
+                    final_url = head_resp.geturl() or url
+
+            filesize = int(cl_header) if cl_header and cl_header.isdigit() else None
+            
+            # Pick the cleanest readable title from original URL or redirected filename
+            orig_stem = unquote(Path(parsed_check.path).stem)
+            final_stem = unquote(Path(urlparse(final_url).path).stem)
+            chosen_title = orig_stem if orig_stem and len(orig_stem) < 40 and not orig_stem.isalnum() else (orig_stem or final_stem or "Direct Media Stream")
+            clean_ext = direct_ext.lstrip('.')
+
+            return {
+                'id': chosen_title,
+                'title': chosen_title,
+                'url': url,
+                'ext': clean_ext,
+                'filesize': filesize,
+                'filesize_approx': filesize,
+                'extractor': 'generic:direct',
+                'extractor_key': 'DirectStream',
+                'formats': [{
+                    'format_id': 'direct',
                     'ext': clean_ext,
                     'filesize': filesize,
-                    'filesize_approx': filesize,
-                    'extractor': 'generic:direct',
-                    'extractor_key': 'DirectStream',
-                    'formats': [{
-                        'format_id': 'direct',
-                        'ext': clean_ext,
-                        'filesize': filesize,
-                        'format_note': f"Direct {clean_ext.upper()} file ({format_bytes(filesize) if filesize else 'Stream'})",
-                        'vcodec': 'video' if not ctype.startswith('audio') else 'none',
-                        'acodec': 'audio'
-                    }]
-                }
+                    'format_note': f"Direct {clean_ext.upper()} file ({format_bytes(filesize) if filesize else 'Stream'})",
+                    'vcodec': 'video' if not ctype.startswith('audio') else 'none',
+                    'acodec': 'audio'
+                }]
+            }
         except Exception:
             pass  # Fallback to yt-dlp if HEAD fails
 
@@ -155,8 +191,22 @@ def _inspect_sync(url: str, cookies_enabled: bool, player_client: str = "default
         'extract_flat': False,
         'noplaylist': True,
         'socket_timeout': 15,
-        'user_agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36',
+        'remote_components': {'ejs:github'},
     }
+    if impersonate_target:
+        try:
+            from yt_dlp.networking.impersonate import ImpersonateTarget
+            ydl_opts['impersonate'] = ImpersonateTarget.from_str(impersonate_target)
+        except Exception:
+            ydl_opts['user_agent'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36'
+    else:
+        ydl_opts['user_agent'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36'
+
+    if custom_referer and custom_referer.strip():
+        ref = custom_referer.strip()
+        origin = _origin_from_url(ref) or ref
+        ydl_opts['http_headers'] = {'Referer': ref, 'Origin': origin}
+
     using_cookies = bool(cookies_enabled and COOKIES_FILE.exists() and COOKIES_FILE.stat().st_size > 0)
     if using_cookies:
         ydl_opts['cookiefile'] = str(COOKIES_FILE)
@@ -270,24 +320,62 @@ async def inspect_url(req: InspectRequest):
     info = None
     detected_page_streams = []
 
+    eff_referer = req.custom_referer.strip() if req.custom_referer and req.custom_referer.strip() else None
+
     # Check for multiple embedded media streams on generic web pages
     # Skip scraping if target_url is already a direct streaming manifest or media file (.m3u8, .mpd, .mp4, etc.)
     is_direct_stream = any(target_url.lower().endswith(ext) or f"{ext}?" in target_url.lower() for ext in [".m3u8", ".mpd", ".mp4", ".mkv", ".webm", ".ts"])
     if not target_url.startswith("magnet:?") and not is_direct_stream and not any(k in target_url for k in ["youtube.com", "youtu.be", "tiktok.com", "instagram.com"]):
         try:
-            detected_page_streams = await extract_page_media_streams(target_url)
+            detected_page_streams = await extract_page_media_streams(target_url, referer=eff_referer)
         except Exception:
             pass
 
     try:
-        info = await asyncio.to_thread(_inspect_sync, target_url, req.cookies_enabled, req.player_client or "default")
+        info = await asyncio.to_thread(_inspect_sync, target_url, req.cookies_enabled, req.player_client or "default", eff_referer, "chrome")
     except Exception as e:
         raw_err = str(e)
+        err_lower = raw_err.lower()
+
+        # Self-Heal 1: Stale/rotated cookies blocking a public video -> retry without cookies & Firefox TLS profile
+        has_cookies = bool(req.cookies_enabled and COOKIES_FILE.exists() and COOKIES_FILE.stat().st_size > 0)
+        if has_cookies and "private video" not in err_lower and "members-only" not in err_lower and any(
+            k in err_lower for k in ("requested format is not available", "n challenge", "only images are available", "sign in to confirm", "cookies", "403", "forbidden")
+        ):
+            try:
+                info = await asyncio.to_thread(_inspect_sync, target_url, False, req.player_client or "default", eff_referer, "firefox")
+            except Exception as e2:
+                raw_err = str(e2)
+                err_lower = raw_err.lower()
+
+        # Self-Heal 2: WAF / Cloudflare / Hotlink block -> retry with Firefox TLS profile & origin Referer
+        if not info and "unsupported url" not in err_lower and any(
+            k in err_lower for k in ("403", "forbidden", "cloudflare", "just a moment", "captcha", "429", "too many requests", "unable to download webpage", "timed out")
+        ):
+            try:
+                info = await asyncio.to_thread(
+                    _inspect_sync,
+                    target_url,
+                    req.cookies_enabled,
+                    req.player_client or "default",
+                    eff_referer or _origin_from_url(target_url),
+                    "firefox",
+                )
+            except Exception as e3:
+                raw_err = str(e3)
+
         # Attempt embed scraping if yt-dlp reports unsupported URL
-        if "Unsupported URL" in raw_err and detected_page_streams:
+        if not info and "Unsupported URL" in raw_err and detected_page_streams:
             first_stream = detected_page_streams[0]
             try:
-                info = await asyncio.to_thread(_inspect_sync, first_stream["url"], req.cookies_enabled, req.player_client or "default")
+                info = await asyncio.to_thread(
+                    _inspect_sync,
+                    first_stream["url"],
+                    req.cookies_enabled,
+                    req.player_client or "default",
+                    eff_referer or target_url,
+                    "chrome",
+                )
             except Exception:
                 pass
 

@@ -480,18 +480,49 @@ function handlePastedTextIntoSingle(rawText) {
 }
 
 async function pasteFromClipboard() {
-  try {
-    const text = await navigator.clipboard.readText();
-    if (!text) return;
-    if (handlePastedTextIntoSingle(text)) return;
-    const input = document.getElementById('input-url');
-    if (input) {
-      input.value = text.trim();
-      updateUrlClearButton();
+  const input = document.getElementById('input-url');
+  const focusUrlInput = () => {
+    if (!input) return;
+    input.focus();
+    input.classList.add('ring-2', 'ring-emerald-500/70');
+    setTimeout(() => input.classList.remove('ring-2', 'ring-emerald-500/70'), 1400);
+  };
+
+  if (navigator.clipboard && typeof navigator.clipboard.readText === 'function' && window.isSecureContext) {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text) {
+        showToast("Clipboard is empty", "info");
+        focusUrlInput();
+        return;
+      }
+      if (handlePastedTextIntoSingle(text)) return;
+      if (input) {
+        input.value = text.trim();
+        updateUrlClearButton();
+      }
+      return;
+    } catch (err) {
+      // Fall through to legacy/manual paste guidance below
     }
-  } catch (err) {
-    showToast("Please allow clipboard access or use Ctrl+V", "error");
   }
+
+  // Fallback for LAN HTTP (non-secure contexts) where browsers disable navigator.clipboard without prompting
+  focusUrlInput();
+  try {
+    if (document.execCommand && document.execCommand('paste') && input && input.value.trim()) {
+      updateUrlClearButton();
+      return;
+    }
+  } catch (e) {}
+
+  const isTouchDevice = (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+  showToast(
+    isTouchDevice
+      ? "Browser restricts auto-paste on local HTTP — tap the box and choose Paste"
+      : "Clipboard blocked on local HTTP — press Ctrl+V (or Cmd+V) in the box",
+    "info"
+  );
 }
 
 // ================= DOWNLOAD SUBMISSION =================
@@ -884,13 +915,15 @@ async function inspectCurrentUrl() {
 
   try {
     const player_client = document.getElementById('select-player-client')?.value || 'default';
+    const custom_referer = document.getElementById('input-referer')?.value.trim() || null;
     const res = await fetch('/api/inspect', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         url: url,
         cookies_enabled: true,
-        player_client: player_client
+        player_client: player_client,
+        custom_referer: custom_referer
       })
     });
 
@@ -1623,6 +1656,18 @@ document.addEventListener("DOMContentLoaded", () => {
   if (typeof loadLibrary === 'function') loadLibrary();
   if (typeof loadStorage === 'function') loadStorage();
   loadCategoriesList();
+
+  // Horizontal mouse-wheel scrolling on hidden-scrollbar pill bars
+  ['library-category-bar', 'queue-filter-bar'].forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('wheel', (e) => {
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && el.scrollWidth > el.clientWidth) {
+        e.preventDefault();
+        el.scrollLeft += e.deltaY;
+      }
+    }, { passive: false });
+  });
 
   // Restore active tab from URL hash if present
   const initialHash = window.location.hash.replace('#', '');

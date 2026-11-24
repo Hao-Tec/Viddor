@@ -201,6 +201,10 @@ function renderCategoryPills(files) {
   `;
 
   bar.innerHTML = html;
+  const activePill = bar.querySelector('.category-pill.active');
+  if (activePill && typeof activePill.scrollIntoView === 'function') {
+    activePill.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+  }
   if (window.lucide) lucide.createIcons({ root: bar });
 }
 
@@ -284,7 +288,8 @@ function filterLibrary() {
   if (summaryEl) {
     if (libraryFiles.length > 0) {
       const totalBytes = filtered.reduce((acc, f) => acc + (f.size || 0), 0);
-      summaryEl.textContent = `Showing ${filtered.length} of ${libraryFiles.length} ${libraryFiles.length === 1 ? 'file' : 'files'} (${formatTotalLibraryBytes(totalBytes)})`;
+      const catPrefix = activeCategoryFilter !== 'All' ? `${activeCategoryFilter} • ` : '';
+      summaryEl.textContent = `${catPrefix}Showing ${filtered.length} of ${libraryFiles.length} ${libraryFiles.length === 1 ? 'file' : 'files'} (${formatTotalLibraryBytes(totalBytes)})`;
     } else {
       summaryEl.textContent = "";
     }
@@ -424,10 +429,25 @@ let currentPlayerPath = null;
 let currentPlayerTitle = null;
 let playerSubtitlesActive = true;
 
+const PLAYER_SPEED_STEPS = [1, 1.25, 1.5, 2, 0.75];
+
+function _updatePlayerSubButtonUI(active) {
+  const btn = document.getElementById("player-sub-toggle-btn");
+  const stateEl = document.getElementById("player-sub-toggle-state");
+  if (!btn || !stateEl) return;
+
+  if (active) {
+    stateEl.textContent = "ON";
+    btn.className = "px-2 sm:px-2.5 py-1 rounded border border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-medium flex items-center space-x-1 transition whitespace-nowrap flex-shrink-0";
+  } else {
+    stateEl.textContent = "OFF";
+    btn.className = "px-2 sm:px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-400 text-xs font-medium flex items-center space-x-1 transition whitespace-nowrap flex-shrink-0";
+  }
+  if (window.lucide) lucide.createIcons({ root: btn });
+}
+
 function togglePlayerSubtitles() {
   const video = document.getElementById("player-video");
-  const btn = document.getElementById("player-sub-toggle-btn");
-  const label = document.getElementById("player-sub-toggle-label");
   if (!video) return;
 
   playerSubtitlesActive = !playerSubtitlesActive;
@@ -438,18 +458,52 @@ function togglePlayerSubtitles() {
     }
   }
 
-  if (btn && label) {
-    if (playerSubtitlesActive) {
-      label.textContent = "Subtitles: ON";
-      btn.className = "px-2 sm:px-2.5 py-1 rounded border border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-medium flex items-center space-x-1.5 transition";
-    } else {
-      label.textContent = "Subtitles: OFF";
-      btn.className = "px-2 sm:px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-400 text-xs font-medium flex items-center space-x-1.5 transition";
-    }
-    if (window.lucide) lucide.createIcons({ root: btn });
-  }
-
+  _updatePlayerSubButtonUI(playerSubtitlesActive);
   showToast(playerSubtitlesActive ? "Subtitles enabled" : "Subtitles disabled", "info");
+}
+
+function cyclePlayerSpeed() {
+  const video = document.getElementById("player-video");
+  const btn = document.getElementById("player-speed-btn");
+  if (!video) return;
+
+  const currentIdx = PLAYER_SPEED_STEPS.findIndex(s => Math.abs(s - video.playbackRate) < 0.01);
+  const nextSpeed = PLAYER_SPEED_STEPS[(currentIdx + 1) % PLAYER_SPEED_STEPS.length];
+  video.playbackRate = nextSpeed;
+  if (btn) btn.textContent = `${nextSpeed}x`;
+  showToast(`Playback speed: ${nextSpeed}x`, "info");
+}
+
+async function togglePlayerPiP() {
+  const video = document.getElementById("player-video");
+  if (!video) return;
+  try {
+    if (document.pictureInPictureElement === video) {
+      await document.exitPictureInPicture();
+    } else if (document.pictureInPictureEnabled && !video.disablePictureInPicture) {
+      await video.requestPictureInPicture();
+    }
+  } catch (err) {
+    showToast("Picture-in-Picture is unavailable for this stream", "error");
+  }
+}
+
+let _lastMenuDismissAt = 0;
+function dismissNativeVideoMenu() {
+  const now = Date.now();
+  if (now - _lastMenuDismissAt < 120) return;
+  _lastMenuDismissAt = now;
+
+  const modal = document.getElementById("player-modal");
+  const video = document.getElementById("player-video");
+  if (!modal || !modal.open || !video || !video.getAttribute("src")) return;
+
+  if (document.activeElement === video) video.blur();
+  // Briefly toggling controls forces mobile browser Shadow DOM overflow popups (3-dots menu) to close without stopping playback
+  video.controls = false;
+  requestAnimationFrame(() => {
+    if (modal.open) video.controls = true;
+  });
 }
 
 function openPlayerModal(encodedPath, encodedTitle, encodedSubUrl = null) {
@@ -460,10 +514,23 @@ function openPlayerModal(encodedPath, encodedTitle, encodedSubUrl = null) {
   const errDlBtn = document.getElementById("player-error-download-btn");
   const errBanner = document.getElementById("player-error-banner");
   const subBtn = document.getElementById("player-sub-toggle-btn");
-  const subLabel = document.getElementById("player-sub-toggle-label");
+  const speedBtn = document.getElementById("player-speed-btn");
+  const pipBtn = document.getElementById("player-pip-btn");
   const audioNotice = document.getElementById("player-audio-only-notice");
 
   if (!modal || !video) return;
+
+  video.controls = true;
+  video.playbackRate = 1;
+  if (speedBtn) speedBtn.textContent = "1x";
+  if (pipBtn) {
+    if (document.pictureInPictureEnabled && !video.disablePictureInPicture) {
+      pipBtn.classList.remove("hidden");
+      if (window.lucide) lucide.createIcons({ root: pipBtn });
+    } else {
+      pipBtn.classList.add("hidden");
+    }
+  }
 
   const rawPath = decodeURIComponent(encodedPath);
   const title = encodedTitle ? decodeURIComponent(encodedTitle) : rawPath.split('/').pop();
@@ -495,11 +562,9 @@ function openPlayerModal(encodedPath, encodedTitle, encodedSubUrl = null) {
     video.appendChild(track);
 
     playerSubtitlesActive = true;
-    if (subBtn && subLabel) {
+    if (subBtn) {
       subBtn.classList.remove("hidden");
-      subLabel.textContent = "Subtitles: ON";
-      subBtn.className = "px-2 sm:px-2.5 py-1 rounded border border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-medium flex items-center space-x-1.5 transition";
-      if (window.lucide) lucide.createIcons({ root: subBtn });
+      _updatePlayerSubButtonUI(true);
     }
 
     setTimeout(() => {
@@ -523,6 +588,7 @@ function openPlayerModal(encodedPath, encodedTitle, encodedSubUrl = null) {
   video.onloadedmetadata = () => {
     let notice = document.getElementById("player-audio-only-notice");
     if (video.videoWidth === 0 && video.videoHeight === 0) {
+      if (pipBtn) pipBtn.classList.add("hidden");
       if (!notice) {
         notice = document.createElement("div");
         notice.id = "player-audio-only-notice";
@@ -601,16 +667,25 @@ function cleanupPlayerState() {
   const video = document.getElementById("player-video");
   const errBanner = document.getElementById("player-error-banner");
   const subBtn = document.getElementById("player-sub-toggle-btn");
+  const speedBtn = document.getElementById("player-speed-btn");
+  const pipBtn = document.getElementById("player-pip-btn");
   const audioNotice = document.getElementById("player-audio-only-notice");
 
   if (errBanner) errBanner.classList.add("hidden");
   if (subBtn) subBtn.classList.add("hidden");
+  if (pipBtn) pipBtn.classList.add("hidden");
+  if (speedBtn) speedBtn.textContent = "1x";
   if (audioNotice) audioNotice.classList.add("hidden");
   currentPlayerPath = null;
   currentPlayerTitle = null;
 
   if (video) {
+    if (document.pictureInPictureElement === video) {
+      document.exitPictureInPicture().catch(() => {});
+    }
     video.onerror = null;
+    video.playbackRate = 1;
+    video.controls = true;
     video.pause();
     video.removeAttribute("src");
     video.load();
@@ -913,6 +988,14 @@ document.addEventListener("DOMContentLoaded", () => {
   const playerModal = document.getElementById("player-modal");
   if (playerModal) {
     playerModal.addEventListener("close", cleanupPlayerState);
+    // Tapping outside the <video> surface (backdrop or modal chrome) closes stuck mobile 3-dots menus without exiting playback
+    playerModal.addEventListener("click", (e) => {
+      const video = document.getElementById("player-video");
+      if (!video) return;
+      if (e.target === playerModal || (!video.contains(e.target) && !e.target.closest("button, a, input, select, #player-error-banner"))) {
+        dismissNativeVideoMenu();
+      }
+    });
   }
 
   const moveModal = document.getElementById("file-move-modal");

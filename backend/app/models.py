@@ -114,6 +114,7 @@ class InspectRequest(BaseModel):
     url: str
     cookies_enabled: bool = True
     player_client: Optional[str] = "default"
+    custom_referer: Optional[str] = None
 
 class MediaFormatInfo(BaseModel):
     format_id: str
