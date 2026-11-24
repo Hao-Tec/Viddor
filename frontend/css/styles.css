@@ -1,6 +1,7 @@
 /* Viddor Professional Dashboard Theme (Dark & Light) */
 
 :root {
+  color-scheme: light;
   --bg-app: #f8fafc;
   --bg-surface: #ffffff;
   --bg-surface-subtle: #f1f5f9;
@@ -10,9 +11,14 @@
   --terminal-bg: #090e17;
   --terminal-green: #00e676;
   --primary-accent: #059669;
+  --scrollbar-thumb: #94a3b8;
+  --scrollbar-track: transparent;
+  accent-color: var(--primary-accent);
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
 
-.dark {
+:root.dark {
+  color-scheme: dark;
   --bg-app: #0b0f19;
   --bg-surface: #111827;
   --bg-surface-subtle: #1f2937;
@@ -22,6 +28,10 @@
   --terminal-bg: #090e17;
   --terminal-green: #00e676;
   --primary-accent: #10b981;
+  --scrollbar-thumb: #334155;
+  --scrollbar-track: transparent;
+  accent-color: var(--primary-accent);
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
 
 /* Disable transitions during theme toggle so all colors, borders, and backgrounds flip synchronously */
@@ -38,21 +48,61 @@ body {
   overflow-x: hidden;
 }
 
-/* Eliminate browser focus outlines & white box outline flashes on buttons */
+::selection {
+  background-color: rgba(16, 185, 129, 0.28);
+  color: inherit;
+}
+
+textarea {
+  resize: vertical;
+}
+
+/* Visually hidden utility (accessible to screen readers; reveals on focus for skip links) */
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+.skip-link:focus-visible {
+  position: fixed;
+  top: 0.75rem;
+  left: 0.75rem;
+  z-index: 100000;
+  padding: 0.5rem 0.9rem;
+  border-radius: 0.5rem;
+  background-color: var(--primary-accent);
+  color: #ffffff;
+  font-size: 0.75rem;
+  font-weight: 600;
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.35);
+}
+
+/* Accessible keyboard focus indicators (preserve mouse click cleanliness while supporting keyboard users) */
+:focus:not(:focus-visible) {
+  outline: none;
+}
+
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--primary-accent);
+  outline-offset: 2px;
+}
+
 button,
-button:focus,
-button:focus-visible,
 .nav-tab,
-.nav-tab:focus,
-.nav-tab:focus-visible {
-  outline: none !important;
+.mobile-nav-tab {
   -webkit-tap-highlight-color: transparent;
 }
 
 /* Desktop & Mobile Navigation Tabs */
 .nav-tab {
   border: 1px solid transparent;
-  outline: none !important;
   user-select: none;
   transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
@@ -74,7 +124,6 @@ button:focus-visible,
 .mobile-nav-tab {
   transition: color 0.15s ease, transform 0.1s ease;
   user-select: none;
-  -webkit-tap-highlight-color: transparent;
 }
 .mobile-nav-tab:active {
   transform: scale(0.92);
@@ -91,7 +140,7 @@ button:focus-visible,
   padding-bottom: max(0.4rem, env(safe-area-inset-bottom));
 }
 
-/* Card Surfaces - Clean solid borders, NO glassmorphism blur */
+/* Card Surfaces - Clean solid borders */
 .v-card {
   background-color: var(--bg-surface);
   border: 1px solid var(--border-main);
@@ -99,14 +148,20 @@ button:focus-visible,
 }
 
 .v-card-hover {
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.18s ease;
 }
 .v-card-hover:hover {
-  border-color: #3b82f6;
+  border-color: var(--primary-accent);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
 }
 .dark .v-card-hover:hover {
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+}
+
+/* Deferred off-screen library cards below initial fold */
+.library-card-deferred {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 320px;
 }
 
 /* Terminal Box Styling */
@@ -131,6 +186,11 @@ button:focus-visible,
   line-height: 1.45;
   color: var(--terminal-green);
   padding: 0.75rem 1rem;
+  transition: height 0.2s ease;
+}
+
+.terminal-body.terminal-expanded {
+  height: 460px;
 }
 
 .terminal-body .term-line {
@@ -153,23 +213,22 @@ button:focus-visible,
   50% { opacity: 0; }
 }
 
-/* Scrollbars */
-::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
-}
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
-  border-radius: 4px;
-}
-.dark ::-webkit-scrollbar-thumb {
-  background: #334155;
+/* Legacy WebKit scrollbar fallback ONLY for browsers without scrollbar-color */
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 4px;
+  }
 }
 
-/* Tab Switching Animations */
+/* Tab Switching */
 .tab-content {
   display: none;
 }
@@ -177,12 +236,46 @@ button:focus-visible,
   display: block;
 }
 
-/* Custom UI Modal Dialog Backdrop */
-.modal-backdrop-solid {
-  background: rgba(0, 0, 0, 0.65);
+/* Native <dialog> Modals (never set display on closed dialog) */
+dialog.v-dialog {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  max-width: calc(100vw - 1.5rem);
+  max-height: calc(100dvh - 1.5rem);
+  margin: auto;
+  overflow: visible;
 }
 
-/* Custom Toast Notification Container (Dynamic Fitting, Elegant Modern Pill) */
+dialog.v-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.v-dialog::backdrop {
+  background: rgba(2, 6, 23, 0.72);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+dialog.v-dialog[open] {
+  animation: dialogPopIn 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes dialogPopIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Custom Toast Notification Container (Top-layer aware via [popover], snug dynamic pill) */
 #toast-container {
   position: fixed;
   top: 1.25rem;
@@ -196,14 +289,29 @@ button:focus-visible,
   width: auto;
   max-width: 90vw;
   box-sizing: border-box;
+  border: none;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  overflow: visible;
+}
+
+#toast-container[popover]:not(:popover-open) {
+  display: none;
+}
+
+#toast-container[popover]:popover-open {
+  display: flex;
+  inset: 1.25rem auto auto 50%;
+  transform: translateX(-50%);
 }
 
 .toast {
   pointer-events: auto;
   width: fit-content !important;
-  max-width: min(88vw, 380px) !important;
+  max-width: min(88vw, 400px) !important;
   box-sizing: border-box;
-  padding: 0.38rem 0.85rem !important;
+  padding: 0.42rem 0.9rem !important;
   border-radius: 9999px !important;
   font-size: 0.75rem;
   font-weight: 500;
@@ -223,4 +331,12 @@ button:focus-visible,
 @keyframes toastSlideDown {
   from { transform: translateY(-16px); opacity: 0; }
   to { transform: translateY(0); opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

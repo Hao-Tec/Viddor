@@ -507,6 +507,7 @@ async def get_categories():
             details.append({
                 "name": item.name,
                 "file_count": len(c_files),
+                "total_size": total_size,
                 "total_size_str": format_bytes(total_size) if total_size > 0 else "0 B",
                 "files": [{
                     "name": f.name,

@@ -21,12 +21,26 @@ try {
   }
 } catch (_) {}
 
+function buildThumbUrl(thumbUrl, relPath, modified) {
+  if (!thumbUrl) return '';
+  const localBust = window.thumbBustMap && window.thumbBustMap[relPath];
+  if (localBust) {
+    return `${thumbUrl}${thumbUrl.includes('?') ? '&' : '?'}v=${localBust}`;
+  }
+  if (thumbUrl.includes('?')) {
+    return thumbUrl;
+  }
+  return `${thumbUrl}?v=${encodeURIComponent(modified || '')}`;
+}
+
 function renderSkeletonGrid() {
   const container = document.getElementById("library-grid");
   const emptyState = document.getElementById("library-empty");
+  const noMatches = document.getElementById("library-no-matches");
   if (!container || (libraryFiles && libraryFiles.length > 0)) return;
   if (emptyState) emptyState.classList.add("hidden");
-  
+  if (noMatches) noMatches.classList.add("hidden");
+
   let skeletons = '';
   for (let i = 0; i < 6; i++) {
     skeletons += `
@@ -50,7 +64,7 @@ async function loadLibrary(manual = false, silent = false) {
   const icon = document.getElementById("library-refresh-icon");
   if (manual && icon) icon.classList.add("animate-spin");
 
-  // Immediate 0ms instant display if we have any files in memory or cache
+  // Immediate 0ms display if we have files in memory or cache
   if (libraryFiles && libraryFiles.length > 0) {
     renderCategoryPills(libraryFiles);
     filterLibrary();
@@ -99,8 +113,7 @@ async function loadLibrary(manual = false, silent = false) {
       }
     }
     if (mobileBadge) {
-      if (libraryFiles.length > 0) mobileBadge.classList.remove("hidden");
-      else mobileBadge.classList.add("hidden");
+      mobileBadge.classList.toggle("hidden", libraryFiles.length === 0);
     }
   } catch (e) {
     console.error("Failed to load library:", e);
@@ -118,6 +131,7 @@ function renderCategoryPills(files) {
   const bar = document.getElementById("library-category-bar");
   if (!bar) return;
 
+  const esc = typeof escapeHtml === 'function' ? escapeHtml : (s => String(s || ''));
   const categories = {};
   let uncategorizedCount = 0;
 
@@ -141,8 +155,8 @@ function renderCategoryPills(files) {
   const catNames = Object.keys(categories).sort();
   if (catNames.length === 0 && files.length === 0) {
     bar.innerHTML = `
-      <button onclick="promptCreateCategory()" class="px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-emerald-600 dark:text-emerald-400 border border-dashed border-emerald-500/40 flex items-center space-x-1 flex-shrink-0 whitespace-nowrap transition" title="Create new collection folder">
-        <i data-lucide="folder-plus" class="w-3 h-3"></i>
+      <button type="button" onclick="promptCreateCategory()" class="px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-emerald-600 dark:text-emerald-400 border border-dashed border-emerald-500/40 flex items-center space-x-1 flex-shrink-0 whitespace-nowrap transition" title="Create new collection folder">
+        <i data-lucide="folder-plus" aria-hidden="true" class="w-3 h-3"></i>
         <span>+ Folder</span>
       </button>
     `;
@@ -151,14 +165,14 @@ function renderCategoryPills(files) {
   }
 
   let html = `
-    <button onclick="selectCategoryFilter(null)" class="category-pill ${selectedCategoryFilter === null ? 'active bg-emerald-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'} px-3 py-1 rounded-full text-xs font-semibold shadow-sm transition whitespace-nowrap">
+    <button type="button" onclick="selectCategoryFilter(null)" class="category-pill ${selectedCategoryFilter === null ? 'active bg-emerald-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'} px-3 py-1 rounded-full text-xs font-semibold shadow-sm transition whitespace-nowrap">
       All (${files.length})
     </button>
   `;
 
   if (uncategorizedCount > 0 || catNames.length > 0) {
     html += `
-      <button onclick="selectCategoryFilter('__uncategorized__')" class="category-pill ${selectedCategoryFilter === '__uncategorized__' ? 'active bg-emerald-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'} px-3 py-1 rounded-full text-xs font-semibold shadow-sm transition whitespace-nowrap">
+      <button type="button" onclick="selectCategoryFilter('__uncategorized__')" class="category-pill ${selectedCategoryFilter === '__uncategorized__' ? 'active bg-emerald-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'} px-3 py-1 rounded-full text-xs font-semibold shadow-sm transition whitespace-nowrap">
         General (${uncategorizedCount})
       </button>
     `;
@@ -169,16 +183,20 @@ function renderCategoryPills(files) {
     const count = categories[cat] || 0;
     const safeCat = encodeURIComponent(cat).replace(/'/g, "%27");
     html += `
-      <button onclick="selectCategoryFilter(decodeURIComponent('${safeCat}'))" class="category-pill ${isAct ? 'active bg-emerald-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'} px-3 py-1 rounded-full text-xs font-semibold shadow-sm transition whitespace-nowrap">
-        ${cat} (${count})
+      <button type="button" onclick="selectCategoryFilter(decodeURIComponent('${safeCat}'))" class="category-pill ${isAct ? 'active bg-emerald-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'} px-3 py-1 rounded-full text-xs font-semibold shadow-sm transition whitespace-nowrap">
+        ${esc(cat)} (${count})
       </button>
     `;
   });
 
   html += `
-    <button onclick="promptCreateCategory()" class="px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-emerald-600 dark:text-emerald-400 border border-dashed border-emerald-500/40 flex items-center space-x-1 flex-shrink-0 whitespace-nowrap transition" title="Create new collection folder">
-      <i data-lucide="folder-plus" class="w-3 h-3"></i>
+    <button type="button" onclick="promptCreateCategory()" class="px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-emerald-600 dark:text-emerald-400 border border-dashed border-emerald-500/40 flex items-center space-x-1 flex-shrink-0 whitespace-nowrap transition" title="Create new collection folder">
+      <i data-lucide="folder-plus" aria-hidden="true" class="w-3 h-3"></i>
       <span>+ Folder</span>
+    </button>
+    <button type="button" onclick="openFolderManagerModal()" class="px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 flex items-center space-x-1 flex-shrink-0 whitespace-nowrap transition" title="Manage collection folders">
+      <i data-lucide="folder-cog" aria-hidden="true" class="w-3 h-3"></i>
+      <span>Manage</span>
     </button>
   `;
 
@@ -192,9 +210,47 @@ function selectCategoryFilter(category) {
   filterLibrary();
 }
 
+function clearLibrarySearch() {
+  const inp = document.getElementById("library-search");
+  if (inp) inp.value = "";
+  filterLibrary();
+}
+
+function clearLibraryFilters() {
+  selectedCategoryFilter = null;
+  const inp = document.getElementById("library-search");
+  const typeSel = document.getElementById("library-type-filter");
+  if (inp) inp.value = "";
+  if (typeSel) typeSel.value = "all";
+  renderCategoryPills(libraryFiles);
+  filterLibrary();
+}
+
+function formatTotalLibraryBytes(bytes) {
+  if (!bytes || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let idx = 0;
+  let val = bytes;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx++;
+  }
+  return `${val >= 10 ? val.toFixed(1) : val.toFixed(2)} ${units[idx]}`;
+}
+
 function filterLibrary() {
-  const query = (document.getElementById("library-search")?.value || "").toLowerCase().trim();
-  let filtered = libraryFiles;
+  const searchEl = document.getElementById("library-search");
+  const clearBtn = document.getElementById("library-search-clear");
+  const typeFilter = document.getElementById("library-type-filter")?.value || "all";
+  const sortBy = document.getElementById("library-sort")?.value || "newest";
+  const summaryEl = document.getElementById("library-summary");
+
+  const query = (searchEl?.value || "").toLowerCase().trim();
+  if (clearBtn) {
+    clearBtn.classList.toggle("hidden", query.length === 0);
+  }
+
+  let filtered = [...libraryFiles];
 
   if (selectedCategoryFilter === '__uncategorized__') {
     filtered = filtered.filter(f => !f.category);
@@ -202,8 +258,36 @@ function filterLibrary() {
     filtered = filtered.filter(f => f.category === selectedCategoryFilter);
   }
 
+  if (typeFilter === 'video') {
+    filtered = filtered.filter(f => f.is_video);
+  } else if (typeFilter === 'audio') {
+    filtered = filtered.filter(f => f.is_audio);
+  }
+
   if (query) {
     filtered = filtered.filter(f => f.name.toLowerCase().includes(query) || (f.category && f.category.toLowerCase().includes(query)));
+  }
+
+  // Sort results
+  if (sortBy === 'oldest') {
+    filtered.sort((a, b) => (a.modified || '').localeCompare(b.modified || ''));
+  } else if (sortBy === 'name') {
+    filtered.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+  } else if (sortBy === 'size-desc') {
+    filtered.sort((a, b) => (b.size || 0) - (a.size || 0));
+  } else if (sortBy === 'size-asc') {
+    filtered.sort((a, b) => (a.size || 0) - (b.size || 0));
+  } else {
+    filtered.sort((a, b) => (b.modified || '').localeCompare(a.modified || ''));
+  }
+
+  if (summaryEl) {
+    if (libraryFiles.length > 0) {
+      const totalBytes = filtered.reduce((acc, f) => acc + (f.size || 0), 0);
+      summaryEl.textContent = `Showing ${filtered.length} of ${libraryFiles.length} ${libraryFiles.length === 1 ? 'file' : 'files'} (${formatTotalLibraryBytes(totalBytes)})`;
+    } else {
+      summaryEl.textContent = "";
+    }
   }
 
   renderLibrary(filtered);
@@ -212,6 +296,7 @@ function filterLibrary() {
 function renderLibrary(files) {
   const container = document.getElementById("library-grid");
   const emptyState = document.getElementById("library-empty");
+  const noMatches = document.getElementById("library-no-matches");
 
   if (!container) return;
 
@@ -221,39 +306,47 @@ function renderLibrary(files) {
       return;
     }
     container.innerHTML = "";
-    if (emptyState) emptyState.classList.remove("hidden");
+    if (libraryFiles.length > 0) {
+      if (emptyState) emptyState.classList.add("hidden");
+      if (noMatches) noMatches.classList.remove("hidden");
+    } else {
+      if (noMatches) noMatches.classList.add("hidden");
+      if (emptyState) emptyState.classList.remove("hidden");
+    }
     return;
   }
 
   if (emptyState) emptyState.classList.add("hidden");
+  if (noMatches) noMatches.classList.add("hidden");
 
-  container.innerHTML = files.map(file => {
+  const esc = typeof escapeHtml === 'function' ? escapeHtml : (s => String(s || ''));
+
+  container.innerHTML = files.map((file, idx) => {
     const safeRelPath = encodeURIComponent(file.relative_path).replace(/'/g, "%27");
     const safeTitle = encodeURIComponent(file.name).replace(/'/g, "%27");
     const safeCat = encodeURIComponent(file.category || "").replace(/'/g, "%27");
     const safeSub = file.subtitle_url ? encodeURIComponent(file.subtitle_url).replace(/'/g, "%27") : "";
     const downloadUrl = `/api/files/download/${safeRelPath}`;
-    const displayTitle = file.name.replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-    const thumbBust = (window.thumbBustMap && window.thumbBustMap[file.relative_path])
-      ? window.thumbBustMap[file.relative_path]
-      : encodeURIComponent(file.modified || '');
+    const displayTitle = esc(file.name);
+    const thumbSrc = buildThumbUrl(file.thumbnail_url, file.relative_path, file.modified);
+    const isDeferred = idx >= 6;
 
     return `
-      <div class="v-card v-card-hover overflow-hidden flex flex-col justify-between">
+      <div class="v-card v-card-hover overflow-hidden flex flex-col justify-between ${isDeferred ? 'library-card-deferred' : ''}">
         <!-- Thumbnail / Preview Area -->
         <div class="relative aspect-video bg-slate-900 flex items-center justify-center overflow-hidden group cursor-pointer" onclick="openPlayerModal('${safeRelPath}', '${safeTitle}', '${safeSub}')">
-          ${file.thumbnail_url ? `
-            <img src="${file.thumbnail_url}?v=${thumbBust}" data-relpath="${safeRelPath}" alt="${displayTitle}" class="w-full h-full object-cover group-hover:scale-105 transition duration-200" onerror="this.style.display='none'">
+          ${thumbSrc ? `
+            <img src="${thumbSrc}" data-relpath="${safeRelPath}" alt="${displayTitle}" ${isDeferred ? 'loading="lazy" decoding="async"' : ''} class="w-full h-full object-cover group-hover:scale-105 transition duration-200" onerror="this.style.display='none'">
           ` : ''}
           <div class="absolute inset-0 bg-black/40 group-hover:bg-black/20 flex items-center justify-center transition">
             <div class="w-10 h-10 rounded-full bg-emerald-600 text-white flex items-center justify-center shadow-md group-hover:scale-110 transition">
-              <i data-lucide="${file.is_video ? 'play' : 'music'}" class="w-5 h-5 fill-current"></i>
+              <i data-lucide="${file.is_video ? 'play' : 'music'}" aria-hidden="true" class="w-5 h-5 fill-current"></i>
             </div>
           </div>
           <!-- Type Badge & CC indicator -->
           <div class="absolute top-2 left-2 flex items-center space-x-1">
             <span class="px-1.5 py-0.5 rounded bg-black/80 text-slate-200 text-[10px] font-mono uppercase tracking-wider">
-              ${file.relative_path.split('.').pop()}
+              ${esc(file.relative_path.split('.').pop())}
             </span>
             ${file.subtitle_url ? `
               <span class="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold font-mono tracking-wider" title="Subtitles Embedded & Ready">
@@ -263,7 +356,7 @@ function renderLibrary(files) {
           </div>
           <!-- Size Badge -->
           <span class="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/80 text-slate-200 text-[11px] font-mono">
-            ${file.size_str}
+            ${esc(file.size_str)}
           </span>
         </div>
 
@@ -274,52 +367,46 @@ function renderLibrary(files) {
               <h4 class="text-xs font-semibold text-slate-900 dark:text-white line-clamp-2 leading-relaxed" title="${displayTitle}">${displayTitle}</h4>
               ${file.category ? `
                 <span class="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[10px] font-medium font-mono uppercase flex-shrink-0">
-                  ${file.category}
+                  ${esc(file.category)}
                 </span>
               ` : ''}
             </div>
             <div class="flex items-center space-x-1.5 text-[11px] text-slate-500 mt-1.5 font-mono">
-              <i data-lucide="calendar" class="w-3 h-3"></i>
-              <span>${file.modified}</span>
+              <i data-lucide="calendar" aria-hidden="true" class="w-3 h-3"></i>
+              <span>${esc(file.modified)}</span>
             </div>
           </div>
 
           <!-- Actions -->
           <div class="flex items-center justify-between pt-2 border-t border-slate-200 dark:border-slate-800">
-            <div class="flex items-center space-x-2">
-              <!-- Play in Browser -->
-              <button onclick="openPlayerModal('${safeRelPath}', '${safeTitle}', '${safeSub}')" class="px-2.5 py-1 rounded bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-emerald-600 dark:text-emerald-400 text-xs font-medium flex items-center space-x-1 transition">
-                <i data-lucide="play" class="w-3.5 h-3.5"></i>
+            <div class="flex items-center space-x-1.5">
+              <button type="button" onclick="openPlayerModal('${safeRelPath}', '${safeTitle}', '${safeSub}')" class="px-2.5 py-1 rounded bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-emerald-600 dark:text-emerald-400 text-xs font-medium flex items-center space-x-1 transition">
+                <i data-lucide="play" aria-hidden="true" class="w-3.5 h-3.5"></i>
                 <span>Watch</span>
               </button>
 
-              <!-- Direct Browser Download Button -->
               <a href="${downloadUrl}" download class="px-2.5 py-1 rounded bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-blue-600 dark:text-blue-400 text-xs font-medium flex items-center space-x-1 transition" title="Download directly to your device">
-                <i data-lucide="download" class="w-3.5 h-3.5"></i>
+                <i data-lucide="download" aria-hidden="true" class="w-3.5 h-3.5"></i>
                 <span>Save</span>
               </a>
 
-              <!-- Move to Collection Folder Button -->
-              <button onclick="promptMoveFile('${safeRelPath}', '${safeTitle}', '${safeCat}')" class="px-2.5 py-1 rounded bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 text-xs font-medium flex items-center space-x-1 transition" title="Move to another collection folder">
-                <i data-lucide="folder-input" class="w-3.5 h-3.5"></i>
+              <button type="button" onclick="promptMoveFile('${safeRelPath}', '${safeTitle}', '${safeCat}')" class="px-2.5 py-1 rounded bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 text-xs font-medium flex items-center space-x-1 transition" title="Move to another collection folder">
+                <i data-lucide="folder-input" aria-hidden="true" class="w-3.5 h-3.5"></i>
                 <span>Move</span>
               </button>
             </div>
 
-            <div class="flex items-center space-x-1">
-              <!-- Repair & Optimize Audio / Web Playback -->
-              <button onclick="repairLibraryFile(event, '${safeRelPath}', this)" class="p-1 rounded text-slate-400 hover:text-blue-500 transition" title="Repair & optimize audio/video for browser playback">
-                <i data-lucide="wrench" class="w-4 h-4"></i>
+            <div class="flex items-center space-x-0.5">
+              <button type="button" onclick="repairLibraryFile(event, '${safeRelPath}', this)" aria-label="Repair and optimize for browser playback" title="Repair & optimize audio/video for browser playback" class="min-w-[30px] min-h-[30px] flex items-center justify-center rounded text-slate-400 hover:text-blue-500 transition">
+                <i data-lucide="wrench" aria-hidden="true" class="w-4 h-4"></i>
               </button>
 
-              <!-- Regenerate Video Frame Thumbnail -->
-              <button onclick="regenerateThumbnail(event, '${safeRelPath}', this)" class="p-1 rounded text-slate-400 hover:text-emerald-500 transition" title="Extract crisp action frame from video">
-                <i data-lucide="camera" class="w-4 h-4"></i>
+              <button type="button" onclick="regenerateThumbnail(event, '${safeRelPath}', this)" aria-label="Extract action frame thumbnail" title="Extract crisp action frame from video" class="min-w-[30px] min-h-[30px] flex items-center justify-center rounded text-slate-400 hover:text-emerald-500 transition">
+                <i data-lucide="camera" aria-hidden="true" class="w-4 h-4"></i>
               </button>
 
-              <!-- Delete Button (triggers custom confirm dialog) -->
-              <button onclick="promptDeleteFile('${safeRelPath}')" class="p-1 rounded text-slate-400 hover:text-rose-500 transition" title="Delete File">
-                <i data-lucide="trash-2" class="w-4 h-4"></i>
+              <button type="button" onclick="promptDeleteFile('${safeRelPath}')" aria-label="Delete file" title="Delete File" class="min-w-[30px] min-h-[30px] flex items-center justify-center rounded text-slate-400 hover:text-rose-500 transition">
+                <i data-lucide="trash-2" aria-hidden="true" class="w-4 h-4"></i>
               </button>
             </div>
           </div>
@@ -329,9 +416,7 @@ function renderLibrary(files) {
   }).join("");
 
   if (window.lucide) {
-    const grid = document.getElementById("library-grid");
-    if (grid) lucide.createIcons({ root: grid });
-    else lucide.createIcons();
+    lucide.createIcons({ root: container });
   }
 }
 
@@ -374,9 +459,9 @@ function openPlayerModal(encodedPath, encodedTitle, encodedSubUrl = null) {
   const dlBtn = document.getElementById("player-download-btn");
   const errDlBtn = document.getElementById("player-error-download-btn");
   const errBanner = document.getElementById("player-error-banner");
-  const repairBtn = document.getElementById("player-repair-btn");
   const subBtn = document.getElementById("player-sub-toggle-btn");
   const subLabel = document.getElementById("player-sub-toggle-label");
+  const audioNotice = document.getElementById("player-audio-only-notice");
 
   if (!modal || !video) return;
 
@@ -389,10 +474,11 @@ function openPlayerModal(encodedPath, encodedTitle, encodedSubUrl = null) {
   const streamUrl = `/api/files/stream/${encodedPath}`;
   const downloadUrl = `/api/files/download/${encodedPath}`;
 
-  titleEl.textContent = title;
-  dlBtn.href = downloadUrl;
+  if (titleEl) titleEl.textContent = title;
+  if (dlBtn) dlBtn.href = downloadUrl;
   if (errDlBtn) errDlBtn.href = downloadUrl;
   if (errBanner) errBanner.classList.add("hidden");
+  if (audioNotice) audioNotice.classList.add("hidden");
 
   // Clean previous tracks & attach subtitles if available
   const existingTracks = video.querySelectorAll("track");
@@ -426,6 +512,8 @@ function openPlayerModal(encodedPath, encodedTitle, encodedSubUrl = null) {
   }
 
   video.onerror = () => {
+    if (!video.getAttribute("src")) return;
+    if (video.error && video.error.code === 1) return; // Ignore intentional abort
     if (errBanner) {
       errBanner.classList.remove("hidden");
       if (window.lucide) lucide.createIcons({ root: errBanner });
@@ -433,38 +521,50 @@ function openPlayerModal(encodedPath, encodedTitle, encodedSubUrl = null) {
   };
 
   video.onloadedmetadata = () => {
-    let audioNotice = document.getElementById("player-audio-only-notice");
+    let notice = document.getElementById("player-audio-only-notice");
     if (video.videoWidth === 0 && video.videoHeight === 0) {
-      if (!audioNotice) {
-        audioNotice = document.createElement("div");
-        audioNotice.id = "player-audio-only-notice";
-        audioNotice.className = "absolute inset-0 flex flex-col items-center justify-center bg-slate-950/95 text-center p-6 z-10 select-none";
-        audioNotice.innerHTML = `
+      if (!notice) {
+        notice = document.createElement("div");
+        notice.id = "player-audio-only-notice";
+        // Leave bottom-14 clear so native <video> transport controls remain clickable
+        notice.className = "absolute inset-x-0 top-0 bottom-14 flex flex-col items-center justify-center bg-slate-950/95 text-center p-6 z-10 select-none";
+        notice.innerHTML = `
           <div class="w-16 h-16 rounded-full bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 mb-3 animate-pulse">
-            <i data-lucide="music" class="w-8 h-8"></i>
+            <i data-lucide="music" aria-hidden="true" class="w-8 h-8"></i>
           </div>
-          <h4 class="text-base font-semibold text-white mb-1">Audio-Only Track Detected</h4>
-          <p class="text-xs text-slate-400 max-w-sm mb-3">This media contains an audio stream without video frames (intercepted child audio manifest). Use the Viddor Grabber to download the full master movie stream.</p>
-          <span class="text-[11px] font-mono text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">Playing Audio • ${video.duration ? Math.round(video.duration) + 's' : 'AAC Stream'}</span>
+          <h4 class="text-base font-semibold text-white mb-1">Audio Track Active</h4>
+          <p class="text-xs text-slate-400 max-w-sm mb-3">Playing audio-only stream without video frames.</p>
+          <span class="text-[11px] font-mono text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">Audio • ${video.duration ? Math.round(video.duration) + 's' : 'AAC Stream'}</span>
         `;
-        video.parentElement.appendChild(audioNotice);
-        if (window.lucide) lucide.createIcons({ root: audioNotice });
+        video.parentElement.appendChild(notice);
+        if (window.lucide) lucide.createIcons({ root: notice });
       } else {
-        audioNotice.classList.remove("hidden");
+        notice.classList.remove("hidden");
       }
-    } else {
-      if (audioNotice) audioNotice.classList.add("hidden");
+    } else if (notice) {
+      notice.classList.add("hidden");
     }
   };
 
   video.src = streamUrl;
-  modal.classList.remove("hidden");
+  if (typeof openDialog === 'function') {
+    openDialog("player-modal");
+  } else if (typeof modal.showModal === 'function') {
+    if (!modal.open) modal.showModal();
+  }
   video.play().catch(() => {});
 }
 
 async function repairCurrentPlayerFile() {
   if (!currentPlayerPath) return;
   const decodedPath = decodeURIComponent(currentPlayerPath);
+  const btn = document.getElementById("player-repair-btn");
+  const origHtml = btn ? btn.innerHTML : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = `<i data-lucide="loader-2" aria-hidden="true" class="w-3.5 h-3.5 animate-spin"></i><span class="hidden sm:inline">Repairing...</span>`;
+    if (window.lucide) lucide.createIcons({ root: btn });
+  }
   showToast("Repairing & optimizing video for web playback...", "info");
 
   try {
@@ -473,33 +573,35 @@ async function repairCurrentPlayerFile() {
     });
     const data = await res.json();
     if (data.success) {
-      showToast("Video repaired! Reloading player...", "success");
+      showToast(data.message || "Video repaired! Reloading player...", "success");
       const errBanner = document.getElementById("player-error-banner");
       if (errBanner) errBanner.classList.add("hidden");
-      
+
       const video = document.getElementById("player-video");
       if (video) {
-        // Add cache busting param to reload repaired file
         video.src = `/api/files/stream/${currentPlayerPath}?t=${Date.now()}`;
         video.play().catch(() => {});
       }
-      await loadLibrary();
+      await loadLibrary(false, true);
     } else {
-      showToast(data.message || "Repair could not be completed automatically. Use 'Save' to play in VLC.", "error");
+      showToast(data.message || "Repair could not be completed automatically. Use 'Save' to play in VLC.", "info");
     }
   } catch (e) {
     showToast("Repair error: " + e.message, "error");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = origHtml;
+      if (window.lucide) lucide.createIcons({ root: btn });
+    }
   }
 }
 
-function closePlayerModal() {
-  const modal = document.getElementById("player-modal");
+function cleanupPlayerState() {
   const video = document.getElementById("player-video");
   const errBanner = document.getElementById("player-error-banner");
   const subBtn = document.getElementById("player-sub-toggle-btn");
   const audioNotice = document.getElementById("player-audio-only-notice");
-
-  if (!modal || !video) return;
 
   if (errBanner) errBanner.classList.add("hidden");
   if (subBtn) subBtn.classList.add("hidden");
@@ -507,10 +609,22 @@ function closePlayerModal() {
   currentPlayerPath = null;
   currentPlayerTitle = null;
 
-  video.pause();
-  video.removeAttribute("src");
-  video.load();
-  modal.classList.add("hidden");
+  if (video) {
+    video.onerror = null;
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+  }
+}
+
+function closePlayerModal() {
+  cleanupPlayerState();
+  if (typeof closeDialog === 'function') {
+    closeDialog("player-modal");
+  } else {
+    const modal = document.getElementById("player-modal");
+    if (modal && modal.open) modal.close();
+  }
 }
 
 function promptDeleteFile(encodedPath) {
@@ -521,13 +635,11 @@ function promptDeleteFile(encodedPath) {
     okText: 'Delete File',
     okColor: 'rose',
     onConfirm: async () => {
-      // Immediate optimistic UI removal for instant feedback
       const prevFiles = [...libraryFiles];
       libraryFiles = libraryFiles.filter(f => f.relative_path !== relativePath);
       renderCategoryPills(libraryFiles);
       filterLibrary();
 
-      // Update badge counts immediately
       const badge = document.getElementById("badge-library-count");
       const mobileBadge = document.getElementById("badge-mobile-library");
       if (badge) {
@@ -539,8 +651,7 @@ function promptDeleteFile(encodedPath) {
         }
       }
       if (mobileBadge) {
-        if (libraryFiles.length > 0) mobileBadge.classList.remove("hidden");
-        else mobileBadge.classList.add("hidden");
+        mobileBadge.classList.toggle("hidden", libraryFiles.length === 0);
       }
 
       try {
@@ -550,10 +661,8 @@ function promptDeleteFile(encodedPath) {
         if (res.ok) {
           showToast("File deleted successfully", "success");
           if (typeof loadStorage === "function") loadStorage();
-          // Background sync to ensure storage and disk consistency
-          loadLibrary();
+          loadLibrary(false, true);
         } else {
-          // Revert optimistic removal on server failure
           libraryFiles = prevFiles;
           renderCategoryPills(libraryFiles);
           filterLibrary();
@@ -575,17 +684,16 @@ async function regenerateThumbnail(event, encodedRelPath, btnEl) {
     event.preventDefault();
   }
   const relPath = decodeURIComponent(encodedRelPath);
-  
+
   if (!window.thumbCycles) window.thumbCycles = {};
   window.thumbCycles[relPath] = (window.thumbCycles[relPath] || 0) + 1;
   const cycle = window.thumbCycles[relPath];
 
-  // Immediate visual feedback on the button
   let origHTML = '';
   if (btnEl) {
     btnEl.disabled = true;
     origHTML = btnEl.innerHTML;
-    btnEl.innerHTML = `<i data-lucide="loader-2" class="w-4 h-4 animate-spin text-emerald-500"></i>`;
+    btnEl.innerHTML = `<i data-lucide="loader-2" aria-hidden="true" class="w-4 h-4 animate-spin text-emerald-500"></i>`;
     if (window.lucide) lucide.createIcons({ root: btnEl });
   }
 
@@ -617,18 +725,18 @@ async function regenerateThumbnail(event, encodedRelPath, btnEl) {
         imgs.forEach(img => {
           const base = img.src.split('?')[0];
           img.src = `${base}?v=${bust}`;
+          img.style.display = 'block';
         });
       } else {
-        // If the card did not have an img element yet, reload library display immediately
         filterLibrary();
       }
 
       if (btnEl) {
-        btnEl.innerHTML = `<i data-lucide="check" class="w-4 h-4 text-emerald-500"></i>`;
+        btnEl.innerHTML = `<i data-lucide="check" aria-hidden="true" class="w-4 h-4 text-emerald-500"></i>`;
         if (window.lucide) lucide.createIcons({ root: btnEl });
         setTimeout(() => {
           btnEl.disabled = false;
-          btnEl.innerHTML = origHTML || `<i data-lucide="camera" class="w-4 h-4"></i>`;
+          btnEl.innerHTML = origHTML || `<i data-lucide="camera" aria-hidden="true" class="w-4 h-4"></i>`;
           if (window.lucide) lucide.createIcons({ root: btnEl });
         }, 1200);
       }
@@ -638,7 +746,7 @@ async function regenerateThumbnail(event, encodedRelPath, btnEl) {
       showToast(data.detail || "Could not generate thumbnail from video", "error");
       if (btnEl) {
         btnEl.disabled = false;
-        btnEl.innerHTML = origHTML || `<i data-lucide="camera" class="w-4 h-4"></i>`;
+        btnEl.innerHTML = origHTML || `<i data-lucide="camera" aria-hidden="true" class="w-4 h-4"></i>`;
         if (window.lucide) lucide.createIcons({ root: btnEl });
       }
     }
@@ -646,7 +754,7 @@ async function regenerateThumbnail(event, encodedRelPath, btnEl) {
     showToast("Thumbnail generation failed: " + (err.message || err), "error");
     if (btnEl) {
       btnEl.disabled = false;
-      btnEl.innerHTML = origHTML || `<i data-lucide="camera" class="w-4 h-4"></i>`;
+      btnEl.innerHTML = origHTML || `<i data-lucide="camera" aria-hidden="true" class="w-4 h-4"></i>`;
       if (window.lucide) lucide.createIcons({ root: btnEl });
     }
   }
@@ -663,7 +771,7 @@ async function repairLibraryFile(event, encodedPath, btnEl) {
   if (btnEl) {
     btnEl.disabled = true;
     origHTML = btnEl.innerHTML;
-    btnEl.innerHTML = `<i data-lucide="loader-2" class="w-4 h-4 animate-spin text-blue-500"></i>`;
+    btnEl.innerHTML = `<i data-lucide="loader-2" aria-hidden="true" class="w-4 h-4 animate-spin text-blue-500"></i>`;
     if (window.lucide) lucide.createIcons({ root: btnEl });
   }
 
@@ -681,11 +789,11 @@ async function repairLibraryFile(event, encodedPath, btnEl) {
     if (res.ok && data.success) {
       showToast(`Optimized: ${data.message}`, "success");
       if (btnEl) {
-        btnEl.innerHTML = `<i data-lucide="check" class="w-4 h-4 text-blue-500"></i>`;
+        btnEl.innerHTML = `<i data-lucide="check" aria-hidden="true" class="w-4 h-4 text-blue-500"></i>`;
         if (window.lucide) lucide.createIcons({ root: btnEl });
         setTimeout(() => {
           btnEl.disabled = false;
-          btnEl.innerHTML = origHTML || `<i data-lucide="wrench" class="w-4 h-4"></i>`;
+          btnEl.innerHTML = origHTML || `<i data-lucide="wrench" aria-hidden="true" class="w-4 h-4"></i>`;
           if (window.lucide) lucide.createIcons({ root: btnEl });
         }, 1200);
       }
@@ -694,7 +802,7 @@ async function repairLibraryFile(event, encodedPath, btnEl) {
       showToast(data.message || data.detail || "File is already optimal for playback", "info");
       if (btnEl) {
         btnEl.disabled = false;
-        btnEl.innerHTML = origHTML || `<i data-lucide="wrench" class="w-4 h-4"></i>`;
+        btnEl.innerHTML = origHTML || `<i data-lucide="wrench" aria-hidden="true" class="w-4 h-4"></i>`;
         if (window.lucide) lucide.createIcons({ root: btnEl });
       }
     }
@@ -702,7 +810,7 @@ async function repairLibraryFile(event, encodedPath, btnEl) {
     showToast("Optimization failed: " + (err.message || err), "error");
     if (btnEl) {
       btnEl.disabled = false;
-      btnEl.innerHTML = origHTML || `<i data-lucide="wrench" class="w-4 h-4"></i>`;
+      btnEl.innerHTML = origHTML || `<i data-lucide="wrench" aria-hidden="true" class="w-4 h-4"></i>`;
       if (window.lucide) lucide.createIcons({ root: btnEl });
     }
   }
@@ -716,6 +824,7 @@ function promptMoveFile(encodedPath, encodedTitle, encodedCategory) {
   const filePath = decodeURIComponent(encodedPath);
   const safeTitle = encodedTitle ? decodeURIComponent(encodedTitle) : filePath.split('/').pop();
   const currentCategory = encodedCategory ? decodeURIComponent(encodedCategory) : "";
+  const esc = typeof escapeHtml === 'function' ? escapeHtml : (s => String(s || ''));
 
   currentMoveFilePath = filePath;
   currentMoveFileName = safeTitle;
@@ -732,20 +841,27 @@ function promptMoveFile(encodedPath, encodedTitle, encodedCategory) {
   if (Array.isArray(window.cachedCategoriesDetails)) {
     window.cachedCategoriesDetails.forEach(c => {
       const isCurrent = (currentCategory || "").toLowerCase() === c.name.toLowerCase();
-      html += `<option value="${c.name}" ${isCurrent ? 'disabled' : ''}>${c.name} ${isCurrent ? '(Current Folder)' : ''}</option>`;
+      html += `<option value="${esc(c.name)}" ${isCurrent ? 'disabled' : ''}>${esc(c.name)} ${isCurrent ? '(Current Folder)' : ''}</option>`;
     });
   }
   selectEl.innerHTML = html;
 
-  modal.classList.remove("hidden");
-  if (window.lucide) lucide.createIcons({ root: modal });
+  if (typeof openDialog === 'function') {
+    openDialog("file-move-modal");
+  } else if (typeof modal.showModal === 'function' && !modal.open) {
+    modal.showModal();
+  }
 }
 
 function closeMoveModal() {
   currentMoveFilePath = null;
   currentMoveFileName = null;
-  const modal = document.getElementById("file-move-modal");
-  if (modal) modal.classList.add("hidden");
+  if (typeof closeDialog === 'function') {
+    closeDialog("file-move-modal");
+  } else {
+    const modal = document.getElementById("file-move-modal");
+    if (modal && modal.open) modal.close();
+  }
 }
 
 async function executeMoveFileConfirmed() {
@@ -758,7 +874,7 @@ async function executeMoveFileConfirmed() {
 
   if (btn) {
     btn.disabled = true;
-    btn.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i><span>Moving...</span>`;
+    btn.innerHTML = `<i data-lucide="loader-2" aria-hidden="true" class="w-3.5 h-3.5 animate-spin"></i><span>Moving...</span>`;
     if (window.lucide) lucide.createIcons({ root: btn });
   }
 
@@ -776,7 +892,7 @@ async function executeMoveFileConfirmed() {
       const destName = targetCategory || "Downloads Root";
       showToast(`Moved "${currentMoveFileName}" to ${destName}`, "success");
       closeMoveModal();
-      await loadLibrary();
+      await loadLibrary(false, true);
       if (typeof loadCategoriesList === "function") await loadCategoriesList();
     } else {
       showToast(data.detail || "Failed to move file", "error");
@@ -792,24 +908,53 @@ async function executeMoveFileConfirmed() {
   }
 }
 
-// Close player modal on click outside or escape key
+// Native <dialog> cleanup & player keyboard shortcuts
 document.addEventListener("DOMContentLoaded", () => {
-  const modal = document.getElementById("player-modal");
-  if (modal) {
-    modal.addEventListener("click", (e) => {
-      if (e.target === modal) closePlayerModal();
-    });
+  const playerModal = document.getElementById("player-modal");
+  if (playerModal) {
+    playerModal.addEventListener("close", cleanupPlayerState);
   }
+
   const moveModal = document.getElementById("file-move-modal");
   if (moveModal) {
-    moveModal.addEventListener("click", (e) => {
-      if (e.target === moveModal) closeMoveModal();
+    moveModal.addEventListener("close", () => {
+      currentMoveFilePath = null;
+      currentMoveFileName = null;
     });
   }
+
+  // Player keyboard shortcuts when video player dialog is open
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      closePlayerModal();
-      closeMoveModal();
+    if (!playerModal || !playerModal.open) return;
+    const tag = (document.activeElement?.tagName || "").toUpperCase();
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    const video = document.getElementById("player-video");
+    if (!video) return;
+
+    if (e.code === "Space" && tag !== "BUTTON" && tag !== "A") {
+      e.preventDefault();
+      if (video.paused) video.play().catch(() => {});
+      else video.pause();
+    } else if (e.code === "ArrowLeft") {
+      e.preventDefault();
+      video.currentTime = Math.max(0, (video.currentTime || 0) - 5);
+    } else if (e.code === "ArrowRight") {
+      e.preventDefault();
+      video.currentTime = Math.min(video.duration || Infinity, (video.currentTime || 0) + 5);
+    } else if (e.code === "KeyM") {
+      video.muted = !video.muted;
+      showToast(video.muted ? "Muted" : "Unmuted", "info");
+    } else if (e.code === "KeyC") {
+      const subBtn = document.getElementById("player-sub-toggle-btn");
+      if (subBtn && !subBtn.classList.contains("hidden")) {
+        togglePlayerSubtitles();
+      }
+    } else if (e.code === "KeyF") {
+      if (document.fullscreenElement) {
+        document.exitFullscreen().catch(() => {});
+      } else if (video.requestFullscreen) {
+        video.requestFullscreen().catch(() => {});
+      }
     }
   });
 });

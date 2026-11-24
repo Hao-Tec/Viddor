@@ -65,6 +65,7 @@ class JobInfo(BaseModel):
     total_bytes_str: str = "--"
     filename: Optional[str] = None
     filepath: Optional[str] = None
+    relative_path: Optional[str] = None
     part_filepath: Optional[str] = None
     can_preview: bool = False
     thumbnail: Optional[str] = None

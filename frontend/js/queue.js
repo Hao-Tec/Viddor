@@ -2,6 +2,8 @@
 
 let statusWs = null;
 let currentJobs = [];
+let selectedQueueFilter = 'all';
+let lastQueueSignature = '';
 
 function initStatusWebSocket() {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -17,6 +19,7 @@ function initStatusWebSocket() {
       if (data.type === "queue_update" && data.jobs) {
         currentJobs = data.jobs;
         renderQueue(currentJobs);
+        renderDownloaderActiveStrip(currentJobs);
 
         // Auto-refresh downloads library when a job completes
         const completedCount = currentJobs.filter(j => j.status === "completed").length;
@@ -43,20 +46,201 @@ function initStatusWebSocket() {
 // Direct synchronous load on page reload / tab switch to avoid empty queue flash
 async function loadQueue() {
   try {
-    const res = await fetch('/api/queue');
+    const res = await fetch('/api/queue', { cache: 'no-store' });
     const data = await res.json();
     if (data.jobs) {
       currentJobs = data.jobs;
       renderQueue(currentJobs);
+      renderDownloaderActiveStrip(currentJobs);
     }
   } catch (e) {
     console.error("Failed to load queue:", e);
   }
 }
 
+function resolveJobPlayPath(job) {
+  if (job.relative_path) return job.relative_path;
+  const cat = job.request_params && job.request_params.category ? job.request_params.category.trim() : '';
+  const baseName = job.filename || (job.part_filepath ? job.part_filepath.replace(/\.part$/, '') : '');
+  if (!baseName) return '';
+  if (baseName.includes('/')) return baseName;
+  return cat ? `${cat}/${baseName}` : baseName;
+}
+
+function sortQueueJobs(jobs) {
+  const priority = { downloading: 0, merging: 0, queued: 1, paused: 2, failed: 3, completed: 4, cancelled: 5 };
+  return [...jobs].sort((a, b) => {
+    const pa = priority[a.status] ?? 9;
+    const pb = priority[b.status] ?? 9;
+    if (pa !== pb) return pa - pb;
+    return (b.created_at || '').localeCompare(a.created_at || '');
+  });
+}
+
+function setQueueFilter(filter) {
+  selectedQueueFilter = filter || 'all';
+  lastQueueSignature = '';
+  renderQueue(currentJobs);
+}
+
+function filterJobsByStatus(jobs, filter) {
+  if (filter === 'active') return jobs.filter(j => j.status === 'downloading' || j.status === 'merging' || j.status === 'queued');
+  if (filter === 'paused') return jobs.filter(j => j.status === 'paused');
+  if (filter === 'failed') return jobs.filter(j => j.status === 'failed' || j.status === 'cancelled');
+  if (filter === 'completed') return jobs.filter(j => j.status === 'completed');
+  return jobs;
+}
+
+function renderQueueFilterBar(jobs) {
+  const bar = document.getElementById('queue-filter-bar');
+  const btnPauseAll = document.getElementById('btn-pause-all');
+  const btnResumeAll = document.getElementById('btn-resume-all');
+  const btnRetryFailed = document.getElementById('btn-retry-failed');
+
+  const activeCount = jobs.filter(j => j.status === 'downloading' || j.status === 'merging' || j.status === 'queued').length;
+  const pausedCount = jobs.filter(j => j.status === 'paused').length;
+  const failedCount = jobs.filter(j => j.status === 'failed' || j.status === 'cancelled').length;
+  const completedCount = jobs.filter(j => j.status === 'completed').length;
+
+  if (btnPauseAll) btnPauseAll.classList.toggle('hidden', activeCount === 0);
+  if (btnResumeAll) btnResumeAll.classList.toggle('hidden', pausedCount === 0);
+  if (btnRetryFailed) btnRetryFailed.classList.toggle('hidden', jobs.filter(j => j.status === 'failed').length === 0);
+
+  if (!bar) return;
+  if (jobs.length === 0) {
+    bar.classList.add('hidden');
+    bar.innerHTML = '';
+    return;
+  }
+
+  bar.classList.remove('hidden');
+  const pills = [
+    { id: 'all', label: `All (${jobs.length})` },
+    { id: 'active', label: `Active (${activeCount})` },
+    { id: 'paused', label: `Paused (${pausedCount})` },
+    { id: 'failed', label: `Failed (${failedCount})` },
+    { id: 'completed', label: `Completed (${completedCount})` }
+  ];
+
+  bar.innerHTML = pills.map(p => {
+    const isAct = selectedQueueFilter === p.id;
+    return `
+      <button type="button" onclick="setQueueFilter('${p.id}')" class="px-3 py-1 rounded-full text-xs font-semibold transition whitespace-nowrap ${
+        isAct
+          ? 'bg-emerald-600 text-white shadow-sm'
+          : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+      }">
+        ${p.label}
+      </button>
+    `;
+  }).join('');
+}
+
+function renderDownloaderActiveStrip(jobs) {
+  const strip = document.getElementById('downloader-active-strip');
+  if (!strip) return;
+
+  const esc = typeof escapeHtml === 'function' ? escapeHtml : (s => String(s || ''));
+  const liveJobs = sortQueueJobs(jobs).filter(j => j.status === 'downloading' || j.status === 'merging' || j.status === 'queued' || j.status === 'paused');
+
+  if (liveJobs.length === 0) {
+    strip.classList.add('hidden');
+    strip.innerHTML = '';
+    return;
+  }
+
+  strip.classList.remove('hidden');
+  const topJobs = liveJobs.slice(0, 3);
+  const extraCount = liveJobs.length - topJobs.length;
+
+  strip.innerHTML = `
+    <div class="flex items-center justify-between gap-2 pb-1">
+      <div class="flex items-center space-x-2">
+        <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+        <span class="text-xs font-semibold text-slate-800 dark:text-slate-200">Active Transfers (${liveJobs.length})</span>
+      </div>
+      <button type="button" onclick="switchTab('queue')" class="text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:underline flex items-center space-x-1">
+        <span>Open Queue</span>
+        ${extraCount > 0 ? `<span class="text-[10px] font-mono">(+${extraCount} more)</span>` : ''}
+      </button>
+    </div>
+    <div class="space-y-2">
+      ${topJobs.map(job => {
+        const progress = Math.min(100, Math.max(0, job.progress || 0));
+        const isPaused = job.status === 'paused';
+        const isRunning = job.status === 'downloading' || job.status === 'merging';
+        const title = esc(job.title || job.url);
+        return `
+          <div class="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-3">
+            <div class="flex-1 min-w-0">
+              <div class="flex items-center justify-between gap-2 text-xs">
+                <span class="font-medium text-slate-900 dark:text-white truncate">${title}</span>
+                <span class="text-[11px] font-mono text-slate-500 dark:text-slate-400 flex-shrink-0">
+                  ${progress.toFixed(1)}% &bull; ${isPaused ? 'Paused' : esc(job.speed || '--')} ${isRunning && job.eta ? `&bull; ETA ${esc(job.eta)}` : ''}
+                </span>
+              </div>
+              <div class="w-full bg-slate-200 dark:bg-slate-700 rounded-full h-1.5 mt-1.5 overflow-hidden">
+                <div class="${isPaused ? 'bg-amber-500' : 'bg-emerald-500'} h-1.5 rounded-full transition-all duration-200" style="width: ${progress}%"></div>
+              </div>
+            </div>
+            <div class="flex items-center space-x-1 flex-shrink-0">
+              ${isRunning ? `
+                <button type="button" onclick="pauseJob('${job.id}')" aria-label="Pause download" title="Pause" class="p-1.5 rounded bg-slate-200 dark:bg-slate-700 hover:bg-amber-100 dark:hover:bg-amber-900/40 text-slate-600 dark:text-slate-300 hover:text-amber-600 transition">
+                  <i data-lucide="pause" aria-hidden="true" class="w-3.5 h-3.5"></i>
+                </button>
+              ` : isPaused ? `
+                <button type="button" onclick="resumeJob('${job.id}')" aria-label="Resume download" title="Resume" class="p-1.5 rounded bg-slate-200 dark:bg-slate-700 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 text-slate-600 dark:text-slate-300 hover:text-emerald-600 transition">
+                  <i data-lucide="play" aria-hidden="true" class="w-3.5 h-3.5"></i>
+                </button>
+              ` : ''}
+              <button type="button" onclick="cancelJob('${job.id}')" aria-label="Cancel download" title="Cancel" class="p-1.5 rounded bg-slate-200 dark:bg-slate-700 hover:bg-rose-100 dark:hover:bg-rose-900/40 text-slate-600 dark:text-slate-300 hover:text-rose-600 transition">
+                <i data-lucide="x" aria-hidden="true" class="w-3.5 h-3.5"></i>
+              </button>
+            </div>
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
+
+  if (window.lucide) lucide.createIcons({ root: strip });
+}
+
+function updateQueueDomInPlace(sortedFilteredJobs) {
+  let updated = true;
+  for (const job of sortedFilteredJobs) {
+    const card = document.querySelector(`[data-job-card="${job.id}"]`);
+    if (!card) {
+      updated = false;
+      break;
+    }
+    const progress = Math.min(100, Math.max(0, job.progress || 0));
+    const titleEl = card.querySelector('[data-job-title]');
+    const progBar = card.querySelector('[data-job-progress]');
+    const pctEl = card.querySelector('[data-job-pct]');
+    const sizeEl = card.querySelector('[data-job-size]');
+    const spdEl = card.querySelector('[data-job-speed]');
+    const etaEl = card.querySelector('[data-job-eta]');
+
+    if (titleEl && job.title) {
+      titleEl.textContent = job.title;
+      titleEl.title = job.title;
+    }
+    if (progBar) progBar.style.width = `${progress}%`;
+    if (pctEl) pctEl.textContent = `${progress.toFixed(1)}%`;
+    if (sizeEl) {
+      sizeEl.textContent = job.total_bytes_str && job.total_bytes_str !== '--' ? `of ${job.total_bytes_str}` : '';
+    }
+    if (spdEl) spdEl.textContent = job.speed || '';
+    if (etaEl) etaEl.textContent = job.eta ? `ETA: ${job.eta}` : '';
+  }
+  return updated;
+}
+
 function renderQueue(jobs) {
   const container = document.getElementById("queue-list");
   const emptyState = document.getElementById("queue-empty");
+  const noMatches = document.getElementById("queue-no-matches");
   const badge = document.getElementById("badge-queue-count");
 
   const activeJobs = jobs.filter(j => j.status === "downloading" || j.status === "queued" || j.status === "merging" || j.status === "paused");
@@ -70,24 +254,50 @@ function renderQueue(jobs) {
     }
   }
   if (mobileBadge) {
-    if (activeJobs.length > 0) {
-      mobileBadge.classList.remove("hidden");
-    } else {
-      mobileBadge.classList.add("hidden");
-    }
+    mobileBadge.classList.toggle("hidden", activeJobs.length === 0);
   }
+  if (typeof updateGlobalTitleBadge === "function") {
+    updateGlobalTitleBadge(activeJobs.length);
+  }
+
+  renderQueueFilterBar(jobs);
 
   if (!container) return;
 
   if (jobs.length === 0) {
+    lastQueueSignature = '';
     container.innerHTML = "";
+    if (noMatches) noMatches.classList.add("hidden");
     if (emptyState) emptyState.classList.remove("hidden");
     return;
   }
 
   if (emptyState) emptyState.classList.add("hidden");
 
-  container.innerHTML = jobs.map(job => {
+  const filtered = filterJobsByStatus(sortQueueJobs(jobs), selectedQueueFilter);
+
+  if (filtered.length === 0) {
+    lastQueueSignature = '';
+    container.innerHTML = "";
+    if (noMatches) noMatches.classList.remove("hidden");
+    return;
+  }
+  if (noMatches) noMatches.classList.add("hidden");
+
+  const sig = filtered.map(j => {
+    const playPath = resolveJobPlayPath(j);
+    const hasPreview = (j.can_preview || (playPath && (j.progress || 0) > 0.5)) ? 1 : 0;
+    return `${j.id}:${j.status}:${hasPreview}:${j.error || ''}:${playPath}`;
+  }).join('|');
+
+  if (sig === lastQueueSignature && updateQueueDomInPlace(filtered)) {
+    return;
+  }
+  lastQueueSignature = sig;
+
+  const esc = typeof escapeHtml === 'function' ? escapeHtml : (s => String(s || ''));
+
+  container.innerHTML = filtered.map(job => {
     const isDownloading = job.status === "downloading" || job.status === "merging";
     const isPaused = job.status === "paused";
     const isCompleted = job.status === "completed";
@@ -101,59 +311,68 @@ function renderQueue(jobs) {
     else if (isFailed) badgeClass = "bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 border-rose-300 dark:border-rose-700";
     else if (isCancelled) badgeClass = "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-300 dark:border-slate-700";
 
-    const title = job.title || job.url;
+    const rawTitle = job.title || job.url;
+    const title = esc(rawTitle);
     const progress = Math.min(100, Math.max(0, job.progress || 0));
-    const safeTitle = (job.title || job.url).replace(/'/g, "\\'").replace(/"/g, '&quot;');
-    const previewTarget = job.filename || (job.part_filepath ? job.part_filepath.replace(/\.part$/, '') : '');
+    const previewTarget = resolveJobPlayPath(job);
+    const safePlayPath = encodeURIComponent(previewTarget).replace(/'/g, "%27");
+    const safeTitleEnc = encodeURIComponent(rawTitle).replace(/'/g, "%27");
+    const errLow = (job.error || '').toLowerCase();
+    const isCookieErr = errLow.includes('cookie') || errLow.includes('private video') || errLow.includes('authentication') || errLow.includes('sign in');
 
     return `
-      <div class="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-lg p-3.5 transition-all">
+      <div data-job-card="${esc(job.id)}" class="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-lg p-3.5 transition-all">
         <div class="flex items-start justify-between gap-3">
           <div class="flex-1 min-w-0">
             <div class="flex items-center space-x-2">
               <span class="px-2 py-0.5 rounded text-[11px] font-mono border uppercase font-medium ${badgeClass}">
-                ${job.status}
+                ${esc(job.status)}
               </span>
-              <span class="text-[11px] text-slate-400 font-mono">#${job.id}</span>
+              <span class="text-[11px] text-slate-400 font-mono">#${esc(job.id)}</span>
+              ${job.request_params && job.request_params.category ? `
+                <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">${esc(job.request_params.category)}</span>
+              ` : ''}
             </div>
-            <h4 class="text-xs font-semibold text-slate-900 dark:text-white truncate mt-1.5" title="${title}">${title}</h4>
-            <p class="text-[11px] text-slate-500 dark:text-slate-400 truncate font-mono mt-0.5">${job.url}</p>
+            <h4 data-job-title class="text-xs font-semibold text-slate-900 dark:text-white truncate mt-1.5" title="${title}">${title}</h4>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400 truncate font-mono mt-0.5">${esc(job.url)}</p>
           </div>
 
-          <div class="flex items-center space-x-1.5">
-            <!-- Watch Live Preview while downloading -->
+          <div class="flex items-center space-x-1.5 flex-shrink-0">
             ${(isDownloading || isPaused) && (job.can_preview || (previewTarget && progress > 0.5)) ? `
-              <button onclick="openPlayerModal('${encodeURIComponent(previewTarget).replace(/'/g, "%27")}', '${encodeURIComponent(title).replace(/'/g, "%27")}')" class="px-2 py-1 rounded bg-emerald-100 hover:bg-emerald-200 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 text-xs font-medium flex items-center space-x-1 transition" title="Watch video while downloading">
-                <i data-lucide="play" class="w-3.5 h-3.5"></i>
+              <button type="button" onclick="openPlayerModal('${safePlayPath}', '${safeTitleEnc}')" class="px-2 py-1 rounded bg-emerald-100 hover:bg-emerald-200 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 text-xs font-medium flex items-center space-x-1 transition" title="Watch video while downloading">
+                <i data-lucide="play" aria-hidden="true" class="w-3.5 h-3.5"></i>
                 <span>Watch Live</span>
               </button>
             ` : ''}
 
-            <!-- Pause button -->
+            ${isCompleted && previewTarget ? `
+              <button type="button" onclick="openPlayerModal('${safePlayPath}', '${safeTitleEnc}')" class="px-2 py-1 rounded bg-blue-100 hover:bg-blue-200 dark:bg-blue-950/50 dark:hover:bg-blue-900/50 text-blue-700 dark:text-blue-300 text-xs font-medium flex items-center space-x-1 transition" title="Play downloaded video">
+                <i data-lucide="play" aria-hidden="true" class="w-3.5 h-3.5"></i>
+                <span>Watch</span>
+              </button>
+            ` : ''}
+
             ${isDownloading ? `
-              <button onclick="pauseJob('${job.id}')" class="p-1 rounded bg-slate-200 dark:bg-slate-700 hover:bg-amber-100 dark:hover:bg-amber-900/40 text-slate-600 dark:text-slate-300 hover:text-amber-600 dark:hover:text-amber-400 transition" title="Pause Download">
-                <i data-lucide="pause" class="w-3.5 h-3.5"></i>
+              <button type="button" onclick="pauseJob('${job.id}')" aria-label="Pause download" title="Pause Download" class="min-w-[28px] min-h-[28px] p-1.5 rounded bg-slate-200 dark:bg-slate-700 hover:bg-amber-100 dark:hover:bg-amber-900/40 text-slate-600 dark:text-slate-300 hover:text-amber-600 dark:hover:text-amber-400 transition flex items-center justify-center">
+                <i data-lucide="pause" aria-hidden="true" class="w-3.5 h-3.5"></i>
               </button>
             ` : ''}
 
-            <!-- Resume button -->
             ${isPaused ? `
-              <button onclick="resumeJob('${job.id}')" class="p-1 rounded bg-slate-200 dark:bg-slate-700 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 transition" title="Resume Download">
-                <i data-lucide="play" class="w-3.5 h-3.5"></i>
+              <button type="button" onclick="resumeJob('${job.id}')" aria-label="Resume download" title="Resume Download" class="min-w-[28px] min-h-[28px] p-1.5 rounded bg-slate-200 dark:bg-slate-700 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 transition flex items-center justify-center">
+                <i data-lucide="play" aria-hidden="true" class="w-3.5 h-3.5"></i>
               </button>
             ` : ''}
 
-            <!-- Cancel button -->
             ${isDownloading || isPaused || job.status === 'queued' ? `
-              <button onclick="cancelJob('${job.id}')" class="p-1 rounded bg-slate-200 dark:bg-slate-700 hover:bg-rose-100 dark:hover:bg-rose-900/40 text-slate-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 transition" title="Cancel Download">
-                <i data-lucide="x" class="w-3.5 h-3.5"></i>
+              <button type="button" onclick="cancelJob('${job.id}')" aria-label="Cancel download" title="Cancel Download" class="min-w-[28px] min-h-[28px] p-1.5 rounded bg-slate-200 dark:bg-slate-700 hover:bg-rose-100 dark:hover:bg-rose-900/40 text-slate-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 transition flex items-center justify-center">
+                <i data-lucide="x" aria-hidden="true" class="w-3.5 h-3.5"></i>
               </button>
             ` : ''}
 
-            <!-- Retry button -->
             ${isFailed || isCancelled ? `
-              <button onclick="retryJob('${job.id}')" class="p-1 rounded bg-slate-200 dark:bg-slate-700 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 transition" title="Retry">
-                <i data-lucide="rotate-cw" class="w-3.5 h-3.5"></i>
+              <button type="button" onclick="retryJob('${job.id}')" aria-label="Retry download" title="Retry" class="min-w-[28px] min-h-[28px] p-1.5 rounded bg-slate-200 dark:bg-slate-700 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 transition flex items-center justify-center">
+                <i data-lucide="rotate-cw" aria-hidden="true" class="w-3.5 h-3.5"></i>
               </button>
             ` : ''}
           </div>
@@ -162,29 +381,34 @@ function renderQueue(jobs) {
         <!-- Progress Bar -->
         <div class="mt-2.5">
           <div class="w-full bg-slate-200 dark:bg-slate-700 rounded-full h-1.5 overflow-hidden">
-            <div class="bg-emerald-600 dark:bg-emerald-500 h-1.5 rounded-full transition-all duration-200" style="width: ${progress}%"></div>
+            <div data-job-progress class="bg-emerald-600 dark:bg-emerald-500 h-1.5 rounded-full transition-all duration-200" style="width: ${progress}%"></div>
           </div>
           <div class="flex justify-between items-center text-[11px] text-slate-500 dark:text-slate-400 mt-1.5 font-mono">
             <div>
-              <span>${progress.toFixed(1)}%</span>
-              ${job.total_bytes_str && job.total_bytes_str !== '--' ? `<span class="ml-1">of ${job.total_bytes_str}</span>` : ''}
+              <span data-job-pct>${progress.toFixed(1)}%</span>
+              <span data-job-size class="ml-1">${job.total_bytes_str && job.total_bytes_str !== '--' ? `of ${esc(job.total_bytes_str)}` : ''}</span>
             </div>
             <div class="flex space-x-3">
               ${isDownloading ? `
-                <span>${job.speed}</span>
-                <span>ETA: ${job.eta}</span>
+                <span data-job-speed>${esc(job.speed)}</span>
+                <span data-job-eta>ETA: ${esc(job.eta)}</span>
               ` : isPaused ? `
                 <span class="text-amber-500 dark:text-amber-400 font-medium">Paused</span>
               ` : `
-                <span>${job.completed_at || job.created_at}</span>
+                <span>${esc(job.completed_at || job.created_at)}</span>
               `}
             </div>
           </div>
         </div>
 
         ${job.error ? `
-          <div class="mt-2 text-[11px] text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/20 p-2 rounded border border-rose-200 dark:border-rose-900/40 font-mono break-all">
-            ${job.error}
+          <div class="mt-2 text-[11px] text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/20 p-2 rounded border border-rose-200 dark:border-rose-900/40 font-mono break-words flex flex-wrap items-center justify-between gap-2">
+            <span>${esc(job.error)}</span>
+            ${isCookieErr ? `
+              <button type="button" onclick="openCookiesModal()" class="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-sans text-[11px] font-semibold flex-shrink-0">
+                Update Cookies
+              </button>
+            ` : ''}
           </div>
         ` : ''}
       </div>
@@ -192,15 +416,14 @@ function renderQueue(jobs) {
   }).join("");
 
   if (window.lucide) {
-    const qList = document.getElementById("queue-list");
-    if (qList) lucide.createIcons({ root: qList });
-    else lucide.createIcons();
+    lucide.createIcons({ root: container });
   }
 }
 
 async function cancelJob(jobId) {
   try {
     await fetch(`/api/queue/cancel/${jobId}`, { method: 'POST' });
+    showToast("Download cancelled", "info");
   } catch (e) {
     console.error("Cancel failed:", e);
   }
@@ -227,14 +450,37 @@ async function resumeJob(jobId) {
 async function retryJob(jobId) {
   try {
     await fetch(`/api/queue/retry/${jobId}`, { method: 'POST' });
+    showToast("Download requeued", "info");
   } catch (e) {
     console.error("Retry failed:", e);
   }
 }
 
+async function pauseAllJobs() {
+  const targets = currentJobs.filter(j => j.status === 'downloading' || j.status === 'merging' || j.status === 'queued');
+  if (!targets.length) return;
+  await Promise.all(targets.map(j => fetch(`/api/queue/pause/${j.id}`, { method: 'POST' }).catch(() => {})));
+  showToast(`Paused ${targets.length} ${targets.length === 1 ? 'task' : 'tasks'}`, "info");
+}
+
+async function resumeAllJobs() {
+  const targets = currentJobs.filter(j => j.status === 'paused');
+  if (!targets.length) return;
+  await Promise.all(targets.map(j => fetch(`/api/queue/resume/${j.id}`, { method: 'POST' }).catch(() => {})));
+  showToast(`Resumed ${targets.length} ${targets.length === 1 ? 'task' : 'tasks'}`, "success");
+}
+
+async function retryAllFailedJobs() {
+  const targets = currentJobs.filter(j => j.status === 'failed');
+  if (!targets.length) return;
+  await Promise.all(targets.map(j => fetch(`/api/queue/retry/${j.id}`, { method: 'POST' }).catch(() => {})));
+  showToast(`Requeued ${targets.length} failed ${targets.length === 1 ? 'task' : 'tasks'}`, "info");
+}
+
 async function clearCompletedQueue() {
   try {
     await fetch('/api/queue/clear', { method: 'POST' });
+    showToast("Cleared finished tasks from queue", "info");
   } catch (e) {
     console.error("Clear completed failed:", e);
   }

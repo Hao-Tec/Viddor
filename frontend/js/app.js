@@ -1,8 +1,82 @@
 // Viddor Application Coordinator & Controls
 
 let currentMode = 'single';
+let activeTabName = 'downloader';
+let activeDownloadBadgeCount = 0;
 let pendingConfirmCallback = null;
 let pendingConfirmResolve = null;
+
+const TAB_TITLES = {
+  downloader: 'Downloader',
+  library: 'Downloads',
+  queue: 'Queue',
+  storage: 'Storage'
+};
+
+function escapeHtml(str) {
+  if (str === null || str === undefined) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+window.escapeHtml = escapeHtml;
+
+function updateGlobalTitleBadge(count) {
+  if (typeof count === 'number') {
+    activeDownloadBadgeCount = count;
+  }
+  const baseTitle = `${TAB_TITLES[activeTabName] || 'Dashboard'} | Viddor`;
+  document.title = activeDownloadBadgeCount > 0 ? `(${activeDownloadBadgeCount}) ${baseTitle}` : baseTitle;
+}
+window.updateGlobalTitleBadge = updateGlobalTitleBadge;
+
+// ================= NATIVE <DIALOG> HELPERS =================
+
+function openDialog(id) {
+  const dlg = document.getElementById(id);
+  if (!dlg) return;
+  if (typeof dlg.showModal === 'function') {
+    if (!dlg.open) dlg.showModal();
+  } else {
+    dlg.setAttribute('open', '');
+  }
+  if (window.lucide) lucide.createIcons({ root: dlg });
+}
+window.openDialog = openDialog;
+
+function closeDialog(id) {
+  const dlg = document.getElementById(id);
+  if (!dlg) return;
+  if (typeof dlg.close === 'function') {
+    if (dlg.open) dlg.close();
+  } else {
+    dlg.removeAttribute('open');
+  }
+}
+window.closeDialog = closeDialog;
+
+function initDialogLightDismissFallback() {
+  if ('closedBy' in HTMLDialogElement.prototype) return;
+  const isOutside = (e, dialog) => {
+    const r = dialog.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  document.querySelectorAll('dialog[closedby="any"]').forEach((dialog) => {
+    let pressedOutside = false;
+    dialog.addEventListener('pointerdown', (e) => {
+      pressedOutside = dialog.open && isOutside(e, dialog);
+    });
+    dialog.addEventListener('pointerup', (e) => {
+      if (pressedOutside && dialog.open && isOutside(e, dialog)) {
+        dialog.close();
+      }
+      pressedOutside = false;
+    });
+  });
+}
 
 // ================= THEME TOGGLE =================
 
@@ -19,7 +93,6 @@ function toggleTheme() {
   document.documentElement.classList.add('switching-theme');
   const isDark = document.documentElement.classList.toggle('dark');
   localStorage.setItem('viddor-theme', isDark ? 'dark' : 'light');
-  if (window.lucide) lucide.createIcons();
   void document.documentElement.offsetHeight;
   document.documentElement.classList.remove('switching-theme');
 }
@@ -27,18 +100,26 @@ function toggleTheme() {
 // ================= CUSTOM TOAST & DIALOG SYSTEM =================
 
 let toastTimeout = null;
+const hasNativePopover = typeof HTMLElement !== 'undefined' && Object.hasOwn(HTMLElement.prototype, 'popover');
 
 function showToast(message, type = 'info') {
   const container = document.getElementById('toast-container');
   if (!container) return;
 
-  // Clear existing toast immediately so they never stack
   container.innerHTML = '';
   if (toastTimeout) clearTimeout(toastTimeout);
 
+  if (type === 'error') {
+    container.setAttribute('role', 'alert');
+    container.setAttribute('aria-live', 'assertive');
+  } else {
+    container.setAttribute('role', 'status');
+    container.setAttribute('aria-live', 'polite');
+  }
+
   const toast = document.createElement('div');
   toast.className = 'toast';
-  toast.style.cssText = "display: inline-flex; align-items: center; justify-content: center; width: fit-content; max-width: min(88vw, 380px); box-sizing: border-box; white-space: nowrap;";
+  toast.style.cssText = "display: inline-flex; align-items: center; justify-content: center; width: fit-content; max-width: min(88vw, 400px); box-sizing: border-box; white-space: nowrap;";
 
   if (type === 'error') {
     toast.className += ' bg-rose-600 text-white shadow-rose-950/40';
@@ -48,23 +129,35 @@ function showToast(message, type = 'info') {
     toast.className += ' bg-slate-900 text-white border border-slate-700 shadow-slate-950/40';
   }
 
-  const safeMsg = typeof message === 'string'
-    ? message.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    : String(message);
-
   toast.innerHTML = `
-    <i data-lucide="${type === 'error' ? 'alert-circle' : type === 'success' ? 'check-circle' : 'info'}" class="w-3.5 h-3.5 flex-shrink-0"></i>
-    <span class="text-xs font-medium leading-none truncate">${safeMsg}</span>
+    <i data-lucide="${type === 'error' ? 'alert-circle' : type === 'success' ? 'check-circle' : 'info'}" aria-hidden="true" class="w-3.5 h-3.5 flex-shrink-0"></i>
+    <span class="text-xs font-medium leading-none truncate">${escapeHtml(message)}</span>
   `;
 
   container.appendChild(toast);
   if (window.lucide) lucide.createIcons({ root: toast });
 
-  const duration = type === 'error' ? 5000 : 2500;
+  if (hasNativePopover && typeof container.showPopover === 'function') {
+    try {
+      container.hidePopover();
+    } catch (_) {}
+    try {
+      container.showPopover();
+    } catch (_) {}
+  }
+
+  const duration = type === 'error' ? 5000 : 2800;
   toastTimeout = setTimeout(() => {
     toast.style.opacity = '0';
     toast.style.transform = 'translateY(-12px)';
-    setTimeout(() => toast.remove(), 200);
+    setTimeout(() => {
+      toast.remove();
+      if (container.children.length === 0 && hasNativePopover && typeof container.hidePopover === 'function') {
+        try {
+          container.hidePopover();
+        } catch (_) {}
+      }
+    }, 200);
   }, duration);
 }
 
@@ -74,6 +167,8 @@ function showConfirm(options = {}) {
     const titleEl = document.getElementById('confirm-title');
     const messageEl = document.getElementById('confirm-message');
     const btnOk = document.getElementById('confirm-btn-ok');
+    const btnCancel = document.getElementById('confirm-btn-cancel');
+    const iconContainer = document.getElementById('confirm-icon-container');
 
     if (!modal) {
       resolve(false);
@@ -86,39 +181,55 @@ function showConfirm(options = {}) {
       btnOk.textContent = options.okText || 'Confirm';
       if (options.okColor === 'emerald') {
         btnOk.className = 'px-3.5 py-1.5 rounded-lg text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-500 transition';
+        if (iconContainer) {
+          iconContainer.className = 'w-9 h-9 rounded-lg bg-emerald-100 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center flex-shrink-0';
+        }
       } else {
         btnOk.className = 'px-3.5 py-1.5 rounded-lg text-xs font-medium text-white bg-rose-600 hover:bg-rose-500 transition';
+        if (iconContainer) {
+          iconContainer.className = 'w-9 h-9 rounded-lg bg-rose-100 dark:bg-rose-900/30 text-rose-600 dark:text-rose-400 flex items-center justify-center flex-shrink-0';
+        }
       }
     }
 
     pendingConfirmCallback = options.onConfirm || null;
     pendingConfirmResolve = resolve;
-    modal.classList.remove('hidden');
-    if (window.lucide) lucide.createIcons({ root: modal });
+    openDialog('confirm-modal');
+    if (btnCancel && options.okColor !== 'emerald') {
+      setTimeout(() => btnCancel.focus(), 20);
+    }
   });
 }
 
-function closeConfirmModal(confirmed = false) {
-  const modal = document.getElementById('confirm-modal');
-  if (modal) modal.classList.add('hidden');
-  if (confirmed && typeof pendingConfirmCallback === 'function') {
+function finalizeConfirmResolution(confirmed) {
+  const cb = pendingConfirmCallback;
+  const res = pendingConfirmResolve;
+  pendingConfirmCallback = null;
+  pendingConfirmResolve = null;
+
+  if (confirmed && typeof cb === 'function') {
     try {
-      pendingConfirmCallback();
+      cb();
     } catch (e) {
       console.error("Confirm callback error:", e);
     }
   }
-  if (typeof pendingConfirmResolve === 'function') {
-    pendingConfirmResolve(Boolean(confirmed));
+  if (typeof res === 'function') {
+    res(Boolean(confirmed));
   }
-  pendingConfirmCallback = null;
-  pendingConfirmResolve = null;
+}
+
+function closeConfirmModal(confirmed = false) {
+  finalizeConfirmResolution(confirmed);
+  closeDialog('confirm-modal');
 }
 
 // ================= TAB ROUTER =================
 
-function switchTab(tabName) {
-  // Clear any residual browser focus rings
+function switchTab(tabName, updateHash = true) {
+  if (!TAB_TITLES[tabName]) tabName = 'downloader';
+  activeTabName = tabName;
+
   if (document.activeElement && typeof document.activeElement.blur === 'function') {
     document.activeElement.blur();
   }
@@ -127,10 +238,12 @@ function switchTab(tabName) {
   document.querySelectorAll('.nav-tab').forEach(el => {
     el.classList.remove('active');
     el.classList.add('text-slate-600', 'dark:text-slate-400');
+    el.removeAttribute('aria-current');
   });
   document.querySelectorAll('.mobile-nav-tab').forEach(el => {
     el.classList.remove('active', 'text-emerald-600', 'dark:text-emerald-400');
     el.classList.add('text-slate-500', 'dark:text-slate-400');
+    el.removeAttribute('aria-current');
   });
 
   const targetTab = document.getElementById(`tab-${tabName}`);
@@ -141,15 +254,25 @@ function switchTab(tabName) {
   if (targetNav) {
     targetNav.classList.remove('text-slate-600', 'dark:text-slate-400');
     targetNav.classList.add('active');
+    targetNav.setAttribute('aria-current', 'page');
   }
   if (targetMobileNav) {
     targetMobileNav.classList.remove('text-slate-500', 'dark:text-slate-400');
     targetMobileNav.classList.add('active', 'text-emerald-600', 'dark:text-emerald-400');
+    targetMobileNav.setAttribute('aria-current', 'page');
   }
 
-  if (tabName === 'library') loadLibrary();
-  else if (tabName === 'storage') loadStorage();
-  else if (tabName === 'queue') loadQueue();
+  updateGlobalTitleBadge();
+
+  if (updateHash && window.location.hash !== `#${tabName}`) {
+    try {
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#${tabName}`);
+    } catch (_) {}
+  }
+
+  if (tabName === 'library' && typeof loadLibrary === 'function') loadLibrary();
+  else if (tabName === 'storage' && typeof loadStorage === 'function') loadStorage();
+  else if (tabName === 'queue' && typeof loadQueue === 'function') loadQueue();
 }
 
 function setDownloadMode(mode) {
@@ -177,6 +300,94 @@ function setDownloadMode(mode) {
     btnBatch.classList.add('text-slate-600', 'dark:text-slate-400');
     if (submitText) submitText.textContent = 'Start Download';
   }
+}
+
+// ================= PREFERENCES & INPUT HELPERS =================
+
+function saveDownloadPreferences() {
+  try {
+    const prefs = {
+      quality: document.getElementById('select-quality')?.value || 'best',
+      format: document.getElementById('select-format')?.value || 'mp4',
+      player_client: document.getElementById('select-player-client')?.value || 'default',
+      category: document.getElementById('select-category')?.value || '',
+      turbo: document.getElementById('check-turbo')?.checked ?? false,
+      sponsorblock: document.getElementById('check-sponsorblock')?.checked ?? false,
+      chapters: document.getElementById('check-chapters')?.checked ?? true,
+      subtitles: document.getElementById('check-subtitles')?.checked ?? true,
+      thumbnail: document.getElementById('check-thumbnail')?.checked ?? true
+    };
+    localStorage.setItem('viddor_prefs', JSON.stringify(prefs));
+  } catch (_) {}
+}
+
+function loadDownloadPreferences() {
+  try {
+    const raw = localStorage.getItem('viddor_prefs');
+    if (!raw) return;
+    const prefs = JSON.parse(raw);
+
+    const qSel = document.getElementById('select-quality');
+    if (qSel && prefs.quality && Array.from(qSel.options).some(o => o.value === prefs.quality)) {
+      qSel.value = prefs.quality;
+    }
+    onQualityChanged();
+
+    const fSel = document.getElementById('select-format');
+    if (fSel && prefs.format && Array.from(fSel.options).some(o => o.value === prefs.format)) {
+      fSel.value = prefs.format;
+    }
+
+    const cSel = document.getElementById('select-player-client');
+    if (cSel && prefs.player_client && Array.from(cSel.options).some(o => o.value === prefs.player_client)) {
+      cSel.value = prefs.player_client;
+    }
+
+    const turbo = document.getElementById('check-turbo');
+    const sb = document.getElementById('check-sponsorblock');
+    const ch = document.getElementById('check-chapters');
+    const sub = document.getElementById('check-subtitles');
+    const th = document.getElementById('check-thumbnail');
+    if (turbo && typeof prefs.turbo === 'boolean') turbo.checked = prefs.turbo;
+    if (sb && typeof prefs.sponsorblock === 'boolean') sb.checked = prefs.sponsorblock;
+    if (ch && typeof prefs.chapters === 'boolean') ch.checked = prefs.chapters;
+    if (sub && typeof prefs.subtitles === 'boolean') sub.checked = prefs.subtitles;
+    if (th && typeof prefs.thumbnail === 'boolean') th.checked = prefs.thumbnail;
+  } catch (_) {}
+}
+
+function updateUrlClearButton() {
+  const input = document.getElementById('input-url');
+  const clearBtn = document.getElementById('btn-clear-url');
+  if (clearBtn && input) {
+    clearBtn.classList.toggle('hidden', input.value.trim().length === 0);
+  }
+}
+
+function clearUrlInput() {
+  const input = document.getElementById('input-url');
+  if (input) {
+    input.value = '';
+    input.focus();
+  }
+  updateUrlClearButton();
+  closeInspectionCard();
+}
+
+function updateAdvancedBadge() {
+  const badge = document.getElementById('advanced-active-badge');
+  if (!badge) return;
+  const fields = ['input-clip-start', 'input-clip-end', 'input-custom-title', 'input-referer', 'input-subtitles'];
+  const hasAny = fields.some(id => (document.getElementById(id)?.value || '').trim().length > 0);
+  badge.classList.toggle('hidden', !hasAny);
+}
+
+function resetAdvancedFields() {
+  ['input-clip-start', 'input-clip-end', 'input-custom-title', 'input-referer', 'input-subtitles'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = '';
+  });
+  updateAdvancedBadge();
 }
 
 // ================= URL VALIDATION =================
@@ -218,14 +429,11 @@ function updateBatchLineCount() {
 
 function sanitizeTimestampInput(input) {
   if (!input) return;
-  // Allow only digits and colons
   let val = input.value.replace(/[^0-9:]/g, '');
-  // Limit to at most 2 colons
   const parts = val.split(':');
   if (parts.length > 3) {
     val = parts.slice(0, 3).join(':');
   }
-  // Remove consecutive colons
   val = val.replace(/:{2,}/g, ':');
   input.value = val;
 }
@@ -254,12 +462,32 @@ function onQualityChanged() {
   }
 }
 
+function handlePastedTextIntoSingle(rawText) {
+  const lines = (rawText || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const validLines = lines.filter(isValidMediaUrl);
+  if (lines.length >= 2 && validLines.length >= 2) {
+    setDownloadMode('batch');
+    const area = document.getElementById('input-batch-urls');
+    if (area) {
+      area.value = lines.join('\n');
+      updateBatchLineCount();
+      area.focus();
+    }
+    showToast(`Switched to Batch Mode (${validLines.length} links pasted)`, "info");
+    return true;
+  }
+  return false;
+}
+
 async function pasteFromClipboard() {
   try {
     const text = await navigator.clipboard.readText();
+    if (!text) return;
+    if (handlePastedTextIntoSingle(text)) return;
     const input = document.getElementById('input-url');
-    if (input && text) {
+    if (input) {
       input.value = text.trim();
+      updateUrlClearButton();
     }
   } catch (err) {
     showToast("Please allow clipboard access or use Ctrl+V", "error");
@@ -331,7 +559,7 @@ async function handleDownloadSubmit(event, bypassDuplicateCheck = false) {
 
   const quality = document.getElementById('select-quality')?.value || 'best';
   const format_container = document.getElementById('select-format')?.value || 'mp4';
-  const player_client = document.getElementById('select-player-client')?.value || 'android,web';
+  const player_client = document.getElementById('select-player-client')?.value || 'default';
   const download_playlist = document.getElementById('check-playlist')?.checked ?? false;
   const embed_thumbnail = document.getElementById('check-thumbnail')?.checked ?? true;
   const embed_subtitles = document.getElementById('check-subtitles')?.checked ?? true;
@@ -344,11 +572,11 @@ async function handleDownloadSubmit(event, bypassDuplicateCheck = false) {
 
   const TIME_PATTERN = /^(?:(?:(?:\d{1,2}):)?([0-5]?\d):)?([0-5]?\d)$|^\d+$/;
   if (start_time && !TIME_PATTERN.test(start_time)) {
-    showToast("Invalid Start Time. Must be HH:MM:SS, MM:SS, or seconds (numbers only, e.g. 00:01:30)", "error");
+    showToast("Invalid Start Time. Must be HH:MM:SS, MM:SS, or seconds (e.g. 00:01:30)", "error");
     return;
   }
   if (end_time && !TIME_PATTERN.test(end_time)) {
-    showToast("Invalid End Time. Must be HH:MM:SS, MM:SS, or seconds (numbers only, e.g. 00:04:15)", "error");
+    showToast("Invalid End Time. Must be HH:MM:SS, MM:SS, or seconds (e.g. 00:04:15)", "error");
     return;
   }
   const custom_referer = document.getElementById('input-referer')?.value.trim() || null;
@@ -380,8 +608,8 @@ async function handleDownloadSubmit(event, bypassDuplicateCheck = false) {
   const btnSubmit = document.getElementById('btn-submit');
   const originalText = btnSubmit.innerHTML;
   btnSubmit.disabled = true;
-  btnSubmit.innerHTML = `<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i><span>Adding to Queue...</span>`;
-  if (window.lucide) lucide.createIcons();
+  btnSubmit.innerHTML = `<i data-lucide="loader-2" aria-hidden="true" class="w-4 h-4 animate-spin"></i><span>Adding to Queue...</span>`;
+  if (window.lucide) lucide.createIcons({ root: btnSubmit });
 
   try {
     const res = await fetch('/api/download', {
@@ -395,7 +623,9 @@ async function handleDownloadSubmit(event, bypassDuplicateCheck = false) {
       if (currentMode === 'single') {
         const inp = document.getElementById('input-url');
         if (inp) inp.value = '';
+        updateUrlClearButton();
         closeInspectionCard();
+        resetAdvancedFields();
       } else {
         const area = document.getElementById('input-batch-urls');
         if (area) area.value = '';
@@ -403,7 +633,9 @@ async function handleDownloadSubmit(event, bypassDuplicateCheck = false) {
       }
       const itemWord = data.count === 1 ? 'item' : 'items';
       showToast(`Enqueued ${data.count} ${itemWord} successfully`, "success");
-      appendTerminalLine(`[UI] Queued ${data.count} ${itemWord} successfully.`);
+      if (typeof appendTerminalLine === 'function') {
+        appendTerminalLine(`[UI] Queued ${data.count} ${itemWord} successfully.`);
+      }
     } else {
       showToast("Error adding downloads: " + (data.detail || "Server error"), "error");
     }
@@ -412,7 +644,7 @@ async function handleDownloadSubmit(event, bypassDuplicateCheck = false) {
   } finally {
     btnSubmit.disabled = false;
     btnSubmit.innerHTML = originalText;
-    if (window.lucide) lucide.createIcons();
+    if (window.lucide) lucide.createIcons({ root: btnSubmit });
   }
 }
 
@@ -420,18 +652,19 @@ async function handleDownloadSubmit(event, bypassDuplicateCheck = false) {
 
 async function loadCookiesStatus() {
   try {
-    const res = await fetch('/api/cookies');
+    const res = await fetch('/api/cookies', { cache: 'no-store' });
     const data = await res.json();
 
     const dot = document.getElementById('cookie-status-dot');
     const text = document.getElementById('cookie-status-text');
     const modalBadge = document.getElementById('cookies-modal-badge');
+    const updatedEl = document.getElementById('cookies-modal-updated');
     const servicesContainer = document.getElementById('cookies-detected-container');
     const servicesList = document.getElementById('cookies-detected-services');
 
     if (data.present) {
       if (dot) {
-        dot.classList.remove('bg-rose-500');
+        dot.classList.remove('bg-rose-500', 'bg-slate-400');
         dot.classList.add('bg-emerald-500');
       }
 
@@ -459,6 +692,15 @@ async function loadCookiesStatus() {
         modalBadge.textContent = `Active (${(data.size_bytes / 1024).toFixed(1)} KB, ${domainCount} ${domainWord})`;
       }
 
+      if (updatedEl) {
+        if (data.last_modified) {
+          updatedEl.textContent = `Last updated: ${data.last_modified}`;
+          updatedEl.classList.remove('hidden');
+        } else {
+          updatedEl.classList.add('hidden');
+        }
+      }
+
       const servicesLabel = document.getElementById('cookies-detected-label');
       if (servicesLabel) {
         servicesLabel.textContent = services.length === 1 ? 'Detected Platform:' : 'Detected Platforms:';
@@ -467,8 +709,8 @@ async function loadCookiesStatus() {
       if (servicesContainer && servicesList) {
         if (services.length > 0) {
           servicesContainer.classList.remove('hidden');
-          servicesList.innerHTML = services.map(s => 
-            `<span class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">${s}</span>`
+          servicesList.innerHTML = services.map(s =>
+            `<span class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">${escapeHtml(s)}</span>`
           ).join('');
         } else {
           servicesContainer.classList.add('hidden');
@@ -476,7 +718,7 @@ async function loadCookiesStatus() {
       }
     } else {
       if (dot) {
-        dot.classList.remove('bg-emerald-500');
+        dot.classList.remove('bg-emerald-500', 'bg-slate-400');
         dot.classList.add('bg-rose-500');
       }
       if (text) text.textContent = 'No Cookies (Public Only)';
@@ -486,6 +728,7 @@ async function loadCookiesStatus() {
         modalBadge.className = "font-mono text-rose-500 font-semibold";
         modalBadge.textContent = "No cookies loaded";
       }
+      if (updatedEl) updatedEl.classList.add('hidden');
       if (servicesContainer) {
         servicesContainer.classList.add('hidden');
       }
@@ -496,16 +739,12 @@ async function loadCookiesStatus() {
 }
 
 function openCookiesModal() {
-  const modal = document.getElementById('cookies-modal');
-  if (modal) {
-    modal.classList.remove('hidden');
-    loadCookiesStatus();
-  }
+  openDialog('cookies-modal');
+  loadCookiesStatus();
 }
 
 function closeCookiesModal() {
-  const modal = document.getElementById('cookies-modal');
-  if (modal) modal.classList.add('hidden');
+  closeDialog('cookies-modal');
 }
 
 async function handleSaveCookiesText() {
@@ -538,10 +777,8 @@ async function handleSaveCookiesText() {
   }
 }
 
-async function handleCookieFileUpload(event) {
-  const file = event.target.files?.[0];
+async function uploadCookieFile(file) {
   if (!file) return;
-
   const merge = document.getElementById('cookies-merge-checkbox')?.checked ?? true;
   const formData = new FormData();
   formData.append('file', file);
@@ -563,6 +800,13 @@ async function handleCookieFileUpload(event) {
   } catch (e) {
     showToast("Error uploading cookies: " + e.message, "error");
   }
+}
+
+async function handleCookieFileUpload(event) {
+  const file = event.target.files?.[0];
+  event.target.value = ''; // Allow re-selecting a refreshed cookies.txt with the same filename
+  if (!file) return;
+  await uploadCookieFile(file);
 }
 
 function promptDeleteCookies() {
@@ -591,24 +835,24 @@ function promptDeleteCookies() {
 function promptUpdateCore() {
   showConfirm({
     title: 'Update yt-dlp Engine',
-    message: 'Update yt-dlp core engine to the latest release to counter recent platform anti-bot changes?',
+    message: 'Update yt-dlp core engine and JS challenge solver (yt-dlp-ejs) to the latest release?',
     okText: 'Update Engine',
     okColor: 'emerald',
     onConfirm: async () => {
-      appendTerminalLine("[System] Starting yt-dlp engine upgrade...");
+      if (typeof appendTerminalLine === 'function') appendTerminalLine("[System] Starting yt-dlp engine upgrade...");
       showToast("Starting yt-dlp core upgrade...", "info");
       try {
         const res = await fetch('/api/system/update-ytdlp', { method: 'POST' });
         const data = await res.json();
         if (data.success) {
-          appendTerminalLine("[System] yt-dlp successfully updated to latest version.");
+          if (typeof appendTerminalLine === 'function') appendTerminalLine("[System] yt-dlp successfully updated to latest version.");
           showToast("yt-dlp successfully updated to latest version", "success");
         } else {
-          appendTerminalLine("[System Error] Upgrade finished with warnings or error.");
+          if (typeof appendTerminalLine === 'function') appendTerminalLine("[System Error] Upgrade finished with warnings or error.");
           showToast("Upgrade finished with warnings", "error");
         }
       } catch (e) {
-        appendTerminalLine("[System Error] Could not initiate upgrade: " + e.message);
+        if (typeof appendTerminalLine === 'function') appendTerminalLine("[System Error] Could not initiate upgrade: " + e.message);
         showToast("Upgrade failed: " + e.message, "error");
       }
     }
@@ -634,12 +878,12 @@ async function inspectCurrentUrl() {
   const btnInspect = document.getElementById('btn-inspect');
   if (btnInspect) {
     btnInspect.disabled = true;
-    btnInspect.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i><span>Inspecting...</span>`;
+    btnInspect.innerHTML = `<i data-lucide="loader-2" aria-hidden="true" class="w-3.5 h-3.5 animate-spin"></i><span>Inspecting...</span>`;
     if (window.lucide) lucide.createIcons({ root: btnInspect });
   }
 
   try {
-    const player_client = document.getElementById('select-player-client')?.value || 'android,web';
+    const player_client = document.getElementById('select-player-client')?.value || 'default';
     const res = await fetch('/api/inspect', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -671,14 +915,18 @@ async function inspectCurrentUrl() {
     currentInspectionData = data;
     renderInspectionCard(data);
     showToast("Metadata & streams extracted successfully", "success");
-    appendTerminalLine(`[Inspector] Extracted metadata for: "${data.title}" (${data.formats?.length || 0} stream profiles).`);
+    if (typeof appendTerminalLine === 'function') {
+      appendTerminalLine(`[Inspector] Extracted metadata for: "${data.title}" (${data.formats?.length || 0} stream profiles).`);
+    }
   } catch (err) {
     showToast(err.message, "error");
-    appendTerminalLine(`[Inspector Error] ${err.rawError || err.message}`);
+    if (typeof appendTerminalLine === 'function') {
+      appendTerminalLine(`[Inspector Error] ${err.rawError || err.message}`);
+    }
   } finally {
     if (btnInspect) {
       btnInspect.disabled = false;
-      btnInspect.innerHTML = `<i data-lucide="scan" class="w-3.5 h-3.5"></i><span>Inspect</span>`;
+      btnInspect.innerHTML = `<i data-lucide="scan" id="inspect-icon" aria-hidden="true" class="w-3.5 h-3.5"></i><span id="inspect-text">Inspect</span>`;
       if (window.lucide) lucide.createIcons({ root: btnInspect });
     }
   }
@@ -718,7 +966,6 @@ function renderInspectionCard(data) {
     }
   }
 
-  // Populate format profile pills
   if (formatsContainer) {
     formatsContainer.innerHTML = '';
     if (data.formats && data.formats.length > 0) {
@@ -737,22 +984,20 @@ function renderInspectionCard(data) {
     }
   }
 
-  // Handle Multi-Stream Detection on page
   const multiContainer = document.getElementById('inspect-multi-streams');
   const multiList = document.getElementById('inspect-multi-streams-list');
   if (multiContainer && multiList) {
     if (data.has_multiple_streams && data.detected_streams && data.detected_streams.length > 1) {
       multiContainer.classList.remove('hidden');
       multiList.innerHTML = data.detected_streams.map(s => `
-        <button type="button" onclick="selectDetectedStream('${encodeURIComponent(s.url)}')" class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:border-emerald-500 hover:text-emerald-500 text-slate-800 dark:text-slate-200 text-left transition flex items-center justify-between gap-2 shadow-sm">
+        <button type="button" onclick="selectDetectedStream('${encodeURIComponent(s.url).replace(/'/g, "%27")}')" class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:border-emerald-500 hover:text-emerald-500 text-slate-800 dark:text-slate-200 text-left transition flex items-center justify-between gap-2 shadow-sm">
           <span class="truncate flex items-center space-x-1.5">
-            <i data-lucide="${s.media_type === 'hls' ? 'play-circle' : 'video'}" class="w-3.5 h-3.5 text-emerald-500 flex-shrink-0"></i>
-            <span class="truncate">${s.title}</span>
+            <i data-lucide="${s.media_type === 'hls' ? 'play-circle' : 'video'}" aria-hidden="true" class="w-3.5 h-3.5 text-emerald-500 flex-shrink-0"></i>
+            <span class="truncate">${escapeHtml(s.title)}</span>
           </span>
-          <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 uppercase">${s.media_type}</span>
+          <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 uppercase">${escapeHtml(s.media_type)}</span>
         </button>
       `).join('');
-      if (window.lucide) lucide.createIcons({ root: multiContainer });
     } else {
       multiContainer.classList.add('hidden');
       multiList.innerHTML = '';
@@ -760,13 +1005,16 @@ function renderInspectionCard(data) {
   }
 
   card.classList.remove('hidden');
-  if (window.lucide) lucide.createIcons();
+  if (window.lucide) lucide.createIcons({ root: card });
 }
 
 function selectDetectedStream(encodedUrl) {
   const url = decodeURIComponent(encodedUrl);
   const input = document.getElementById('input-url');
-  if (input) input.value = url;
+  if (input) {
+    input.value = url;
+    updateUrlClearButton();
+  }
   showToast("Selected stream loaded into input", "info");
   inspectCurrentUrl();
 }
@@ -777,20 +1025,16 @@ let currentDeleteFolderTarget = null;
 let cachedCategoriesDetails = [];
 
 function openCreateFolderModal() {
-  const modal = document.getElementById('folder-modal');
   const input = document.getElementById('folder-modal-input');
-  if (modal) {
-    modal.classList.remove('hidden');
-    if (input) {
-      input.value = '';
-      setTimeout(() => input.focus(), 60);
-    }
-  }
+  const counter = document.getElementById('folder-modal-counter');
+  if (input) input.value = '';
+  if (counter) counter.textContent = '0 / 32';
+  openDialog('folder-modal');
+  if (input) setTimeout(() => input.focus(), 40);
 }
 
 function closeFolderModal() {
-  const modal = document.getElementById('folder-modal');
-  if (modal) modal.classList.add('hidden');
+  closeDialog('folder-modal');
 }
 
 async function handleCreateFolderSubmit(e) {
@@ -815,7 +1059,7 @@ async function handleCreateFolderSubmit(e) {
   const origHtml = btn ? btn.innerHTML : '';
   if (btn) {
     btn.disabled = true;
-    btn.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i><span>Creating...</span>`;
+    btn.innerHTML = `<i data-lucide="loader-2" aria-hidden="true" class="w-3.5 h-3.5 animate-spin"></i><span>Creating...</span>`;
     if (window.lucide) lucide.createIcons({ root: btn });
   }
 
@@ -831,7 +1075,10 @@ async function handleCreateFolderSubmit(e) {
       closeFolderModal();
       await loadCategoriesList();
       const catSelect = document.getElementById('select-category');
-      if (catSelect) catSelect.value = data.category;
+      if (catSelect) {
+        catSelect.value = data.category;
+        saveDownloadPreferences();
+      }
       if (typeof loadLibrary === "function") loadLibrary();
     } else {
       showToast(data.detail || "Failed to create folder", "error");
@@ -847,7 +1094,6 @@ async function handleCreateFolderSubmit(e) {
   }
 }
 
-// Backward compatibility alias
 function promptCreateCategory() {
   openCreateFolderModal();
 }
@@ -861,13 +1107,19 @@ async function loadCategoriesList(preserveSelection = true, updatePills = true) 
 
     const select = document.getElementById('select-category');
     if (select) {
-      const currentVal = preserveSelection ? select.value : '';
+      let currentVal = preserveSelection ? select.value : '';
+      if (!currentVal && preserveSelection) {
+        try {
+          const prefs = JSON.parse(localStorage.getItem('viddor_prefs') || '{}');
+          if (prefs.category) currentVal = prefs.category;
+        } catch (_) {}
+      }
       let html = '<option value="">Default (Downloads Root)</option>';
       if (Array.isArray(cachedCategoriesDetails) && cachedCategoriesDetails.length > 0) {
         cachedCategoriesDetails.forEach(d => {
           const count = d.file_count || 0;
-          const label = `${d.name} (${count} ${count === 1 ? 'file' : 'files'})`;
-          html += `<option value="${d.name}">${label}</option>`;
+          const label = `${escapeHtml(d.name)} (${count} ${count === 1 ? 'file' : 'files'})`;
+          html += `<option value="${escapeHtml(d.name)}">${label}</option>`;
         });
       }
       select.innerHTML = html;
@@ -879,21 +1131,21 @@ async function loadCategoriesList(preserveSelection = true, updatePills = true) 
     if (updatePills && typeof renderCategoryPills === 'function' && typeof libraryFiles !== 'undefined' && libraryFiles.length > 0) {
       renderCategoryPills(libraryFiles);
     }
+    if (typeof renderStorageCollections === 'function' && typeof latestStorageInfo !== 'undefined' && latestStorageInfo) {
+      renderStorageCollections(cachedCategoriesDetails, latestStorageInfo.downloads_bytes || 0);
+    }
   } catch (e) {
     console.warn("Could not load categories list:", e);
   }
 }
 
 async function openFolderManagerModal() {
-  const modal = document.getElementById('folder-manager-modal');
-  if (!modal) return;
-  modal.classList.remove('hidden');
+  openDialog('folder-manager-modal');
   await renderFolderManagerList();
 }
 
 function closeFolderManagerModal() {
-  const modal = document.getElementById('folder-manager-modal');
-  if (modal) modal.classList.add('hidden');
+  closeDialog('folder-manager-modal');
 }
 
 async function renderFolderManagerList() {
@@ -902,7 +1154,7 @@ async function renderFolderManagerList() {
 
   listEl.innerHTML = `
     <div class="py-8 flex flex-col items-center justify-center text-slate-400">
-      <i data-lucide="loader-2" class="w-5 h-5 animate-spin mb-2"></i>
+      <i data-lucide="loader-2" aria-hidden="true" class="w-5 h-5 animate-spin mb-2"></i>
       <span class="text-xs">Loading collection folders...</span>
     </div>
   `;
@@ -912,11 +1164,12 @@ async function renderFolderManagerList() {
     const res = await fetch('/api/categories', { cache: 'no-store' });
     const data = await res.json();
     cachedCategoriesDetails = data.details || [];
+    window.cachedCategoriesDetails = cachedCategoriesDetails;
 
     if (!cachedCategoriesDetails || cachedCategoriesDetails.length === 0) {
       listEl.innerHTML = `
         <div class="py-8 px-4 text-center rounded-lg border border-dashed border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/30">
-          <i data-lucide="folder" class="w-8 h-8 text-slate-400 mx-auto mb-2"></i>
+          <i data-lucide="folder" aria-hidden="true" class="w-8 h-8 text-slate-400 mx-auto mb-2"></i>
           <p class="text-xs font-semibold text-slate-700 dark:text-slate-300">No Collection Folders Yet</p>
           <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-1">Create subfolders to automatically route downloads into organized directories.</p>
         </div>
@@ -932,19 +1185,19 @@ async function renderFolderManagerList() {
       const isSelected = selectVal === folder.name;
       const count = folder.file_count || 0;
       const sizeStr = folder.total_size_str || '0 B';
-      const fileBadge = count === 0 
+      const fileBadge = count === 0
         ? `<span class="text-[10px] text-slate-400 font-medium">Empty folder</span>`
-        : `<span class="text-[10px] text-slate-500 dark:text-slate-400 font-medium">${count} ${count === 1 ? 'file' : 'files'} &bull; ${sizeStr}</span>`;
+        : `<span class="text-[10px] text-slate-500 dark:text-slate-400 font-medium">${count} ${count === 1 ? 'file' : 'files'} &bull; ${escapeHtml(sizeStr)}</span>`;
 
       return `
         <div class="p-2.5 rounded-lg border ${isSelected ? 'border-emerald-500/50 bg-emerald-50/40 dark:bg-emerald-950/20' : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40'} flex items-center justify-between transition hover:border-slate-300 dark:hover:border-slate-700">
           <div class="flex items-center space-x-2.5 min-w-0 pr-2">
             <div class="w-7 h-7 rounded bg-emerald-100 dark:bg-emerald-900/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center flex-shrink-0">
-              <i data-lucide="folder" class="w-3.5 h-3.5"></i>
+              <i data-lucide="folder" aria-hidden="true" class="w-3.5 h-3.5"></i>
             </div>
             <div class="min-w-0">
               <div class="text-xs font-semibold text-slate-800 dark:text-white truncate flex items-center space-x-1.5">
-                <span>${folder.name}</span>
+                <span>${escapeHtml(folder.name)}</span>
                 ${isSelected ? '<span class="text-[9px] px-1.5 py-0.2 rounded font-bold uppercase tracking-wider bg-emerald-500 text-white">Active</span>' : ''}
               </div>
               <div class="mt-0.5 truncate">${fileBadge}</div>
@@ -954,8 +1207,8 @@ async function renderFolderManagerList() {
             <button type="button" onclick="selectFolderFromManager('${safeEncoded}')" class="px-2.5 py-1 rounded text-[11px] font-medium ${isSelected ? 'bg-emerald-600 text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-emerald-600 hover:text-white'} transition" title="Select this folder for current download">
               ${isSelected ? 'Selected' : 'Select'}
             </button>
-            <button type="button" onclick="promptDeleteFolder('${safeEncoded}')" class="p-1 rounded text-rose-500 hover:bg-rose-100 dark:hover:bg-rose-950/50 transition" title="Delete folder">
-              <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+            <button type="button" onclick="promptDeleteFolder('${safeEncoded}')" aria-label="Delete folder ${escapeHtml(folder.name)}" class="p-1.5 rounded text-rose-500 hover:bg-rose-100 dark:hover:bg-rose-950/50 transition" title="Delete folder">
+              <i data-lucide="trash-2" aria-hidden="true" class="w-3.5 h-3.5"></i>
             </button>
           </div>
         </div>
@@ -966,7 +1219,7 @@ async function renderFolderManagerList() {
   } catch (err) {
     listEl.innerHTML = `
       <div class="py-4 text-center text-xs text-rose-500 font-medium">
-        Failed to load collection folders: ${err.message}
+        Failed to load collection folders: ${escapeHtml(err.message)}
       </div>
     `;
   }
@@ -977,6 +1230,7 @@ function selectFolderFromManager(encodedOrRaw) {
   const select = document.getElementById('select-category');
   if (select) {
     select.value = folderName;
+    saveDownloadPreferences();
   }
   closeFolderManagerModal();
   showToast(`Selected collection folder: "${folderName}"`, "info");
@@ -1018,9 +1272,7 @@ async function promptDeleteFolder(encodedOrRaw) {
       return;
     }
 
-    // Folder has files: open custom deletion modal with complete file list
     currentDeleteFolderTarget = folderName;
-    const modal = document.getElementById('folder-delete-modal');
     const msgEl = document.getElementById('folder-delete-message');
     const countEl = document.getElementById('folder-delete-count');
     const listEl = document.getElementById('folder-delete-file-list');
@@ -1034,17 +1286,15 @@ async function promptDeleteFolder(encodedOrRaw) {
       listEl.innerHTML = files.map(f => `
         <div class="px-3 py-1.5 flex items-center justify-between text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/40">
           <div class="flex items-center space-x-2 min-w-0 pr-3">
-            <i data-lucide="file-video" class="w-3.5 h-3.5 text-slate-400 flex-shrink-0"></i>
-            <span class="truncate font-mono text-[11px]">${f.name}</span>
+            <i data-lucide="file-video" aria-hidden="true" class="w-3.5 h-3.5 text-slate-400 flex-shrink-0"></i>
+            <span class="truncate font-mono text-[11px]">${escapeHtml(f.name)}</span>
           </div>
-          <span class="text-[11px] font-mono text-slate-400 flex-shrink-0">${f.size_str}</span>
+          <span class="text-[11px] font-mono text-slate-400 flex-shrink-0">${escapeHtml(f.size_str)}</span>
         </div>
       `).join('');
-      if (window.lucide) lucide.createIcons({ root: listEl });
     }
 
-    if (modal) modal.classList.remove('hidden');
-
+    openDialog('folder-delete-modal');
   } catch (err) {
     showToast("Error inspecting folder: " + err.message, "error");
   }
@@ -1052,8 +1302,7 @@ async function promptDeleteFolder(encodedOrRaw) {
 
 function closeFolderDeleteModal() {
   currentDeleteFolderTarget = null;
-  const modal = document.getElementById('folder-delete-modal');
-  if (modal) modal.classList.add('hidden');
+  closeDialog('folder-delete-modal');
 }
 
 async function executeDeleteFolderConfirmed() {
@@ -1063,7 +1312,7 @@ async function executeDeleteFolderConfirmed() {
   const origHtml = btn ? btn.innerHTML : '';
   if (btn) {
     btn.disabled = true;
-    btn.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i><span>Deleting...</span>`;
+    btn.innerHTML = `<i data-lucide="loader-2" aria-hidden="true" class="w-3.5 h-3.5 animate-spin"></i><span>Deleting...</span>`;
     if (window.lucide) lucide.createIcons({ root: btn });
   }
 
@@ -1096,7 +1345,6 @@ function selectInspectedFormat(f, btnElement) {
   const qualitySelect = document.getElementById('select-quality');
   const formatSelect = document.getElementById('select-format');
 
-  // Determine numeric height if video
   let height = null;
   if (f.height) {
     height = parseInt(f.height);
@@ -1153,7 +1401,6 @@ function selectInspectedFormat(f, btnElement) {
     }
   }
 
-  // Adjust container format
   if (formatSelect && f.ext) {
     const extLower = f.ext.toLowerCase();
     for (let opt of formatSelect.options) {
@@ -1164,7 +1411,6 @@ function selectInspectedFormat(f, btnElement) {
     }
   }
 
-  // Visually highlight active format pill
   const allPills = document.querySelectorAll('#inspect-formats-pills button');
   allPills.forEach(p => {
     p.classList.remove('border-emerald-500', 'bg-emerald-500/15', 'dark:bg-emerald-500/25', 'text-emerald-700', 'dark:text-emerald-300', 'ring-1', 'ring-emerald-500');
@@ -1188,22 +1434,17 @@ function closeInspectionCard() {
 // ================= BOOKMARKLET & DEEP-LINK INGESTION =================
 
 function openBookmarkletModal() {
-  const modal = document.getElementById('bookmarklet-modal');
-  if (modal) {
-    const btn = document.getElementById('bookmarklet-button');
-    if (btn) {
-      const origin = window.location.origin;
-      const code = `javascript:(function(){try{var v=document.querySelector('video source[src]')||document.querySelector('video[src]')||document.querySelector('iframe[src*="embed"], iframe[src*="player"], iframe[src*="stream"], iframe[src*="vidnest"]');var s=v?(v.currentSrc||v.src||v.getAttribute('src')):'';var p=window.location.href;var t=(s&&(s.indexOf('http://')===0||s.indexOf('https://')===0))?s:p;var r=(t!==p)?'&ref='+encodeURIComponent(p):'';var trks=Array.from(document.querySelectorAll('video track[src]')).map(function(k){return k.src}).filter(Boolean);var subQ=trks.length?'&subs='+encodeURIComponent(trks.join(',')):'';var tEl=document.querySelector('h1')||document.querySelector('[aria-label*="Video Player"]');var tStr=tEl?(tEl.innerText||tEl.getAttribute('aria-label')||''):document.title;tStr=tStr.replace(/^Video Player\\s*-\\s*/i,'').replace(/\\s*-\\s*(?:Cineby|VidNest).*$/i,'').trim();var titQ=tStr?'&title='+encodeURIComponent(tStr):'';window.open('${origin}/?url='+encodeURIComponent(t)+r+subQ+titQ,'_blank');}catch(e){window.open('${origin}/?url='+encodeURIComponent(window.location.href),'_blank');}})();`;
-      btn.setAttribute('href', code);
-    }
-    modal.classList.remove('hidden');
-    if (window.lucide) lucide.createIcons();
+  const btn = document.getElementById('bookmarklet-button');
+  if (btn) {
+    const origin = window.location.origin;
+    const code = `javascript:(function(){try{var v=document.querySelector('video source[src]')||document.querySelector('video[src]')||document.querySelector('iframe[src*="embed"], iframe[src*="player"], iframe[src*="stream"], iframe[src*="vidnest"]');var s=v?(v.currentSrc||v.src||v.getAttribute('src')):'';var p=window.location.href;var t=(s&&(s.indexOf('http://')===0||s.indexOf('https://')===0))?s:p;var r=(t!==p)?'&ref='+encodeURIComponent(p):'';var trks=Array.from(document.querySelectorAll('video track[src]')).map(function(k){return k.src}).filter(Boolean);var subQ=trks.length?'&subs='+encodeURIComponent(trks.join(',')):'';var tEl=document.querySelector('h1')||document.querySelector('[aria-label*="Video Player"]');var tStr=tEl?(tEl.innerText||tEl.getAttribute('aria-label')||''):document.title;tStr=tStr.replace(/^Video Player\\s*-\\s*/i,'').replace(/\\s*-\\s*(?:Cineby|VidNest).*$/i,'').trim();var titQ=tStr?'&title='+encodeURIComponent(tStr):'';window.open('${origin}/?url='+encodeURIComponent(t)+r+subQ+titQ,'_blank');}catch(e){window.open('${origin}/?url='+encodeURIComponent(window.location.href),'_blank');}})();`;
+    btn.setAttribute('href', code);
   }
+  openDialog('bookmarklet-modal');
 }
 
 function closeBookmarkletModal() {
-  const modal = document.getElementById('bookmarklet-modal');
-  if (modal) modal.classList.add('hidden');
+  closeDialog('bookmarklet-modal');
 }
 
 async function copyToClipboard(text, successMsg = "Copied to clipboard!") {
@@ -1234,7 +1475,7 @@ async function copyToClipboard(text, successMsg = "Copied to clipboard!") {
     showToast(successMsg, "success");
   } else {
     try {
-      window.prompt("Press Ctrl+C to copy script link:", text);
+      window.prompt("Press Ctrl+C to copy:", text);
     } catch (_) {
       showToast("Copy failed: " + text, "error");
     }
@@ -1302,10 +1543,10 @@ function handleDeepLinkQuery() {
     if (inputTitle) inputTitle.value = safeDecode(titleUrl);
   }
 
-  // Automatically reveal the advanced panel if subtitles, referer, or custom title are populated
   if (refUrl || subsUrl || titleUrl) {
     const adv = document.getElementById('details-advanced');
     if (adv) adv.open = true;
+    updateAdvancedBadge();
   }
 
   if (targetUrl) {
@@ -1313,9 +1554,9 @@ function handleDeepLinkQuery() {
     const input = document.getElementById('input-url');
     if (input) {
       input.value = safeDecode(targetUrl);
-      showToast("Link ingested from browser bookmarklet", "info");
+      updateUrlClearButton();
+      showToast("Link ingested from browser sniffer", "info");
 
-      // Clean query string from browser address bar immediately so subsequent reloads don't re-ingest!
       try {
         const cleanUrl = window.location.pathname + window.location.hash;
         window.history.replaceState({}, document.title, cleanUrl);
@@ -1323,7 +1564,6 @@ function handleDeepLinkQuery() {
         console.warn("Could not clean url query param:", e);
       }
 
-      // Auto-trigger inspection for instant preview
       setTimeout(() => {
         inspectCurrentUrl();
       }, 350);
@@ -1336,22 +1576,89 @@ function handleDeepLinkQuery() {
 document.addEventListener("DOMContentLoaded", () => {
   initTheme();
   onQualityChanged();
+  loadDownloadPreferences();
+  initDialogLightDismissFallback();
+
+  // Native <dialog> close event cleanup hooks (covers Esc dismissal automatically)
+  const confirmModal = document.getElementById('confirm-modal');
+  if (confirmModal) {
+    confirmModal.addEventListener('close', () => finalizeConfirmResolution(false));
+  }
+  const folderDeleteModal = document.getElementById('folder-delete-modal');
+  if (folderDeleteModal) {
+    folderDeleteModal.addEventListener('close', () => { currentDeleteFolderTarget = null; });
+  }
+  const folderModal = document.getElementById('folder-modal');
+  if (folderModal) {
+    folderModal.addEventListener('close', () => {
+      const counter = document.getElementById('folder-modal-counter');
+      if (counter) counter.textContent = '0 / 32';
+    });
+  }
+
+  // Cookies dropzone drag & drop support
+  const dropzone = document.getElementById('cookies-dropzone');
+  if (dropzone) {
+    ['dragenter', 'dragover'].forEach(ev => {
+      dropzone.addEventListener(ev, (e) => {
+        e.preventDefault();
+        dropzone.classList.add('border-emerald-500', 'bg-emerald-50/40', 'dark:bg-emerald-950/20');
+      });
+    });
+    ['dragleave', 'drop'].forEach(ev => {
+      dropzone.addEventListener(ev, (e) => {
+        e.preventDefault();
+        dropzone.classList.remove('border-emerald-500', 'bg-emerald-50/40', 'dark:bg-emerald-950/20');
+      });
+    });
+    dropzone.addEventListener('drop', (e) => {
+      const file = e.dataTransfer?.files?.[0];
+      if (file) uploadCookieFile(file);
+    });
+  }
+
   initTerminalWebSocket();
   initStatusWebSocket();
   loadCookiesStatus();
-  loadLibrary();
-  loadStorage();
+  if (typeof loadLibrary === 'function') loadLibrary();
+  if (typeof loadStorage === 'function') loadStorage();
   loadCategoriesList();
+
+  // Restore active tab from URL hash if present
+  const initialHash = window.location.hash.replace('#', '');
+  if (initialHash && TAB_TITLES[initialHash]) {
+    switchTab(initialHash, false);
+  } else {
+    updateGlobalTitleBadge();
+  }
+  window.addEventListener('hashchange', () => {
+    const h = window.location.hash.replace('#', '');
+    if (h && TAB_TITLES[h] && h !== activeTabName) {
+      switchTab(h, false);
+    }
+  });
+
   handleDeepLinkQuery();
 
   const inputUrl = document.getElementById('input-url');
   if (inputUrl) {
     inputUrl.addEventListener('input', () => {
+      updateUrlClearButton();
       if (currentInspectionData && inputUrl.value.trim() !== currentInspectionData.url) {
         closeInspectionCard();
       }
     });
+    inputUrl.addEventListener('paste', (e) => {
+      const pasted = e.clipboardData?.getData('text');
+      if (pasted && handlePastedTextIntoSingle(pasted)) {
+        e.preventDefault();
+      }
+    });
+    updateUrlClearButton();
   }
 
-  setInterval(loadStorage, 30000);
+  updateAdvancedBadge();
+  if (typeof loadStorage === 'function') {
+    setInterval(loadStorage, 30000);
+  }
 });

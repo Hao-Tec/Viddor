@@ -3,12 +3,26 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Viddor - Universal Video Downloader</title>
+  <meta name="color-scheme" content="dark light">
+  <title>Downloader | Viddor</title>
+  <!-- Synchronous theme hydration to prevent light-mode flash on reload -->
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('viddor-theme');
+        if (saved === 'light') {
+          document.documentElement.classList.remove('dark');
+        } else {
+          document.documentElement.classList.add('dark');
+        }
+      } catch (e) {}
+    })();
+  </script>
   <!-- Local Vendor Scripts (Offline & Independent) -->
   <script src="/vendor/tailwind.min.js"></script>
   <script src="/vendor/lucide.min.js"></script>
   <!-- Custom CSS -->
-  <link rel="stylesheet" href="/css/styles.css?v=2.3">
+  <link rel="stylesheet" href="/css/styles.css?v=2.5">
   <script>
     tailwind.config = {
       darkMode: 'class',
@@ -28,94 +42,96 @@
 </head>
 <body class="min-h-screen flex flex-col antialiased">
 
-  <!-- Top Navbar (Fixed & Unscrollable) -->
+  <a href="#main-content" class="skip-link visually-hidden">Skip to content</a>
+
+  <!-- Top Navbar (Fixed) -->
   <header class="fixed top-0 left-0 right-0 z-40 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md transition-colors select-none">
     <div class="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
       <!-- Logo -->
-      <div class="flex items-center space-x-2.5 cursor-pointer" onclick="switchTab('downloader')">
+      <button type="button" onclick="switchTab('downloader')" aria-label="Viddor Home" class="flex items-center space-x-2.5 text-left rounded-lg p-1 -ml-1">
         <div class="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-emerald-600 text-white flex items-center justify-center shadow-sm">
-          <i data-lucide="download-cloud" class="w-4 h-4 sm:w-5 sm:h-5"></i>
+          <i data-lucide="download-cloud" aria-hidden="true" class="w-4 h-4 sm:w-5 sm:h-5"></i>
         </div>
         <div class="flex items-baseline space-x-1.5 sm:space-x-2">
           <span class="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white">VIDDOR</span>
           <span class="hidden sm:inline-block text-[10px] sm:text-xs px-1.5 sm:px-2 py-0.5 rounded font-mono bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-300 dark:border-slate-700">v2.0</span>
         </div>
-      </div>
+      </button>
 
       <!-- Navigation Tabs (Desktop) -->
-      <nav class="hidden md:flex items-center space-x-1 bg-slate-100 dark:bg-slate-800/80 p-1 rounded-lg border border-slate-200 dark:border-slate-700">
-        <button id="nav-downloader" onclick="switchTab('downloader')" class="nav-tab active px-3.5 py-1.5 rounded-md text-xs font-semibold flex items-center space-x-2 focus:outline-none">
-          <i data-lucide="play-circle" class="w-4 h-4 text-emerald-600 dark:text-emerald-400"></i>
+      <nav aria-label="Primary" class="hidden md:flex items-center space-x-1 bg-slate-100 dark:bg-slate-800/80 p-1 rounded-lg border border-slate-200 dark:border-slate-700">
+        <button type="button" id="nav-downloader" onclick="switchTab('downloader')" aria-current="page" class="nav-tab active px-3.5 py-1.5 rounded-md text-xs font-semibold flex items-center space-x-2">
+          <i data-lucide="play-circle" aria-hidden="true" class="w-4 h-4 text-emerald-600 dark:text-emerald-400"></i>
           <span>Downloader</span>
         </button>
-        <button id="nav-library" onclick="switchTab('library')" class="nav-tab px-3.5 py-1.5 rounded-md text-xs font-semibold flex items-center space-x-2 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white focus:outline-none">
-          <i data-lucide="film" class="w-4 h-4"></i>
+        <button type="button" id="nav-library" onclick="switchTab('library')" class="nav-tab px-3.5 py-1.5 rounded-md text-xs font-semibold flex items-center space-x-2 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white">
+          <i data-lucide="film" aria-hidden="true" class="w-4 h-4"></i>
           <span>Downloads</span>
           <span id="badge-library-count" class="hidden text-[11px] bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 px-1.5 py-0.2 rounded-full">0</span>
         </button>
-        <button id="nav-queue" onclick="switchTab('queue')" class="nav-tab px-3.5 py-1.5 rounded-md text-xs font-semibold flex items-center space-x-2 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white focus:outline-none">
-          <i data-lucide="list-ordered" class="w-4 h-4"></i>
+        <button type="button" id="nav-queue" onclick="switchTab('queue')" class="nav-tab px-3.5 py-1.5 rounded-md text-xs font-semibold flex items-center space-x-2 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white">
+          <i data-lucide="list-ordered" aria-hidden="true" class="w-4 h-4"></i>
           <span>Queue</span>
           <span id="badge-queue-count" class="hidden text-[11px] bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 px-1.5 py-0.2 rounded-full font-mono">0</span>
         </button>
-        <button id="nav-storage" onclick="switchTab('storage')" class="nav-tab px-3.5 py-1.5 rounded-md text-xs font-semibold flex items-center space-x-2 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white focus:outline-none">
-          <i data-lucide="hard-drive" class="w-4 h-4"></i>
+        <button type="button" id="nav-storage" onclick="switchTab('storage')" class="nav-tab px-3.5 py-1.5 rounded-md text-xs font-semibold flex items-center space-x-2 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white">
+          <i data-lucide="hard-drive" aria-hidden="true" class="w-4 h-4"></i>
           <span>Storage</span>
         </button>
       </nav>
 
       <!-- Action Buttons -->
       <div class="flex items-center space-x-1.5 sm:space-x-2">
-        <!-- Browser Bookmarklet Button -->
-        <button onclick="openBookmarkletModal()" id="btn-bookmarklet" title="Browser Bookmarklet (1-Click Ingestion)" class="p-1.5 sm:p-2 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 transition">
-          <i data-lucide="bookmark" class="w-4 h-4"></i>
+        <!-- Browser Grabbers & Sniffer Button -->
+        <button type="button" onclick="openBookmarkletModal()" id="btn-bookmarklet" aria-label="Browser Stream Grabbers and Sniffer" title="Browser Stream Grabbers & Sniffer (1-Click Ingestion)" class="min-w-[34px] min-h-[34px] p-1.5 sm:p-2 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 transition flex items-center justify-center">
+          <i data-lucide="bookmark" aria-hidden="true" class="w-4 h-4"></i>
         </button>
 
         <!-- Platform Cookies Status Button -->
-        <button onclick="openCookiesModal()" id="btn-cookies-status" title="Authentication Cookies" class="flex items-center space-x-1.5 sm:space-x-2 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700/80 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 transition-colors">
-          <span id="cookie-status-dot" class="w-2 h-2 rounded-full bg-rose-500 flex-shrink-0"></span>
-          <span id="cookie-status-text" class="hidden sm:inline">Cookies: None</span>
+        <button type="button" onclick="openCookiesModal()" id="btn-cookies-status" title="Authentication & Session Cookies" class="min-h-[34px] flex items-center space-x-1.5 sm:space-x-2 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700/80 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 transition-colors">
+          <span id="cookie-status-dot" class="w-2 h-2 rounded-full bg-slate-400 flex-shrink-0"></span>
+          <span id="cookie-status-text" class="hidden sm:inline">Checking cookies...</span>
           <span id="cookie-status-short" class="sm:hidden text-[11px]">Cookies</span>
         </button>
 
         <!-- Theme Toggle (Dark / Light) -->
-        <button onclick="toggleTheme()" id="theme-toggle-btn" title="Toggle Theme" class="p-1.5 sm:p-2 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 transition">
-          <i data-lucide="sun" class="w-4 h-4 hidden dark:block"></i>
-          <i data-lucide="moon" class="w-4 h-4 block dark:hidden"></i>
+        <button type="button" onclick="toggleTheme()" id="theme-toggle-btn" aria-label="Toggle light or dark theme" title="Toggle Theme" class="min-w-[34px] min-h-[34px] p-1.5 sm:p-2 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 transition flex items-center justify-center">
+          <i data-lucide="sun" aria-hidden="true" class="w-4 h-4 hidden dark:block"></i>
+          <i data-lucide="moon" aria-hidden="true" class="w-4 h-4 block dark:hidden"></i>
         </button>
 
         <!-- Update Core (yt-dlp) Button -->
-        <button onclick="promptUpdateCore()" title="Update yt-dlp core engine" class="p-1.5 sm:p-2 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 transition">
-          <i data-lucide="refresh-cw" class="w-4 h-4"></i>
+        <button type="button" onclick="promptUpdateCore()" aria-label="Update yt-dlp core engine" title="Update yt-dlp core engine" class="min-w-[34px] min-h-[34px] p-1.5 sm:p-2 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 transition flex items-center justify-center">
+          <i data-lucide="refresh-cw" aria-hidden="true" class="w-4 h-4"></i>
         </button>
       </div>
     </div>
   </header>
 
-  <!-- Mobile Bottom Navigation Bar (Pixel-Perfect Native App Feel) -->
-  <nav class="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 flex items-center justify-around py-1.5 px-2 safe-bottom shadow-lg">
-    <button id="mobile-nav-downloader" onclick="switchTab('downloader')" class="mobile-nav-tab active flex flex-col items-center justify-center py-1 px-3 rounded-lg text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 focus:outline-none">
-      <i data-lucide="play-circle" class="w-5 h-5 mb-0.5"></i>
-      <span>Download</span>
+  <!-- Mobile Bottom Navigation Bar -->
+  <nav aria-label="Mobile" class="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 flex items-center justify-around py-1.5 px-2 safe-bottom shadow-lg">
+    <button type="button" id="mobile-nav-downloader" onclick="switchTab('downloader')" aria-current="page" class="mobile-nav-tab active flex flex-col items-center justify-center py-1 px-3 rounded-lg text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+      <i data-lucide="play-circle" aria-hidden="true" class="w-5 h-5 mb-0.5"></i>
+      <span>Downloader</span>
     </button>
-    <button id="mobile-nav-library" onclick="switchTab('library')" class="mobile-nav-tab flex flex-col items-center justify-center py-1 px-3 rounded-lg text-[10px] font-semibold text-slate-500 dark:text-slate-400 focus:outline-none relative">
-      <i data-lucide="film" class="w-5 h-5 mb-0.5"></i>
+    <button type="button" id="mobile-nav-library" onclick="switchTab('library')" class="mobile-nav-tab flex flex-col items-center justify-center py-1 px-3 rounded-lg text-[10px] font-semibold text-slate-500 dark:text-slate-400 relative">
+      <i data-lucide="film" aria-hidden="true" class="w-5 h-5 mb-0.5"></i>
       <span>Downloads</span>
       <span id="badge-mobile-library" class="hidden absolute top-0.5 right-2 w-2 h-2 rounded-full bg-emerald-500"></span>
     </button>
-    <button id="mobile-nav-queue" onclick="switchTab('queue')" class="mobile-nav-tab flex flex-col items-center justify-center py-1 px-3 rounded-lg text-[10px] font-semibold text-slate-500 dark:text-slate-400 focus:outline-none relative">
-      <i data-lucide="list-ordered" class="w-5 h-5 mb-0.5"></i>
+    <button type="button" id="mobile-nav-queue" onclick="switchTab('queue')" class="mobile-nav-tab flex flex-col items-center justify-center py-1 px-3 rounded-lg text-[10px] font-semibold text-slate-500 dark:text-slate-400 relative">
+      <i data-lucide="list-ordered" aria-hidden="true" class="w-5 h-5 mb-0.5"></i>
       <span>Queue</span>
       <span id="badge-mobile-queue" class="hidden absolute top-0.5 right-2 w-2 h-2 rounded-full bg-emerald-500"></span>
     </button>
-    <button id="mobile-nav-storage" onclick="switchTab('storage')" class="mobile-nav-tab flex flex-col items-center justify-center py-1 px-3 rounded-lg text-[10px] font-semibold text-slate-500 dark:text-slate-400 focus:outline-none">
-      <i data-lucide="hard-drive" class="w-5 h-5 mb-0.5"></i>
+    <button type="button" id="mobile-nav-storage" onclick="switchTab('storage')" class="mobile-nav-tab flex flex-col items-center justify-center py-1 px-3 rounded-lg text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+      <i data-lucide="hard-drive" aria-hidden="true" class="w-5 h-5 mb-0.5"></i>
       <span>Storage</span>
     </button>
   </nav>
 
   <!-- Main Container -->
-  <main class="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 pt-20 sm:pt-20 pb-24 md:pb-8">
+  <main id="main-content" tabindex="-1" class="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 pt-20 sm:pt-20 pb-24 md:pb-8 focus:outline-none">
 
     <!-- ==================== TAB 1: DOWNLOADER ==================== -->
     <section id="tab-downloader" class="tab-content active space-y-6">
@@ -123,41 +139,42 @@
       <div class="v-card p-4 sm:p-6 shadow-sm">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-slate-200 dark:border-slate-800 gap-3">
           <div>
-            <h2 class="text-base font-semibold text-slate-900 dark:text-white flex items-center space-x-2">
-              <i data-lucide="download" class="w-4 h-4 text-emerald-600 dark:text-emerald-400"></i>
+            <h1 class="text-base font-semibold text-slate-900 dark:text-white flex items-center space-x-2">
+              <i data-lucide="download" aria-hidden="true" class="w-4 h-4 text-emerald-600 dark:text-emerald-400"></i>
               <span>Universal Downloader</span>
-            </h2>
+            </h1>
             <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Supports 1,000+ video & streaming sites, HLS/MPEG-TS manifests, direct media files, and BitTorrent magnets via aria2c</p>
           </div>
 
           <!-- Single vs Batch Toggle -->
-          <div class="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-lg border border-slate-200 dark:border-slate-700">
-            <button id="mode-single" onclick="setDownloadMode('single')" class="px-3 py-1.5 rounded text-xs font-semibold bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm transition">
+          <div class="flex items-center self-start sm:self-auto bg-slate-100 dark:bg-slate-800 p-1 rounded-lg border border-slate-200 dark:border-slate-700">
+            <button type="button" id="mode-single" onclick="setDownloadMode('single')" class="px-3 py-1.5 rounded text-xs font-semibold bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm transition">
               Single Link
             </button>
-            <button id="mode-batch" onclick="setDownloadMode('batch')" class="px-3 py-1.5 rounded text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition flex items-center space-x-1">
-              <i data-lucide="layers" class="w-3.5 h-3.5"></i>
+            <button type="button" id="mode-batch" onclick="setDownloadMode('batch')" class="px-3 py-1.5 rounded text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition flex items-center space-x-1">
+              <i data-lucide="layers" aria-hidden="true" class="w-3.5 h-3.5"></i>
               <span>Batch Mode</span>
             </button>
           </div>
         </div>
 
         <form id="download-form" onsubmit="handleDownloadSubmit(event)" class="mt-5 space-y-4">
-          <!-- Single Link Input -->
+          <!-- Single Link Input (Non-overlapping flex input group) -->
           <div id="container-single-input">
-            <label class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Media URL / Magnet</label>
-            <div class="relative flex items-center">
-              <input type="text" id="input-url" placeholder="Paste video link or magnet: (YouTube, TikTok, HLS .m3u8, or BitTorrent magnet:...)" class="w-full bg-slate-50 dark:bg-slate-800/80 border border-slate-300 dark:border-slate-700 rounded-lg pl-4 pr-36 py-2.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/50 focus:border-emerald-500 transition font-sans">
-              <div class="absolute right-2 flex items-center space-x-1.5">
-                <button type="button" onclick="inspectCurrentUrl()" id="btn-inspect" title="Inspect metadata, duration and stream codecs" class="px-2.5 py-1 text-xs bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/80 text-emerald-700 dark:text-emerald-300 rounded border border-emerald-300 dark:border-emerald-700 transition flex items-center space-x-1">
-                  <i data-lucide="scan" id="inspect-icon" class="w-3.5 h-3.5"></i>
-                  <span id="inspect-text">Inspect</span>
-                </button>
-                <button type="button" onclick="pasteFromClipboard()" class="px-2.5 py-1 text-xs bg-white dark:bg-slate-700 hover:bg-slate-100 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-300 rounded border border-slate-300 dark:border-slate-600 transition flex items-center space-x-1">
-                  <i data-lucide="clipboard" class="w-3.5 h-3.5"></i>
-                  <span>Paste</span>
-                </button>
-              </div>
+            <label for="input-url" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Media URL / Magnet</label>
+            <div class="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800/80 border border-slate-300 dark:border-slate-700 rounded-lg pl-3.5 pr-2 py-1.5 focus-within:ring-2 focus-within:ring-emerald-500/50 focus-within:border-emerald-500 transition">
+              <input type="text" id="input-url" autocomplete="off" spellcheck="false" placeholder="Paste video link or magnet: (YouTube, TikTok, HLS .m3u8, or magnet:...)" class="flex-1 min-w-0 bg-transparent border-0 py-1 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none font-sans">
+              <button type="button" id="btn-clear-url" onclick="clearUrlInput()" aria-label="Clear URL" title="Clear URL" class="hidden p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition flex-shrink-0">
+                <i data-lucide="x" aria-hidden="true" class="w-3.5 h-3.5"></i>
+              </button>
+              <button type="button" onclick="inspectCurrentUrl()" id="btn-inspect" title="Inspect metadata, duration and stream codecs" class="px-2.5 py-1 text-xs bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/80 text-emerald-700 dark:text-emerald-300 rounded border border-emerald-300 dark:border-emerald-700 transition flex items-center space-x-1 flex-shrink-0">
+                <i data-lucide="scan" id="inspect-icon" aria-hidden="true" class="w-3.5 h-3.5"></i>
+                <span id="inspect-text">Inspect</span>
+              </button>
+              <button type="button" onclick="pasteFromClipboard()" title="Paste from clipboard" class="px-2.5 py-1 text-xs bg-white dark:bg-slate-700 hover:bg-slate-100 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-300 rounded border border-slate-300 dark:border-slate-600 transition flex items-center space-x-1 flex-shrink-0">
+                <i data-lucide="clipboard" aria-hidden="true" class="w-3.5 h-3.5"></i>
+                <span class="hidden sm:inline">Paste</span>
+              </button>
             </div>
           </div>
 
@@ -165,19 +182,19 @@
           <div id="container-inspection" class="hidden rounded-xl border border-emerald-500/30 bg-emerald-500/5 dark:bg-emerald-950/20 p-4 transition-all">
             <div class="flex flex-col sm:flex-row gap-4 items-start">
               <div id="inspect-thumb-wrapper" class="relative w-full sm:w-44 aspect-video rounded-lg overflow-hidden bg-slate-800 flex-shrink-0 border border-slate-200 dark:border-slate-700">
-                <img id="inspect-thumb" src="" alt="Thumbnail" class="w-full h-full object-cover">
+                <img id="inspect-thumb" src="" alt="Preview thumbnail" class="w-full h-full object-cover">
                 <span id="inspect-duration" class="absolute bottom-1 right-1 text-[10px] font-mono bg-black/80 text-white px-1.5 py-0.5 rounded"></span>
               </div>
               <div class="flex-1 min-w-0">
                 <div class="flex items-start justify-between gap-2">
-                  <h3 id="inspect-title" class="text-sm font-semibold text-slate-900 dark:text-white line-clamp-2"></h3>
-                  <button type="button" onclick="closeInspectionCard()" class="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1">
-                    <i data-lucide="x" class="w-4 h-4"></i>
+                  <h2 id="inspect-title" class="text-sm font-semibold text-slate-900 dark:text-white line-clamp-2"></h2>
+                  <button type="button" onclick="closeInspectionCard()" aria-label="Close inspection preview" class="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1">
+                    <i data-lucide="x" aria-hidden="true" class="w-4 h-4"></i>
                   </button>
                 </div>
                 <div class="flex flex-wrap items-center gap-2 mt-1.5 text-xs text-slate-500 dark:text-slate-400">
                   <span id="inspect-uploader" class="font-medium text-slate-700 dark:text-slate-300"></span>
-                  <span class="text-slate-300 dark:text-slate-600">•</span>
+                  <span class="text-slate-300 dark:text-slate-600" aria-hidden="true">&bull;</span>
                   <span id="inspect-extractor" class="uppercase font-mono text-[10px] bg-slate-200 dark:bg-slate-800 px-1.5 py-0.5 rounded"></span>
                   <span id="inspect-playlist-badge" class="hidden uppercase font-mono text-[10px] bg-amber-500/20 text-amber-600 dark:text-amber-400 px-1.5 py-0.5 rounded"></span>
                 </div>
@@ -189,7 +206,7 @@
                 <!-- Multi-Video Streams on Page Section -->
                 <div id="inspect-multi-streams" class="hidden mt-3 pt-3 border-t border-emerald-500/20">
                   <span class="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 flex items-center space-x-1 mb-1.5">
-                    <i data-lucide="layers" class="w-3.5 h-3.5"></i>
+                    <i data-lucide="layers" aria-hidden="true" class="w-3.5 h-3.5"></i>
                     <span>Multiple Media Streams Detected on Page:</span>
                   </span>
                   <div id="inspect-multi-streams-list" class="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-36 overflow-y-auto pr-1"></div>
@@ -201,7 +218,7 @@
           <!-- Batch Links Input -->
           <div id="container-batch-input" class="hidden">
             <div class="flex justify-between items-center mb-1.5">
-              <label class="block text-xs font-medium text-slate-700 dark:text-slate-300">Batch Links (One URL per line)</label>
+              <label for="input-batch-urls" class="block text-xs font-medium text-slate-700 dark:text-slate-300">Batch Links (One URL per line)</label>
               <span id="batch-line-count" class="text-xs text-emerald-600 dark:text-emerald-400 font-mono">0 URLs</span>
             </div>
             <textarea id="input-batch-urls" rows="5" placeholder="https://www.youtube.com/watch?v=video1&#10;https://www.youtube.com/watch?v=video2" oninput="updateBatchLineCount()" class="w-full bg-slate-50 dark:bg-slate-800/80 border border-slate-300 dark:border-slate-700 rounded-lg p-3 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/50 focus:border-emerald-500 transition font-mono"></textarea>
@@ -211,8 +228,8 @@
           <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2">
             <!-- Quality Selection -->
             <div>
-              <label class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Quality</label>
-              <select id="select-quality" onchange="onQualityChanged()" class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500">
+              <label for="select-quality" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Quality</label>
+              <select id="select-quality" onchange="onQualityChanged(); saveDownloadPreferences();" class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500">
                 <option value="best" selected>Best Available (Maximum Quality)</option>
                 <option value="2160">4K Ultra HD (2160p)</option>
                 <option value="1440">2K Quad HD (1440p)</option>
@@ -228,16 +245,16 @@
 
             <!-- Container Format (Auto-adjusts based on Quality) -->
             <div>
-              <label class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Container Format</label>
-              <select id="select-format" class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500">
+              <label for="select-format" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Container Format</label>
+              <select id="select-format" onchange="saveDownloadPreferences()" class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500">
                 <!-- Dynamically populated via JS -->
               </select>
             </div>
 
             <!-- YouTube Anti-Bot Client Fallback -->
             <div>
-              <label class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Extractor Client</label>
-              <select id="select-player-client" class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500">
+              <label for="select-player-client" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Extractor Client</label>
+              <select id="select-player-client" onchange="saveDownloadPreferences()" class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500">
                 <option value="default" selected>Auto / Smart Fallback (Recommended)</option>
                 <option value="android,web,ios">Android + Web + iOS</option>
                 <option value="web">Standard Web</option>
@@ -252,16 +269,16 @@
                 <label for="select-category" class="block text-xs font-medium text-slate-700 dark:text-slate-300">Subfolder / Collection</label>
                 <div class="flex items-center space-x-2.5">
                   <button type="button" onclick="openFolderManagerModal()" class="text-[11px] font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 hover:underline flex items-center space-x-1" title="Manage folders and view contents">
-                    <i data-lucide="folder-cog" class="w-3 h-3"></i>
+                    <i data-lucide="folder-cog" aria-hidden="true" class="w-3 h-3"></i>
                     <span>Manage</span>
                   </button>
                   <button type="button" onclick="openCreateFolderModal()" class="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline flex items-center space-x-1" title="Create new subfolder on disk">
-                    <i data-lucide="folder-plus" class="w-3 h-3"></i>
+                    <i data-lucide="folder-plus" aria-hidden="true" class="w-3 h-3"></i>
                     <span>+ Folder</span>
                   </button>
                 </div>
               </div>
-              <select id="select-category" class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500 font-sans">
+              <select id="select-category" onchange="saveDownloadPreferences()" class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500 font-sans">
                 <option value="">Default (Downloads Root)</option>
               </select>
             </div>
@@ -271,40 +288,40 @@
           <div class="pt-2 flex flex-wrap items-center gap-4 sm:gap-6 border-t border-slate-200 dark:border-slate-800">
             <!-- Turbo Multi-Connection Switch -->
             <label class="flex items-center space-x-2 text-xs font-semibold text-emerald-600 dark:text-emerald-400 cursor-pointer" title="Enable 16 parallel socket connections via aria2c for maximum speed">
-              <input type="checkbox" id="check-turbo" class="rounded bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-0">
+              <input type="checkbox" id="check-turbo" onchange="saveDownloadPreferences()" class="rounded bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-0">
               <span class="flex items-center space-x-1">
-                <i data-lucide="zap" class="w-3.5 h-3.5"></i>
+                <i data-lucide="zap" aria-hidden="true" class="w-3.5 h-3.5"></i>
                 <span>Turbo Download (aria2c 16x)</span>
               </span>
             </label>
 
             <!-- SponsorBlock Switch -->
             <label class="flex items-center space-x-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer" title="Automatically strip sponsor segments, self-promos, and intros via SponsorBlock API">
-              <input type="checkbox" id="check-sponsorblock" class="rounded bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-0">
+              <input type="checkbox" id="check-sponsorblock" onchange="saveDownloadPreferences()" class="rounded bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-0">
               <span>SponsorBlock (Auto-Skip Ads)</span>
             </label>
 
             <!-- Chapters Switch -->
             <label class="flex items-center space-x-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer" title="Embed original video chapter markers into media container">
-              <input type="checkbox" id="check-chapters" checked class="rounded bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-0">
+              <input type="checkbox" id="check-chapters" checked onchange="saveDownloadPreferences()" class="rounded bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-0">
               <span>Embed Chapters</span>
             </label>
 
             <!-- Playlist Switch -->
             <label class="flex items-center space-x-2 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer">
-              <input type="checkbox" id="check-playlist" class="rounded bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-0">
+              <input type="checkbox" id="check-playlist" onchange="saveDownloadPreferences()" class="rounded bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-0">
               <span>Download Entire Playlist</span>
             </label>
 
             <!-- Subtitles Switch -->
             <label class="flex items-center space-x-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
-              <input type="checkbox" id="check-subtitles" checked class="rounded bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-0">
+              <input type="checkbox" id="check-subtitles" checked onchange="saveDownloadPreferences()" class="rounded bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-0">
               <span>Embed Subtitles</span>
             </label>
 
             <!-- Thumbnail Switch -->
             <label class="flex items-center space-x-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
-              <input type="checkbox" id="check-thumbnail" checked class="rounded bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-0">
+              <input type="checkbox" id="check-thumbnail" checked onchange="saveDownloadPreferences()" class="rounded bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-0">
               <span>Embed Thumbnail</span>
             </label>
           </div>
@@ -312,54 +329,57 @@
           <!-- Advanced: Timestamp Clip Trimmer & Referer Header -->
           <div class="pt-1">
             <details id="details-advanced" class="group">
-              <summary class="text-xs font-medium text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer list-none flex items-center space-x-1 select-none">
-                <i data-lucide="chevron-right" class="w-3.5 h-3.5 group-open:rotate-90 transition-transform"></i>
+              <summary class="text-xs font-medium text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer list-none flex items-center space-x-1.5 select-none">
+                <i data-lucide="chevron-right" aria-hidden="true" class="w-3.5 h-3.5 group-open:rotate-90 transition-transform"></i>
                 <span>Advanced Controls: Timestamp Clip Trimmer & Custom Headers</span>
+                <span id="advanced-active-badge" class="hidden px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-semibold">Active</span>
               </summary>
               <div class="mt-2 pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
-                <!-- Clip Trimmer -->
-                <div>
-                  <div class="flex items-center justify-between mb-1">
-                    <span class="text-xs font-medium text-slate-700 dark:text-slate-300 flex items-center space-x-1">
-                      <i data-lucide="scissors" class="w-3.5 h-3.5"></i>
-                      <span>Clip Trimmer (Extract specific video segment)</span>
-                    </span>
+                <div class="flex items-center justify-between">
+                  <span class="text-xs font-medium text-slate-700 dark:text-slate-300 flex items-center space-x-1">
+                    <i data-lucide="scissors" aria-hidden="true" class="w-3.5 h-3.5"></i>
+                    <span>Clip Trimmer (Extract specific video segment)</span>
+                  </span>
+                  <div class="flex items-center space-x-3">
                     <span class="text-[11px] text-slate-400">Format: HH:MM:SS or SS</span>
+                    <button type="button" onclick="resetAdvancedFields()" class="text-[11px] text-slate-500 hover:text-rose-500 dark:text-slate-400 dark:hover:text-rose-400 underline">
+                      Reset Advanced
+                    </button>
                   </div>
-                  <div class="grid grid-cols-2 gap-3">
-                    <div>
-                      <label class="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Start Time (e.g. 00:01:30)</label>
-                      <input type="text" id="input-clip-start" maxlength="8" placeholder="00:00:00" oninput="sanitizeTimestampInput(this)" class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-400 font-mono focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500">
-                    </div>
-                    <div>
-                      <label class="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">End Time (e.g. 00:04:15)</label>
-                      <input type="text" id="input-clip-end" maxlength="8" placeholder="Leave empty for end of video" oninput="sanitizeTimestampInput(this)" class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-400 font-mono focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500">
-                    </div>
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                  <div>
+                    <label for="input-clip-start" class="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Start Time (e.g. 00:01:30)</label>
+                    <input type="text" id="input-clip-start" maxlength="8" placeholder="00:00:00" oninput="sanitizeTimestampInput(this); updateAdvancedBadge();" class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-400 font-mono focus:outline-none focus:border-emerald-500">
+                  </div>
+                  <div>
+                    <label for="input-clip-end" class="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">End Time (e.g. 00:04:15)</label>
+                    <input type="text" id="input-clip-end" maxlength="8" placeholder="Leave empty for end of video" oninput="sanitizeTimestampInput(this); updateAdvancedBadge();" class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-400 font-mono focus:outline-none focus:border-emerald-500">
                   </div>
                 </div>
 
                 <!-- Custom Title / Filename Override -->
                 <div>
                   <div class="flex items-center justify-between mb-1">
-                    <label class="block text-[11px] text-slate-500 dark:text-slate-400">Custom Title / Filename (optional)</label>
+                    <label for="input-custom-title" class="block text-[11px] text-slate-500 dark:text-slate-400">Custom Title / Filename (optional)</label>
                     <span class="text-[10px] text-slate-400">Overrides generic names like "master" or "video"</span>
                   </div>
-                  <input type="text" id="input-custom-title" placeholder="e.g. Transformers The Last Knight (2017)" class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-emerald-500">
+                  <input type="text" id="input-custom-title" oninput="updateAdvancedBadge()" placeholder="e.g. Transformers The Last Knight (2017)" class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-emerald-500">
                 </div>
 
                 <!-- Custom Referer / Source Page URL -->
                 <div>
-                  <label class="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Source Page URL (Bypasses 403 Forbidden on protected streams like Vidcore, Goldenkite, etc.)</label>
-                  <input type="text" id="input-referer" placeholder="e.g. https://vidcore.io/" class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-emerald-500 font-mono">
+                  <label for="input-referer" class="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Source Page URL (Bypasses 403 Forbidden on protected streams like Vidcore, Goldenkite, etc.)</label>
+                  <input type="text" id="input-referer" oninput="updateAdvancedBadge()" placeholder="e.g. https://vidcore.io/" class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-emerald-500 font-mono">
                 </div>
 
                 <!-- External Subtitle Track URL(s) -->
                 <div>
                   <div class="flex items-center justify-between mb-1">
-                    <label class="block text-[11px] text-slate-500 dark:text-slate-400">External Subtitles / Captions URL (.vtt or .srt)</label>
-                    <span class="text-[10px] text-slate-400">For direct stream links (auto-populated by Bookmarklet)</span>
+                    <label for="input-subtitles" class="block text-[11px] text-slate-500 dark:text-slate-400">External Subtitles / Captions URL (.vtt or .srt)</label>
+                    <span class="text-[10px] text-slate-400">For direct stream links (auto-populated by Sniffer/Bookmarklet)</span>
                   </div>
-                  <input type="text" id="input-subtitles" placeholder="e.g. https://cache.vdrk.site/v2/movie/38356/English.vtt" class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-emerald-500 font-mono">
+                  <input type="text" id="input-subtitles" oninput="updateAdvancedBadge()" placeholder="e.g. https://cache.vdrk.site/v2/movie/38356/English.vtt" class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-emerald-500 font-mono">
                 </div>
               </div>
             </details>
@@ -368,39 +388,51 @@
           <!-- Submit Button -->
           <div class="pt-2">
             <button type="submit" id="btn-submit" class="w-full py-3 px-6 rounded-lg font-semibold text-white bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-600 dark:hover:bg-emerald-500 shadow-sm transition-all flex items-center justify-center space-x-2">
-              <i data-lucide="download" class="w-4 h-4"></i>
+              <i data-lucide="download" aria-hidden="true" class="w-4 h-4"></i>
               <span id="btn-submit-text">Start Download</span>
             </button>
           </div>
         </form>
       </div>
 
+      <!-- ================= LIVE ACTIVE TRANSFERS MINI-STRIP ================= -->
+      <div id="downloader-active-strip" class="hidden v-card p-3.5 sm:p-4 space-y-2.5"></div>
+
       <!-- ================= TERMINAL SECTION ================= -->
       <div class="terminal-window">
         <!-- Terminal Header -->
-        <div class="terminal-header flex items-center justify-between">
-          <div class="flex items-center space-x-2">
-            <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block"></span>
-            <span class="text-xs font-mono font-medium text-slate-400">CORE TERMINAL / LIVE OUTPUT</span>
+        <div class="terminal-header flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center space-x-2.5">
+            <span id="terminal-ws-dot" class="w-2.5 h-2.5 rounded-full bg-amber-400 inline-block"></span>
+            <span class="text-xs font-mono font-medium text-slate-300">CORE TERMINAL / LIVE OUTPUT</span>
+            <span id="terminal-ws-status" class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">Connecting</span>
           </div>
 
-          <div class="flex items-center space-x-3 text-xs">
-            <button onclick="toggleTerminalAutoScroll()" id="btn-autoscroll" class="text-emerald-400 hover:text-emerald-300 transition flex items-center space-x-1 font-mono">
-              <i data-lucide="arrow-down-circle" class="w-3.5 h-3.5"></i>
+          <div class="flex flex-wrap items-center gap-2 sm:gap-3 text-xs">
+            <div class="flex items-center bg-slate-900/90 rounded p-0.5 border border-slate-800 font-mono text-[11px]" role="group" aria-label="Filter terminal output">
+              <button type="button" onclick="setTerminalFilter('all')" id="term-filter-all" class="term-filter-btn px-2 py-0.5 rounded bg-emerald-600/20 text-emerald-400 font-semibold">All</button>
+              <button type="button" onclick="setTerminalFilter('error')" id="term-filter-error" class="term-filter-btn px-2 py-0.5 rounded text-slate-400 hover:text-slate-200">Errors</button>
+              <button type="button" onclick="setTerminalFilter('progress')" id="term-filter-progress" class="term-filter-btn px-2 py-0.5 rounded text-slate-400 hover:text-slate-200">Progress</button>
+            </div>
+            <button type="button" onclick="toggleTerminalAutoScroll()" id="btn-autoscroll" class="text-emerald-400 hover:text-emerald-300 transition flex items-center space-x-1 font-mono text-[11px]">
+              <i data-lucide="arrow-down-circle" aria-hidden="true" class="w-3.5 h-3.5"></i>
               <span>Auto-Scroll: ON</span>
             </button>
-            <button onclick="copyTerminalLogs()" class="text-slate-400 hover:text-slate-200 transition" title="Copy Logs">
-              <i data-lucide="copy" class="w-3.5 h-3.5"></i>
+            <button type="button" onclick="toggleTerminalHeight()" id="btn-terminal-height" aria-label="Expand or collapse terminal" title="Expand / Collapse terminal height" class="text-slate-400 hover:text-slate-200 transition p-1">
+              <i data-lucide="maximize-2" aria-hidden="true" class="w-3.5 h-3.5"></i>
             </button>
-            <button onclick="clearTerminalLogs()" class="text-slate-400 hover:text-rose-400 transition" title="Clear Terminal">
-              <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+            <button type="button" onclick="copyTerminalLogs()" aria-label="Copy terminal logs" title="Copy Logs" class="text-slate-400 hover:text-slate-200 transition p-1">
+              <i data-lucide="copy" aria-hidden="true" class="w-3.5 h-3.5"></i>
+            </button>
+            <button type="button" onclick="clearTerminalLogs()" aria-label="Clear terminal logs" title="Clear Terminal" class="text-slate-400 hover:text-rose-400 transition p-1">
+              <i data-lucide="trash-2" aria-hidden="true" class="w-3.5 h-3.5"></i>
             </button>
           </div>
         </div>
 
-        <!-- Terminal Logs Container (Green text in designed console box) -->
+        <!-- Terminal Logs Container -->
         <div id="terminal-body" class="terminal-body">
-          <div class="term-line text-emerald-400">[Viddor Terminal] Ready. Awaiting download stream...</div>
+          <div class="term-line text-emerald-400" data-level="info">[Viddor Terminal] Ready. Awaiting download stream...</div>
           <span class="term-cursor"></span>
         </div>
       </div>
@@ -409,42 +441,81 @@
     <!-- ==================== TAB 2: DOWNLOADS / LIBRARY ==================== -->
     <section id="tab-library" class="tab-content space-y-6">
       <div class="v-card p-4 sm:p-6">
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
           <div>
             <h2 class="text-base font-semibold text-slate-900 dark:text-white flex items-center space-x-2">
-              <i data-lucide="film" class="w-4 h-4 text-emerald-600 dark:text-emerald-400"></i>
+              <i data-lucide="film" aria-hidden="true" class="w-4 h-4 text-emerald-600 dark:text-emerald-400"></i>
               <span>Downloaded Media Library</span>
             </h2>
             <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Stream downloaded media in your browser or save directly to your device</p>
           </div>
 
-          <div class="flex items-center space-x-3">
-            <div class="relative w-full sm:w-auto">
-              <input type="text" id="library-search" oninput="filterLibrary()" placeholder="Filter media..." class="w-full sm:w-auto bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-emerald-500 pl-8">
-              <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5"></i>
+          <div class="flex flex-wrap items-center gap-2">
+            <div class="relative flex-1 sm:flex-initial min-w-[170px]">
+              <label for="library-search" class="visually-hidden">Filter media</label>
+              <input type="text" id="library-search" oninput="filterLibrary()" placeholder="Filter media..." class="w-full sm:w-48 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg pl-8 pr-7 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-emerald-500">
+              <i data-lucide="search" aria-hidden="true" class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2"></i>
+              <button type="button" id="library-search-clear" onclick="clearLibrarySearch()" aria-label="Clear search" class="hidden absolute right-2 top-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-white p-0.5">
+                <i data-lucide="x" aria-hidden="true" class="w-3 h-3"></i>
+              </button>
             </div>
-            <button onclick="loadLibrary(true)" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 transition flex items-center space-x-1.5 flex-shrink-0">
-              <i data-lucide="refresh-cw" id="library-refresh-icon" class="w-3.5 h-3.5"></i>
+
+            <label for="library-type-filter" class="visually-hidden">Filter by media type</label>
+            <select id="library-type-filter" onchange="filterLibrary()" class="bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-700 dark:text-slate-300 focus:outline-none focus:border-emerald-500">
+              <option value="all" selected>All Types</option>
+              <option value="video">Video Only</option>
+              <option value="audio">Audio Only</option>
+            </select>
+
+            <label for="library-sort" class="visually-hidden">Sort media</label>
+            <select id="library-sort" onchange="filterLibrary()" class="bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-700 dark:text-slate-300 focus:outline-none focus:border-emerald-500">
+              <option value="newest" selected>Newest First</option>
+              <option value="oldest">Oldest First</option>
+              <option value="name">Name (A-Z)</option>
+              <option value="size-desc">Largest First</option>
+              <option value="size-asc">Smallest First</option>
+            </select>
+
+            <button type="button" onclick="loadLibrary(true)" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 transition flex items-center space-x-1.5 flex-shrink-0">
+              <i data-lucide="refresh-cw" id="library-refresh-icon" aria-hidden="true" class="w-3.5 h-3.5"></i>
               <span>Refresh</span>
             </button>
           </div>
         </div>
 
         <!-- Collection / Category Filter Pills -->
-        <div id="library-category-bar" class="flex items-center space-x-2 pt-3 pb-1 overflow-x-auto no-scrollbar">
-          <button onclick="selectCategoryFilter(null)" class="category-pill active px-3 py-1 rounded-full text-xs font-semibold bg-emerald-600 text-white shadow-sm transition">All</button>
+        <div id="library-category-bar" class="flex items-center space-x-2 pt-3 pb-1 overflow-x-auto">
+          <button type="button" onclick="selectCategoryFilter(null)" class="category-pill active px-3 py-1 rounded-full text-xs font-semibold bg-emerald-600 text-white shadow-sm transition whitespace-nowrap">All</button>
         </div>
 
-        <!-- Files Grid Container -->
-        <div id="library-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 pt-4"></div>
+        <!-- Library Summary Line -->
+        <div id="library-summary" class="text-[11px] text-slate-500 dark:text-slate-400 pt-2 font-mono"></div>
 
-        <!-- Empty State -->
+        <!-- Files Grid Container -->
+        <div id="library-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 pt-3"></div>
+
+        <!-- No Filter Matches State -->
+        <div id="library-no-matches" class="hidden py-14 text-center">
+          <div class="w-12 h-12 mx-auto mb-3 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400">
+            <i data-lucide="search-x" aria-hidden="true" class="w-6 h-6"></i>
+          </div>
+          <h3 class="text-sm font-semibold text-slate-800 dark:text-slate-200">No matching files found</h3>
+          <p class="text-xs text-slate-500 mt-1 max-w-sm mx-auto">Try clearing your search query, media type, or folder filter.</p>
+          <button type="button" onclick="clearLibraryFilters()" class="mt-3 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition">
+            Clear All Filters
+          </button>
+        </div>
+
+        <!-- True Empty State -->
         <div id="library-empty" class="hidden py-16 text-center">
           <div class="w-12 h-12 mx-auto mb-3 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400">
-            <i data-lucide="inbox" class="w-6 h-6"></i>
+            <i data-lucide="inbox" aria-hidden="true" class="w-6 h-6"></i>
           </div>
           <h3 class="text-sm font-semibold text-slate-800 dark:text-slate-200">No downloaded media yet</h3>
-          <p class="text-xs text-slate-500 mt-1 max-w-sm mx-auto">Paste a URL in the Downloader tab to start downloading files.</p>
+          <p class="text-xs text-slate-500 mt-1 max-w-sm mx-auto">Paste a URL in the Downloader tab or use the Browser Sniffer to start building your library.</p>
+          <button type="button" onclick="switchTab('downloader')" class="mt-3 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition">
+            Go to Downloader
+          </button>
         </div>
       </div>
     </section>
@@ -452,26 +523,48 @@
     <!-- ==================== TAB 3: QUEUE & TASKS ==================== -->
     <section id="tab-queue" class="tab-content space-y-6">
       <div class="v-card p-4 sm:p-6">
-        <div class="flex items-center justify-between pb-4 border-b border-slate-200 dark:border-slate-800">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
           <div>
             <h2 class="text-base font-semibold text-slate-900 dark:text-white flex items-center space-x-2">
-              <i data-lucide="list-ordered" class="w-4 h-4 text-emerald-600 dark:text-emerald-400"></i>
+              <i data-lucide="list-ordered" aria-hidden="true" class="w-4 h-4 text-emerald-600 dark:text-emerald-400"></i>
               <span>Download Queue & Active Tasks</span>
             </h2>
-            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Real-time transfer progress, speed, and status</p>
+            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Real-time transfer progress, speed, and bulk queue controls</p>
           </div>
 
-          <button onclick="clearCompletedQueue()" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 transition flex items-center space-x-1.5">
-            <i data-lucide="check-check" class="w-3.5 h-3.5"></i>
-            <span>Clear Completed</span>
-          </button>
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" id="btn-pause-all" onclick="pauseAllJobs()" class="hidden px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/30 dark:hover:bg-amber-900/40 border border-amber-300 dark:border-amber-700 text-xs font-medium text-amber-700 dark:text-amber-300 transition flex items-center space-x-1">
+              <i data-lucide="pause" aria-hidden="true" class="w-3.5 h-3.5"></i>
+              <span>Pause All</span>
+            </button>
+            <button type="button" id="btn-resume-all" onclick="resumeAllJobs()" class="hidden px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/30 dark:hover:bg-emerald-900/40 border border-emerald-300 dark:border-emerald-700 text-xs font-medium text-emerald-700 dark:text-emerald-300 transition flex items-center space-x-1">
+              <i data-lucide="play" aria-hidden="true" class="w-3.5 h-3.5"></i>
+              <span>Resume All</span>
+            </button>
+            <button type="button" id="btn-retry-failed" onclick="retryAllFailedJobs()" class="hidden px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/30 dark:hover:bg-blue-900/40 border border-blue-300 dark:border-blue-700 text-xs font-medium text-blue-700 dark:text-blue-300 transition flex items-center space-x-1">
+              <i data-lucide="rotate-cw" aria-hidden="true" class="w-3.5 h-3.5"></i>
+              <span>Retry Failed</span>
+            </button>
+            <button type="button" onclick="clearCompletedQueue()" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 transition flex items-center space-x-1.5">
+              <i data-lucide="check-check" aria-hidden="true" class="w-3.5 h-3.5"></i>
+              <span>Clear Finished</span>
+            </button>
+          </div>
         </div>
+
+        <!-- Queue Filter Bar -->
+        <div id="queue-filter-bar" class="hidden flex items-center space-x-2 pt-3 pb-1 overflow-x-auto"></div>
 
         <div id="queue-list" class="space-y-3 pt-4"></div>
 
+        <div id="queue-no-matches" class="hidden py-12 text-center">
+          <p class="text-xs text-slate-500 dark:text-slate-400">No jobs match the selected filter.</p>
+          <button type="button" onclick="setQueueFilter('all')" class="mt-2 text-xs text-emerald-600 dark:text-emerald-400 font-semibold hover:underline">Show All Jobs</button>
+        </div>
+
         <div id="queue-empty" class="hidden py-16 text-center">
           <div class="w-12 h-12 mx-auto mb-3 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400">
-            <i data-lucide="check-circle" class="w-6 h-6"></i>
+            <i data-lucide="check-circle" aria-hidden="true" class="w-6 h-6"></i>
           </div>
           <h3 class="text-sm font-semibold text-slate-800 dark:text-slate-200">Queue is idle</h3>
           <p class="text-xs text-slate-500 mt-1">No active downloads running currently.</p>
@@ -485,18 +578,18 @@
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
           <div>
             <h2 class="text-base font-semibold text-slate-900 dark:text-white flex items-center space-x-2">
-              <i data-lucide="hard-drive" class="w-4 h-4 text-emerald-600 dark:text-emerald-400"></i>
+              <i data-lucide="hard-drive" aria-hidden="true" class="w-4 h-4 text-emerald-600 dark:text-emerald-400"></i>
               <span>Storage Analytics</span>
             </h2>
-            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Disk usage metrics and directory statistics</p>
+            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Disk usage metrics and collection directory statistics</p>
           </div>
           <div class="flex items-center space-x-2">
-            <button onclick="promptCleanTrash()" id="trash-clean-btn" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-rose-50 dark:bg-slate-800 dark:hover:bg-rose-950/20 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 hover:text-rose-600 dark:text-slate-300 dark:hover:text-rose-400 transition flex items-center space-x-1.5" title="Remove temporary download parts (.part), leftover subtitles (.vtt), and orphaned thumbnail files">
-              <i data-lucide="trash-2" id="trash-clean-icon" class="w-3.5 h-3.5"></i>
+            <button type="button" onclick="promptCleanTrash()" id="trash-clean-btn" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-rose-50 dark:bg-slate-800 dark:hover:bg-rose-950/20 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 hover:text-rose-600 dark:text-slate-300 dark:hover:text-rose-400 transition flex items-center space-x-1.5" title="Remove temporary download parts (.part), leftover subtitles (.vtt), and orphaned thumbnail files">
+              <i data-lucide="trash-2" id="trash-clean-icon" aria-hidden="true" class="w-3.5 h-3.5"></i>
               <span>Clean Trash Files</span>
             </button>
-            <button onclick="loadStorage(true)" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 transition flex items-center space-x-1.5">
-              <i data-lucide="refresh-cw" id="storage-refresh-icon" class="w-3.5 h-3.5"></i>
+            <button type="button" onclick="loadStorage(true)" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 transition flex items-center space-x-1.5">
+              <i data-lucide="refresh-cw" id="storage-refresh-icon" aria-hidden="true" class="w-3.5 h-3.5"></i>
               <span>Refresh Stats</span>
             </button>
           </div>
@@ -536,7 +629,7 @@
             <div id="bar-viddor" class="h-full bg-emerald-600 dark:bg-emerald-500 transition-all duration-300" style="width: 0%"></div>
             <div id="bar-other" class="h-full bg-slate-400 dark:bg-slate-600 transition-all duration-300" style="width: 0%"></div>
           </div>
-          <div class="flex items-center space-x-6 text-xs text-slate-500 dark:text-slate-400 mt-3">
+          <div class="flex flex-wrap items-center gap-4 sm:gap-6 text-xs text-slate-500 dark:text-slate-400 mt-3">
             <div class="flex items-center space-x-1.5">
               <span class="w-2.5 h-2.5 rounded-full bg-emerald-600 dark:bg-emerald-500"></span>
               <span>Viddor Downloads</span>
@@ -551,103 +644,114 @@
             </div>
           </div>
         </div>
+
+        <!-- Storage by Collection Folder -->
+        <div id="storage-collections-panel" class="pt-6 mt-6 border-t border-slate-200 dark:border-slate-800">
+          <div class="flex items-center justify-between mb-3">
+            <h3 class="text-xs font-semibold text-slate-800 dark:text-slate-200 uppercase tracking-wider">Storage by Collection Folder</h3>
+            <span id="storage-collections-summary" class="text-[11px] text-slate-400 font-mono"></span>
+          </div>
+          <div id="storage-collections-list" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
+        </div>
       </div>
     </section>
 
   </main>
 
   <!-- ================= IN-BROWSER VIDEO PLAYER MODAL ================= -->
-  <div id="player-modal" class="fixed inset-0 z-50 hidden modal-backdrop-solid flex items-center justify-center p-2 sm:p-4">
-    <div class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-xl w-full max-w-4xl max-h-[94vh] overflow-hidden shadow-xl flex flex-col">
+  <dialog id="player-modal" class="v-dialog w-[min(95vw,56rem)]" aria-labelledby="player-title" closedby="any">
+    <div class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-xl w-full max-h-[94dvh] overflow-hidden shadow-2xl flex flex-col">
       <div class="px-3 sm:px-4 py-2.5 sm:py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-800/50">
-        <h3 id="player-title" class="text-xs font-semibold text-slate-900 dark:text-white truncate max-w-[130px] sm:max-w-md">Playing Media</h3>
+        <h1 id="player-title" class="text-xs font-semibold text-slate-900 dark:text-white truncate max-w-[140px] sm:max-w-md">Playing Media</h1>
         <div class="flex items-center space-x-1.5 sm:space-x-2">
           <!-- Subtitle Enable/Disable Toggle Button -->
-          <button id="player-sub-toggle-btn" onclick="togglePlayerSubtitles()" class="hidden px-2 sm:px-2.5 py-1 rounded border border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-medium flex items-center space-x-1.5 transition" title="Enable or disable subtitles">
-            <i data-lucide="subtitles" class="w-3.5 h-3.5"></i>
+          <button type="button" id="player-sub-toggle-btn" onclick="togglePlayerSubtitles()" class="hidden px-2 sm:px-2.5 py-1 rounded border border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-medium flex items-center space-x-1.5 transition" title="Toggle subtitles (C)">
+            <i data-lucide="subtitles" aria-hidden="true" class="w-3.5 h-3.5"></i>
             <span id="player-sub-toggle-label">Subtitles: ON</span>
           </button>
-          <button id="player-repair-btn" onclick="repairCurrentPlayerFile()" class="px-2 sm:px-2.5 py-1 rounded bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-amber-600 dark:text-amber-400 text-xs font-medium flex items-center space-x-1 transition" title="Fix disguised streaming headers, convert incompatible audio to AAC, or add FastStart for instant seeking">
-            <i data-lucide="wrench" class="w-3.5 h-3.5"></i>
+          <button type="button" id="player-repair-btn" onclick="repairCurrentPlayerFile()" class="px-2 sm:px-2.5 py-1 rounded bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-amber-600 dark:text-amber-400 text-xs font-medium flex items-center space-x-1 transition" title="Fix disguised streaming headers, convert incompatible codecs (HEVC/AC3), or add FastStart">
+            <i data-lucide="wrench" aria-hidden="true" class="w-3.5 h-3.5"></i>
             <span class="hidden sm:inline">Repair for Web</span>
             <span class="sm:hidden text-[11px]">Repair</span>
           </button>
-          <a id="player-download-btn" href="#" download class="px-2 sm:px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium flex items-center space-x-1 transition" title="Save file to disk (supports VLC / MPV / MPC-HC)">
-            <i data-lucide="download" class="w-3.5 h-3.5"></i>
+          <a id="player-download-btn" href="#" download class="px-2 sm:px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium flex items-center space-x-1 transition" title="Save file to disk">
+            <i data-lucide="download" aria-hidden="true" class="w-3.5 h-3.5"></i>
             <span>Save</span>
           </a>
-          <button onclick="closePlayerModal()" class="p-1 rounded text-slate-400 hover:text-slate-600 dark:hover:text-white transition">
-            <i data-lucide="x" class="w-4 h-4"></i>
+          <button type="button" onclick="closePlayerModal()" aria-label="Close player" class="p-1.5 rounded text-slate-400 hover:text-slate-600 dark:hover:text-white transition">
+            <i data-lucide="x" aria-hidden="true" class="w-4 h-4"></i>
           </button>
         </div>
       </div>
       <div class="relative bg-black flex items-center justify-center aspect-video">
-        <video id="player-video" controls class="w-full h-full max-h-[70vh] focus:outline-none" preload="metadata"></video>
+        <video id="player-video" controls class="w-full h-full max-h-[70dvh] focus:outline-none" preload="metadata"></video>
         <div id="player-error-banner" class="hidden absolute inset-0 bg-slate-900/95 flex flex-col items-center justify-center p-4 sm:p-6 text-center space-y-3 z-10">
           <div class="w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-rose-500/20 text-rose-400 flex items-center justify-center">
-            <i data-lucide="alert-triangle" class="w-5 h-5 sm:w-6 sm:h-6"></i>
+            <i data-lucide="alert-triangle" aria-hidden="true" class="w-5 h-5 sm:w-6 sm:h-6"></i>
           </div>
           <div class="max-w-md">
-            <h4 class="text-sm font-semibold text-white">Browser Playback Incompatibility</h4>
-            <p class="text-xs text-slate-400 mt-1">This file has disguised CDN headers or an audio/video codec not supported natively by HTML5 browsers (such as AC3 audio or incomplete stream headers).</p>
+            <h2 class="text-sm font-semibold text-white">Browser Playback Incompatibility</h2>
+            <p class="text-xs text-slate-400 mt-1">This file may use HEVC video, AC3 audio, or incomplete stream headers that HTML5 browsers cannot play natively.</p>
           </div>
           <div class="flex items-center space-x-2 pt-2">
-            <button onclick="repairCurrentPlayerFile()" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium flex items-center space-x-1.5 transition">
-              <i data-lucide="wrench" class="w-3.5 h-3.5"></i>
+            <button type="button" onclick="repairCurrentPlayerFile()" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium flex items-center space-x-1.5 transition">
+              <i data-lucide="wrench" aria-hidden="true" class="w-3.5 h-3.5"></i>
               <span>Auto-Repair for Web</span>
             </button>
             <a id="player-error-download-btn" href="#" download class="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium flex items-center space-x-1.5 transition">
-              <i data-lucide="download" class="w-3.5 h-3.5"></i>
+              <i data-lucide="download" aria-hidden="true" class="w-3.5 h-3.5"></i>
               <span>Save & Play</span>
             </a>
           </div>
         </div>
       </div>
+      <div class="hidden sm:flex items-center justify-between px-4 py-2 bg-slate-50 dark:bg-slate-800/40 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+        <span>Shortcuts: Space Play/Pause &bull; &larr;/&rarr; &plusmn;5s &bull; M Mute &bull; C Subtitles &bull; F Fullscreen &bull; Esc Close</span>
+      </div>
     </div>
-  </div>
+  </dialog>
 
   <!-- ================= COOKIES IMPORT MODAL ================= -->
-  <div id="cookies-modal" class="fixed inset-0 z-50 hidden modal-backdrop-solid flex items-center justify-center p-3 sm:p-4">
-    <div class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-xl w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden shadow-xl">
+  <dialog id="cookies-modal" class="v-dialog w-[min(94vw,42rem)]" aria-labelledby="cookies-modal-title" closedby="any">
+    <div class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-xl w-full max-h-[92dvh] flex flex-col overflow-hidden shadow-2xl">
       <div class="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-800/40 flex-shrink-0">
         <div class="flex items-center space-x-2">
-          <i data-lucide="shield-check" class="w-4 h-4 text-emerald-600 dark:text-emerald-400"></i>
-          <h3 class="text-sm font-semibold text-slate-900 dark:text-white">Authentication & Session Cookies</h3>
+          <i data-lucide="shield-check" aria-hidden="true" class="w-4 h-4 text-emerald-600 dark:text-emerald-400"></i>
+          <h1 id="cookies-modal-title" class="text-sm font-semibold text-slate-900 dark:text-white">Authentication & Session Cookies</h1>
         </div>
-        <button onclick="closeCookiesModal()" class="p-1 rounded text-slate-400 hover:text-slate-600 dark:hover:text-white transition-colors">
-          <i data-lucide="x" class="w-4 h-4"></i>
+        <button type="button" onclick="closeCookiesModal()" aria-label="Close cookies modal" class="p-1.5 rounded text-slate-400 hover:text-slate-600 dark:hover:text-white transition-colors">
+          <i data-lucide="x" aria-hidden="true" class="w-4 h-4"></i>
         </button>
       </div>
 
       <div class="p-4 sm:p-6 space-y-4 overflow-y-auto">
         <div class="p-3 sm:p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-300 space-y-1">
           <p class="font-semibold text-slate-900 dark:text-white">Why Import Authentication Cookies?</p>
-          <p>Importing cookies enables downloading <strong>private videos, age-restricted clips, subscriber-only content, and member streams</strong> across supported platforms (YouTube, Bilibili, Instagram, TikTok, Twitter/X, and more).</p>
-          <p class="text-slate-500 dark:text-slate-400 pt-1">Export cookies using browser extensions like <em>"Get cookies.txt LOCALLY"</em> while logged in.</p>
+          <p>Enables downloading <strong>private videos, age-restricted clips, subscriber-only content, and member streams</strong> across YouTube, Bilibili, Instagram, TikTok, Twitter/X, and more.</p>
+          <p class="text-amber-700 dark:text-amber-400 pt-1"><strong>YouTube Tip:</strong> YouTube rotates cookies in open browser tabs. Export from a fresh <em>Private / Incognito</em> window using <em>"Get cookies.txt LOCALLY"</em> and close that window right after.</p>
         </div>
 
         <div id="cookies-modal-status" class="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
-          <div class="flex items-center justify-between">
+          <div class="flex items-center justify-between gap-2">
             <span class="text-slate-500 dark:text-slate-400">Current Status:</span>
             <span id="cookies-modal-badge" class="font-mono text-rose-500 font-semibold">No cookies loaded</span>
           </div>
+          <div id="cookies-modal-updated" class="hidden text-[11px] text-slate-400 font-mono"></div>
           <div id="cookies-detected-container" class="hidden pt-2 border-t border-slate-200 dark:border-slate-700/60">
             <span id="cookies-detected-label" class="text-slate-500 dark:text-slate-400 block mb-1.5 font-medium">Detected Platforms:</span>
-            <div id="cookies-detected-services" class="flex flex-wrap gap-1.5">
-              <!-- Dynamically rendered platform badges -->
-            </div>
+            <div id="cookies-detected-services" class="flex flex-wrap gap-1.5"></div>
           </div>
         </div>
 
         <div>
-          <label class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Paste Netscape Cookies Content</label>
-          <textarea id="cookies-textarea" rows="5" placeholder="# Netscape HTTP Cookie File&#10;.youtube.com&#9;TRUE&#9;/&#9;TRUE&#9;1740000000&#9;VISITOR_INFO1_LIVE&#9;...&#10;.bilibili.com&#9;TRUE&#9;/&#9;TRUE&#9;1740000000&#9;SESSDATA&#9;...&#10;.instagram.com&#9;TRUE&#9;/&#9;TRUE&#9;1740000000&#9;sessionid&#9;..." class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg p-3 text-xs text-slate-900 dark:text-white placeholder-slate-400 font-mono focus:outline-none focus:border-emerald-500"></textarea>
+          <label for="cookies-textarea" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Paste Netscape Cookies Content</label>
+          <textarea id="cookies-textarea" rows="4" placeholder="# Netscape HTTP Cookie File&#10;.youtube.com&#9;TRUE&#9;/&#9;TRUE&#9;1740000000&#9;VISITOR_INFO1_LIVE&#9;..." class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg p-3 text-xs text-slate-900 dark:text-white placeholder-slate-400 font-mono focus:outline-none focus:border-emerald-500"></textarea>
         </div>
 
-        <div class="flex items-center space-x-3">
-          <span class="text-xs text-slate-500">Or upload file:</span>
-          <label class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 text-xs text-slate-700 dark:text-slate-300 cursor-pointer transition-colors flex items-center space-x-1.5">
-            <i data-lucide="upload" class="w-3.5 h-3.5"></i>
+        <div id="cookies-dropzone" class="p-3 rounded-lg border-2 border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/30 flex flex-col sm:flex-row items-center justify-between gap-2 transition">
+          <span class="text-xs text-slate-500 dark:text-slate-400">Drag &amp; drop <code class="font-mono">cookies.txt</code> here or select a file:</span>
+          <label class="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer transition-colors flex items-center space-x-1.5">
+            <i data-lucide="upload" aria-hidden="true" class="w-3.5 h-3.5"></i>
             <span>Select cookies.txt</span>
             <input type="file" id="cookies-file-input" accept=".txt" onchange="handleCookieFileUpload(event)" class="hidden">
           </label>
@@ -655,64 +759,64 @@
 
         <!-- Smart Merge Option -->
         <div class="flex items-center space-x-2 pt-1 pb-1">
-          <input type="checkbox" id="cookies-merge-checkbox" checked class="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 cursor-pointer">
+          <input type="checkbox" id="cookies-merge-checkbox" checked class="w-4 h-4 rounded text-emerald-600 border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 cursor-pointer">
           <label for="cookies-merge-checkbox" class="text-xs text-slate-700 dark:text-slate-300 select-none cursor-pointer">
             Merge with existing cookies <span class="text-slate-500 dark:text-slate-400 font-normal">(keeps previously saved platforms)</span>
           </label>
         </div>
 
         <div class="pt-2 flex items-center justify-between border-t border-slate-200 dark:border-slate-800">
-          <button onclick="promptDeleteCookies()" class="px-3 py-2 rounded-lg text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/20 transition-colors">
+          <button type="button" onclick="promptDeleteCookies()" class="px-3 py-2 rounded-lg text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/20 transition-colors">
             Delete Cookies
           </button>
           <div class="flex space-x-2">
-            <button onclick="closeCookiesModal()" class="px-3.5 sm:px-4 py-2 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors">
+            <button type="button" onclick="closeCookiesModal()" class="px-3.5 sm:px-4 py-2 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors">
               Cancel
             </button>
-            <button onclick="handleSaveCookiesText()" class="px-3.5 sm:px-4 py-2 rounded-lg text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 transition-colors">
+            <button type="button" onclick="handleSaveCookiesText()" class="px-3.5 sm:px-4 py-2 rounded-lg text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 transition-colors">
               Save Cookies
             </button>
           </div>
         </div>
       </div>
     </div>
-  </div>
+  </dialog>
 
-  <!-- ================= CUSTOM CONFIRMATION DIALOG (No browser popup) ================= -->
-  <div id="confirm-modal" class="fixed inset-0 z-[70] hidden modal-backdrop-solid flex items-center justify-center p-4">
-    <div class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-xl w-full max-w-md overflow-hidden shadow-2xl">
+  <!-- ================= CUSTOM CONFIRMATION DIALOG ================= -->
+  <dialog id="confirm-modal" class="v-dialog w-[min(92vw,28rem)]" aria-labelledby="confirm-title" closedby="closerequest">
+    <div class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-xl w-full overflow-hidden shadow-2xl">
       <div class="p-5 space-y-3">
         <div class="flex items-start space-x-3">
           <div id="confirm-icon-container" class="w-9 h-9 rounded-lg bg-rose-100 dark:bg-rose-900/30 text-rose-600 dark:text-rose-400 flex items-center justify-center flex-shrink-0">
-            <i data-lucide="alert-triangle" class="w-5 h-5"></i>
+            <i data-lucide="alert-triangle" aria-hidden="true" class="w-5 h-5"></i>
           </div>
           <div>
-            <h3 id="confirm-title" class="text-sm font-semibold text-slate-900 dark:text-white">Confirm Action</h3>
-            <p id="confirm-message" class="text-xs text-slate-600 dark:text-slate-400 mt-1">Are you sure you want to proceed?</p>
+            <h1 id="confirm-title" class="text-sm font-semibold text-slate-900 dark:text-white">Confirm Action</h1>
+            <p id="confirm-message" class="text-xs text-slate-600 dark:text-slate-400 mt-1 whitespace-pre-line">Are you sure you want to proceed?</p>
           </div>
         </div>
         <div class="pt-3 flex justify-end space-x-2 border-t border-slate-200 dark:border-slate-800">
-          <button id="confirm-btn-cancel" onclick="closeConfirmModal(false)" class="px-3.5 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition">
+          <button type="button" id="confirm-btn-cancel" onclick="closeConfirmModal(false)" class="px-3.5 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition">
             Cancel
           </button>
-          <button id="confirm-btn-ok" onclick="closeConfirmModal(true)" class="px-3.5 py-1.5 rounded-lg text-xs font-medium text-white bg-rose-600 hover:bg-rose-500 transition">
+          <button type="button" id="confirm-btn-ok" onclick="closeConfirmModal(true)" class="px-3.5 py-1.5 rounded-lg text-xs font-medium text-white bg-rose-600 hover:bg-rose-500 transition">
             Confirm
           </button>
         </div>
       </div>
     </div>
-  </div>
+  </dialog>
 
-  <!-- ================= CUSTOM CREATE FOLDER MODAL (No browser prompt) ================= -->
-  <div id="folder-modal" class="fixed inset-0 z-50 hidden modal-backdrop-solid flex items-center justify-center p-4">
-    <div class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-xl w-full max-w-md overflow-hidden shadow-2xl">
+  <!-- ================= CREATE FOLDER MODAL ================= -->
+  <dialog id="folder-modal" class="v-dialog w-[min(92vw,28rem)]" aria-labelledby="folder-modal-title" closedby="any">
+    <div class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-xl w-full overflow-hidden shadow-2xl">
       <form onsubmit="handleCreateFolderSubmit(event)" class="p-5 space-y-4">
         <div class="flex items-start space-x-3">
           <div class="w-10 h-10 rounded-lg bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center flex-shrink-0">
-            <i data-lucide="folder-plus" class="w-5 h-5"></i>
+            <i data-lucide="folder-plus" aria-hidden="true" class="w-5 h-5"></i>
           </div>
           <div class="flex-1">
-            <h3 class="text-sm font-semibold text-slate-900 dark:text-white">New Collection Folder</h3>
+            <h1 id="folder-modal-title" class="text-sm font-semibold text-slate-900 dark:text-white">New Collection Folder</h1>
             <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Create a category subfolder on disk to organize your downloaded media files.</p>
           </div>
         </div>
@@ -722,7 +826,7 @@
             <label for="folder-modal-input" class="block text-xs font-medium text-slate-700 dark:text-slate-300">Folder Name</label>
             <span id="folder-modal-counter" class="text-[10px] font-mono text-slate-400">0 / 32</span>
           </div>
-          <input type="text" id="folder-modal-input" maxlength="32" oninput="document.getElementById('folder-modal-counter').textContent = this.value.length + ' / 32'" placeholder="e.g. Courses, Music, Movies, Lectures" autocomplete="off" class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3.5 py-2 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/50 focus:border-emerald-500 font-sans">
+          <input type="text" id="folder-modal-input" maxlength="32" oninput="document.getElementById('folder-modal-counter').textContent = this.value.length + ' / 32'" placeholder="e.g. Courses, Music, Movies, Lectures" autocomplete="off" class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3.5 py-2 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-emerald-500 font-sans">
         </div>
 
         <div class="pt-2 flex justify-end space-x-2 border-t border-slate-200 dark:border-slate-800">
@@ -730,37 +834,32 @@
             Cancel
           </button>
           <button type="submit" id="folder-modal-btn-submit" class="px-4 py-2 rounded-lg text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 shadow-sm transition flex items-center space-x-1.5">
-            <i data-lucide="folder-plus" class="w-3.5 h-3.5"></i>
+            <i data-lucide="folder-plus" aria-hidden="true" class="w-3.5 h-3.5"></i>
             <span>Create Folder</span>
           </button>
         </div>
       </form>
     </div>
-  </div>
+  </dialog>
 
   <!-- ================= COLLECTION FOLDERS MANAGER MODAL ================= -->
-  <div id="folder-manager-modal" class="fixed inset-0 z-50 hidden modal-backdrop-solid flex items-center justify-center p-3 sm:p-4">
-    <div class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-xl w-full max-w-md overflow-hidden shadow-2xl flex flex-col max-h-[85vh]">
-      <!-- Header -->
+  <dialog id="folder-manager-modal" class="v-dialog w-[min(94vw,28rem)]" aria-labelledby="folder-manager-title" closedby="any">
+    <div class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-xl w-full overflow-hidden shadow-2xl flex flex-col max-h-[85dvh]">
       <div class="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-800/40">
         <div class="flex items-center space-x-2">
-          <i data-lucide="folders" class="w-4 h-4 text-emerald-600 dark:text-emerald-400"></i>
-          <h3 class="text-sm font-semibold text-slate-900 dark:text-white">Collection Folders Manager</h3>
+          <i data-lucide="folders" aria-hidden="true" class="w-4 h-4 text-emerald-600 dark:text-emerald-400"></i>
+          <h1 id="folder-manager-title" class="text-sm font-semibold text-slate-900 dark:text-white">Collection Folders Manager</h1>
         </div>
-        <button type="button" onclick="closeFolderManagerModal()" class="p-1 rounded text-slate-400 hover:text-slate-600 dark:hover:text-white">
-          <i data-lucide="x" class="w-4 h-4"></i>
+        <button type="button" onclick="closeFolderManagerModal()" aria-label="Close folder manager" class="p-1.5 rounded text-slate-400 hover:text-slate-600 dark:hover:text-white">
+          <i data-lucide="x" aria-hidden="true" class="w-4 h-4"></i>
         </button>
       </div>
 
-      <!-- Folder List Body -->
-      <div class="p-4 overflow-y-auto flex-1 space-y-2" id="folder-manager-list">
-        <!-- Rendered dynamically -->
-      </div>
+      <div class="p-4 overflow-y-auto flex-1 space-y-2" id="folder-manager-list"></div>
 
-      <!-- Footer with + Create New Folder Button at the bottom -->
       <div class="p-3 bg-slate-50 dark:bg-slate-800/40 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
         <button type="button" onclick="closeFolderManagerModal(); openCreateFolderModal();" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 shadow-sm transition flex items-center space-x-1.5">
-          <i data-lucide="folder-plus" class="w-3.5 h-3.5"></i>
+          <i data-lucide="folder-plus" aria-hidden="true" class="w-3.5 h-3.5"></i>
           <span>+ Create New Folder</span>
         </button>
         <button type="button" onclick="closeFolderManagerModal()" class="px-3.5 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 transition">
@@ -768,71 +867,63 @@
         </button>
       </div>
     </div>
-  </div>
+  </dialog>
 
   <!-- ================= FOLDER DELETION CONFIRMATION WITH FILE LIST MODAL ================= -->
-  <div id="folder-delete-modal" class="fixed inset-0 z-[60] hidden modal-backdrop-solid flex items-center justify-center p-3 sm:p-4">
-    <div class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-xl w-full max-w-lg overflow-hidden shadow-2xl flex flex-col max-h-[85vh]">
-      <!-- Header -->
+  <dialog id="folder-delete-modal" class="v-dialog w-[min(94vw,32rem)]" aria-labelledby="folder-delete-title" closedby="closerequest">
+    <div class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-xl w-full overflow-hidden shadow-2xl flex flex-col max-h-[85dvh]">
       <div class="px-5 py-3.5 border-b border-rose-200 dark:border-rose-900/40 bg-rose-50 dark:bg-rose-950/20 flex items-center justify-between">
         <div class="flex items-center space-x-2 text-rose-600 dark:text-rose-400">
-          <i data-lucide="alert-triangle" class="w-4 h-4"></i>
-          <h3 class="text-sm font-semibold">Delete Folder Warning</h3>
+          <i data-lucide="alert-triangle" aria-hidden="true" class="w-4 h-4"></i>
+          <h1 id="folder-delete-title" class="text-sm font-semibold">Delete Folder Warning</h1>
         </div>
-        <button type="button" onclick="closeFolderDeleteModal()" class="p-1 rounded text-slate-400 hover:text-slate-600 dark:hover:text-white">
-          <i data-lucide="x" class="w-4 h-4"></i>
+        <button type="button" onclick="closeFolderDeleteModal()" aria-label="Close delete confirmation" class="p-1.5 rounded text-slate-400 hover:text-slate-600 dark:hover:text-white">
+          <i data-lucide="x" aria-hidden="true" class="w-4 h-4"></i>
         </button>
       </div>
 
-      <!-- Message & Files List -->
       <div class="p-4 space-y-3 overflow-y-auto flex-1">
         <p id="folder-delete-message" class="text-xs text-slate-700 dark:text-slate-300 font-medium">
           This folder contains files. Deleting it will permanently remove all files inside.
         </p>
 
-        <!-- Scrollable Files List Box -->
         <div class="border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
           <div class="bg-slate-100 dark:bg-slate-800/80 px-3 py-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800 flex justify-between">
             <span>Files Inside (<span id="folder-delete-count">0</span>)</span>
             <span>Size</span>
           </div>
-          <div id="folder-delete-file-list" class="divide-y divide-slate-100 dark:divide-slate-800/60 max-h-56 overflow-y-auto font-sans text-xs">
-            <!-- Dynamic file entries -->
-          </div>
+          <div id="folder-delete-file-list" class="divide-y divide-slate-100 dark:divide-slate-800/60 max-h-56 overflow-y-auto font-sans text-xs"></div>
         </div>
         <p class="text-[11px] text-rose-500 dark:text-rose-400">
           This action cannot be undone. Are you sure you want to permanently delete this folder and all of its files?
         </p>
       </div>
 
-      <!-- Action Buttons -->
       <div class="p-3 bg-slate-50 dark:bg-slate-800/40 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end space-x-2">
         <button type="button" onclick="closeFolderDeleteModal()" class="px-3.5 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 transition">
           Cancel
         </button>
         <button type="button" id="folder-delete-confirm-btn" onclick="executeDeleteFolderConfirmed()" class="px-4 py-1.5 rounded-lg text-xs font-semibold text-white bg-rose-600 hover:bg-rose-500 shadow-sm transition flex items-center space-x-1.5">
-          <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+          <i data-lucide="trash-2" aria-hidden="true" class="w-3.5 h-3.5"></i>
           <span>Delete Folder & All Files</span>
         </button>
       </div>
     </div>
-  </div>
+  </dialog>
 
   <!-- ================= MOVE MEDIA FILE MODAL ================= -->
-  <div id="file-move-modal" class="fixed inset-0 z-50 hidden modal-backdrop-solid flex items-center justify-center p-3 sm:p-4">
-    <div class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-xl w-full max-w-md overflow-hidden shadow-2xl flex flex-col max-h-[85vh]">
-      <!-- Header -->
+  <dialog id="file-move-modal" class="v-dialog w-[min(94vw,28rem)]" aria-labelledby="file-move-title" closedby="any">
+    <div class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-xl w-full overflow-hidden shadow-2xl flex flex-col max-h-[85dvh]">
       <div class="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-800/40">
         <div class="flex items-center space-x-2">
-          <i data-lucide="folder-input" class="w-4 h-4 text-emerald-600 dark:text-emerald-400"></i>
-          <h3 class="text-sm font-semibold text-slate-900 dark:text-white">Move Media File</h3>
+          <i data-lucide="folder-input" aria-hidden="true" class="w-4 h-4 text-emerald-600 dark:text-emerald-400"></i>
+          <h1 id="file-move-title" class="text-sm font-semibold text-slate-900 dark:text-white">Move Media File</h1>
         </div>
-        <button type="button" onclick="closeMoveModal()" class="p-1 rounded text-slate-400 hover:text-slate-600 dark:hover:text-white">
-          <i data-lucide="x" class="w-4 h-4"></i>
+        <button type="button" onclick="closeMoveModal()" aria-label="Close move modal" class="p-1.5 rounded text-slate-400 hover:text-slate-600 dark:hover:text-white">
+          <i data-lucide="x" aria-hidden="true" class="w-4 h-4"></i>
         </button>
       </div>
 
-      <!-- Body -->
       <div class="p-5 space-y-4">
         <div>
           <span class="text-[11px] text-slate-500 dark:text-slate-400 font-medium block mb-1">File</span>
@@ -841,74 +932,71 @@
 
         <div>
           <label for="move-folder-select" class="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">Move to Folder</label>
-          <select id="move-folder-select" class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500 font-sans">
-            <!-- Dynamically populated -->
-          </select>
+          <select id="move-folder-select" class="w-full bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500 font-sans"></select>
         </div>
       </div>
 
-      <!-- Action Buttons -->
       <div class="p-3 bg-slate-50 dark:bg-slate-800/40 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end space-x-2">
         <button type="button" onclick="closeMoveModal()" class="px-3.5 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 transition">
           Cancel
         </button>
         <button type="button" id="move-modal-submit-btn" onclick="executeMoveFileConfirmed()" class="px-4 py-1.5 rounded-lg text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 shadow-sm transition flex items-center space-x-1.5">
-          <i data-lucide="check" class="w-3.5 h-3.5"></i>
+          <i data-lucide="check" aria-hidden="true" class="w-3.5 h-3.5"></i>
           <span>Move File</span>
         </button>
       </div>
     </div>
-  </div>
+  </dialog>
 
   <!-- ================= BROWSER INGESTION TOOLS MODAL ================= -->
-  <div id="bookmarklet-modal" class="fixed inset-0 z-50 hidden modal-backdrop-solid flex items-center justify-center p-3 sm:p-4">
-    <div class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-xl w-full max-w-xl overflow-hidden shadow-2xl">
+  <dialog id="bookmarklet-modal" class="v-dialog w-[min(94vw,36rem)]" aria-labelledby="bookmarklet-modal-title" closedby="any">
+    <div class="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-xl w-full overflow-hidden shadow-2xl">
       <div class="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-800/40">
         <div class="flex items-center space-x-2">
-          <i data-lucide="zap" class="w-4 h-4 text-emerald-600 dark:text-emerald-400"></i>
-          <h3 class="text-sm font-semibold text-slate-900 dark:text-white">Browser Stream Grabbers & Sniffer</h3>
+          <i data-lucide="zap" aria-hidden="true" class="w-4 h-4 text-emerald-600 dark:text-emerald-400"></i>
+          <h1 id="bookmarklet-modal-title" class="text-sm font-semibold text-slate-900 dark:text-white">Browser Stream Grabbers & Sniffer</h1>
         </div>
-        <button onclick="closeBookmarkletModal()" class="p-1 rounded text-slate-400 hover:text-slate-600 dark:hover:text-white">
-          <i data-lucide="x" class="w-4 h-4"></i>
+        <button type="button" onclick="closeBookmarkletModal()" aria-label="Close stream grabber modal" class="p-1.5 rounded text-slate-400 hover:text-slate-600 dark:hover:text-white">
+          <i data-lucide="x" aria-hidden="true" class="w-4 h-4"></i>
         </button>
       </div>
 
-      <div class="p-5 space-y-5 text-xs text-slate-600 dark:text-slate-300 max-h-[80vh] overflow-y-auto">
+      <div class="p-5 space-y-5 text-xs text-slate-600 dark:text-slate-300 max-h-[80dvh] overflow-y-auto">
         <!-- Option 1: Universal Tampermonkey Sniffer -->
         <div class="p-4 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-500/30 space-y-2.5">
-          <div class="flex items-center justify-between">
+          <div class="flex items-center justify-between gap-2">
             <span class="font-bold text-slate-900 dark:text-white flex items-center space-x-1.5 text-xs">
-              <i data-lucide="sparkles" class="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400"></i>
+              <i data-lucide="sparkles" aria-hidden="true" class="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400"></i>
               <span>Universal Stream Sniffer (Tampermonkey / Violentmonkey)</span>
             </span>
-            <span class="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold">RECOMMENDED</span>
+            <span class="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold flex-shrink-0">RECOMMENDED</span>
           </div>
           <p class="text-[11px] text-slate-500 dark:text-slate-400">
-            Engineered specifically for complex streaming sites (Cineby, Vidnest, Fmovies, Lookmovie, etc.). Injects inside nested cross-origin iframes, intercepts hidden <code class="font-mono text-emerald-600 dark:text-emerald-400">.m3u8</code> / <code class="font-mono text-emerald-600 dark:text-emerald-400">.mkv</code> streams and companion <code class="font-mono text-emerald-600 dark:text-emerald-400">.vtt</code> subtitles automatically, and displays a 1-click floating download badge directly over the video.
+            Engineered for complex streaming sites (Cineby, Vidnest, Fmovies, Lookmovie, etc.). Injects inside nested cross-origin iframes, intercepts hidden <code class="font-mono text-emerald-600 dark:text-emerald-400">.m3u8</code> / <code class="font-mono text-emerald-600 dark:text-emerald-400">.mkv</code> streams and companion <code class="font-mono text-emerald-600 dark:text-emerald-400">.vtt</code> subtitles automatically, and displays a 1-click floating download badge over the video.
           </p>
           <div class="pt-1 flex flex-wrap items-center gap-2">
             <a id="btn-install-userscript" href="/viddor-sniffer.user.js" onclick="openUserscriptDirect(event)" class="px-3.5 py-1.5 rounded-lg font-semibold text-white bg-emerald-600 hover:bg-emerald-500 shadow-md transition flex items-center space-x-1.5">
-              <i data-lucide="download-cloud" class="w-3.5 h-3.5"></i>
+              <i data-lucide="download-cloud" aria-hidden="true" class="w-3.5 h-3.5"></i>
               <span>Install / Update in Tampermonkey</span>
             </a>
-            <button onclick="copyUserscriptCode()" class="px-3 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 font-medium transition flex items-center space-x-1" title="Copy entire script code to paste directly into Tampermonkey">
-              <i data-lucide="code" class="w-3 h-3"></i>
+            <button type="button" onclick="copyUserscriptCode()" class="px-3 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 font-medium transition flex items-center space-x-1" title="Copy entire script code to paste directly into Tampermonkey">
+              <i data-lucide="code" aria-hidden="true" class="w-3 h-3"></i>
               <span>Copy Full Script</span>
             </button>
-            <button onclick="copyUserscriptUrl()" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-medium transition flex items-center space-x-1">
-              <i data-lucide="copy" class="w-3 h-3"></i>
+            <button type="button" onclick="copyUserscriptUrl()" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-medium transition flex items-center space-x-1">
+              <i data-lucide="copy" aria-hidden="true" class="w-3 h-3"></i>
               <span>Copy URL</span>
             </button>
           </div>
           <div class="p-2.5 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/60 text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
             <div class="font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-              <i data-lucide="info" class="w-3.5 h-3.5 text-emerald-500"></i>
+              <i data-lucide="info" aria-hidden="true" class="w-3.5 h-3.5 text-emerald-500"></i>
               <span>How to update the script in Tampermonkey:</span>
             </div>
             <p><strong>Option A (Automatic):</strong> Click <strong>Install / Update</strong>. When Tampermonkey opens its tab, click the blue <strong>"Update"</strong> (or "Reinstall") button at the top.</p>
             <p><strong>Option B (Instant 1-Click Paste):</strong> Click <strong>"Copy Full Script"</strong> above. In Tampermonkey, open <i>Viddor Universal Media Sniffer</i>, press <kbd class="px-1 py-0.5 bg-slate-200 dark:bg-slate-700 rounded font-mono">Ctrl+A</kbd>, <kbd class="px-1 py-0.5 bg-slate-200 dark:bg-slate-700 rounded font-mono">Ctrl+V</kbd>, and <kbd class="px-1 py-0.5 bg-slate-200 dark:bg-slate-700 rounded font-mono">Ctrl+S</kbd> to save!</p>
             <div class="pt-1 mt-1 border-t border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400">
-              <strong>🛡️ Tampermonkey Permission Notice:</strong> When clicking <i>"1-Click Send to Viddor"</i> on an external movie site for the first time, Tampermonkey displays a standard Cross-Origin prompt asking permission to communicate with <code class="font-mono text-emerald-600 dark:text-emerald-400">localhost:8080</code>. Click <strong>"Always allow"</strong> so your browser can deliver media links directly to Viddor.
+              <strong>Tampermonkey Permission Notice:</strong> When clicking <i>"1-Click Send to Viddor"</i> on an external movie site for the first time, Tampermonkey displays a standard Cross-Origin prompt asking permission to communicate with <code class="font-mono text-emerald-600 dark:text-emerald-400">localhost:8080</code>. Click <strong>"Always allow"</strong> so your browser can deliver media links directly to Viddor.
             </div>
           </div>
         </div>
@@ -916,7 +1004,7 @@
         <!-- Option 2: 1-Click Bookmarklet -->
         <div class="space-y-3 pt-1">
           <div class="font-semibold text-slate-900 dark:text-white flex items-center space-x-1.5">
-            <i data-lucide="bookmark" class="w-3.5 h-3.5 text-blue-500"></i>
+            <i data-lucide="bookmark" aria-hidden="true" class="w-3.5 h-3.5 text-blue-500"></i>
             <span>Alternative: 1-Click Browser Bookmarklet</span>
           </div>
           <p class="text-[11px] text-slate-500 dark:text-slate-400">No extension required. Drag the button to your Bookmarks Bar:</p>
@@ -925,36 +1013,36 @@
           <div class="p-3.5 rounded-xl bg-slate-100 dark:bg-slate-800 border-2 border-dashed border-slate-300 dark:border-slate-700 flex flex-col items-center justify-center space-y-1.5">
             <span class="text-[11px] text-slate-500 dark:text-slate-400">Drag this button to your Bookmarks Bar:</span>
             <a id="bookmarklet-button" href="#" onclick="return false;" class="px-4 py-2 rounded-lg font-semibold text-white bg-slate-700 hover:bg-slate-600 shadow cursor-grab flex items-center space-x-2">
-              <i data-lucide="download" class="w-4 h-4"></i>
+              <i data-lucide="download" aria-hidden="true" class="w-4 h-4"></i>
               <span>Send to Viddor</span>
             </a>
           </div>
 
           <div class="flex justify-between items-center pt-1">
-            <button onclick="copyBookmarkletCode()" class="text-xs text-blue-600 dark:text-blue-400 hover:underline flex items-center space-x-1">
-              <i data-lucide="copy" class="w-3.5 h-3.5"></i>
+            <button type="button" onclick="copyBookmarkletCode()" class="text-xs text-blue-600 dark:text-blue-400 hover:underline flex items-center space-x-1">
+              <i data-lucide="copy" aria-hidden="true" class="w-3.5 h-3.5"></i>
               <span>Copy Bookmarklet JavaScript</span>
             </button>
-            <button onclick="closeBookmarkletModal()" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white">
+            <button type="button" onclick="closeBookmarkletModal()" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white">
               Close
             </button>
           </div>
         </div>
       </div>
     </div>
-  </div>
+  </dialog>
 
-  <!-- Toast Notification Container -->
-  <div id="toast-container"></div>
+  <!-- Toast Notification Container (Top-layer Popover with ARIA Live Region) -->
+  <div id="toast-container" popover="manual" role="status" aria-live="polite" aria-atomic="true"></div>
 
   <!-- Scripts -->
-  <script src="/js/terminal.js?v=2.3"></script>
-  <script src="/js/queue.js?v=2.3"></script>
-  <script src="/js/library.js?v=2.3"></script>
-  <script src="/js/storage.js?v=2.3"></script>
-  <script src="/js/app.js?v=2.3"></script>
+  <script src="/js/app.js?v=2.5"></script>
+  <script src="/js/terminal.js?v=2.5"></script>
+  <script src="/js/queue.js?v=2.5"></script>
+  <script src="/js/library.js?v=2.5"></script>
+  <script src="/js/storage.js?v=2.5"></script>
   <script>
-    lucide.createIcons();
+    if (window.lucide) lucide.createIcons();
   </script>
 </body>
 </html>

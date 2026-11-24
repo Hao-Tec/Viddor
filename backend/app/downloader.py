@@ -426,11 +426,20 @@ async def extract_embedded_media_url(page_url: str, referer: Optional[str] = Non
     streams = await extract_page_media_streams(page_url, referer)
     return streams[0] if streams else None
 
+def _compute_relative_path(raw_path: Optional[str]) -> Optional[str]:
+    if not raw_path:
+        return None
+    try:
+        return Path(raw_path).resolve().relative_to(DOWNLOAD_DIR.resolve()).as_posix()
+    except Exception:
+        return os.path.basename(raw_path)
+
 def extract_clean_error_message(lines: List[str], exit_code: int, target_url: Optional[str] = None) -> str:
     """
     Parses yt-dlp output lines and extracts a human-actionable error explanation
     instead of opaque shell exit codes.
     """
+    full_output_lower = "\n".join(lines).lower()
     error_lines = [l for l in lines if "ERROR:" in l or "Error:" in l]
     if not error_lines:
         error_lines = [l for l in lines if "Traceback" in l or "Exception:" in l or "Failed" in l or "403" in l]
@@ -442,6 +451,12 @@ def extract_clean_error_message(lines: List[str], exit_code: int, target_url: Op
     # Strip ERROR: [extractor] id: prefix
     cleaned = re.sub(r'^ERROR:\s*(?:\[[^\]]+\]\s*[^:]+:\s*)?', '', raw_err, flags=re.IGNORECASE).strip()
     lower_err = cleaned.lower()
+
+    # Check if YouTube rotated/invalidated the account cookies across all output warnings/errors
+    if ("cookies are no longer valid" in full_output_lower or "rotated in the browser" in full_output_lower) and (
+        any(k in lower_err for k in ["private video", "sign in", "members-only", "login required", "account required", "cookies"])
+    ):
+        return "YouTube Cookies Expired: Your browser rotated the session. Export fresh cookies from a Private/Incognito window and save them in Viddor's Cookie Vault."
 
     # Determine target host if possible
     host = None
@@ -465,8 +480,11 @@ def extract_clean_error_message(lines: List[str], exit_code: int, target_url: Op
     ]):
         return f"Domain Not Found: Could not resolve {host_display}. The website does not exist or the URL was misspelled."
 
-    # 2. Unsupported Site / Non-Video Webpage (e.g. ollama.com, text blogs, documentation)
-    if "unsupported url" in lower_err or "no video formats found" in lower_err or "no media found" in lower_err:
+    # 2. Unsupported Site / Client-Side Rendered Player
+    if "unsupported url" in lower_err:
+        return f"Unsupported Webpage URL: '{host or 'page'}' renders media client-side or has no direct extractor. Use the Viddor Browser Sniffer / Bookmarklet on the playing tab or paste the direct stream (.mkv/.mp4/.m3u8)."
+
+    if "no video formats found" in lower_err or "no media found" in lower_err:
         return f"Unsupported Site: {host_display.capitalize() if host else 'This website'} does not host any supported video stream or audio player."
 
     # 3. Connection Refused / Server Down
@@ -494,16 +512,12 @@ def extract_clean_error_message(lines: List[str], exit_code: int, target_url: Op
         return f"Authentication Required: Access is restricted. Import your account cookies for {host_display} to download."
 
     # 9. Bot Challenge
-    if "sign in to confirm you’re not a bot" in lower_err or "bot verification" in lower_err:
+    if "sign in to confirm you’re not a bot" in lower_err or "bot verification" in lower_err or "confirm you're not a bot" in lower_err:
         return f"Bot Challenge: {host_display.capitalize() if host else 'Platform'} requires verification. Upload Netscape cookies or switch extractor client."
 
     # 10. Video Unavailable / Geo-blocked
     if "video unavailable" in lower_err or "not available in your country" in lower_err or "geo-restricted" in lower_err:
         return f"Content Unavailable: The media on {host_display} is private, deleted, or geo-blocked in your region."
-
-    # 11. Unsupported URL / Single Page Application / Client-Side Rendered Player
-    if "unsupported url" in lower_err:
-        return f"Unsupported Webpage URL: '{host or 'page'}' renders media client-side using JavaScript. Click 'Send to Viddor' bookmarklet on the playing tab or paste the direct stream (.mkv/.mp4/.m3u8)."
 
     if len(cleaned) > 180:
         cleaned = cleaned[:177] + "..."
@@ -560,6 +574,9 @@ class DownloadManager:
                             setattr(job, "_request", DownloadRequest(urls=[job.url]))
                     else:
                         setattr(job, "_request", DownloadRequest(urls=[job.url]))
+
+                    if not job.relative_path and job.filepath:
+                        job.relative_path = _compute_relative_path(job.filepath)
 
                     # If server stopped mid-download or queued, preserve state as paused
                     if job.status in ("downloading", "merging", "queued"):
@@ -655,7 +672,11 @@ class DownloadManager:
             if not url or url.startswith("#") or not is_valid_media_target(url):
                 continue
             job_id = str(uuid.uuid4())[:8]
-            title = f"Queued: {url[:50]}..."
+            title = (
+                request.custom_title.strip()
+                if getattr(request, "custom_title", None) and request.custom_title.strip()
+                else f"Queued: {url[:50]}..."
+            )
             if url.startswith("magnet:?"):
                 try:
                     from urllib.parse import parse_qs, urlparse, unquote
@@ -1035,22 +1056,24 @@ class DownloadManager:
                         raw_dest = dest_match.group(1).strip()
                         job.filename = os.path.basename(raw_dest)
                         job.filepath = raw_dest
+                        job.relative_path = _compute_relative_path(raw_dest)
                         job.title = job.filename
 
                         # Check for live preview availability
                         part_file = Path(raw_dest + ".part")
                         if part_file.exists() and part_file.stat().st_size > 1024 * 1024:
                             job.can_preview = True
-                            job.part_filepath = os.path.basename(raw_dest)
+                            job.part_filepath = job.relative_path or os.path.basename(raw_dest)
                         elif Path(raw_dest).exists() and Path(raw_dest).stat().st_size > 1024 * 1024:
                             job.can_preview = True
-                            job.part_filepath = os.path.basename(raw_dest)
+                            job.part_filepath = job.relative_path or os.path.basename(raw_dest)
 
                     aria2_dest_match = ARIA2_COMPLETE_PATTERN.search(line)
                     if aria2_dest_match:
                         raw_dest = aria2_dest_match.group(1).strip()
                         job.filename = os.path.basename(raw_dest)
                         job.filepath = raw_dest
+                        job.relative_path = _compute_relative_path(raw_dest)
                         job.title = job.filename
                         job.progress = 100.0
                         job.can_preview = True
@@ -1060,6 +1083,7 @@ class DownloadManager:
                         raw_dest = already_match.group(1).strip()
                         job.filename = os.path.basename(raw_dest)
                         job.filepath = raw_dest
+                        job.relative_path = _compute_relative_path(raw_dest)
                         job.title = job.filename
                         job.progress = 100.0
                         job.can_preview = True
@@ -1070,6 +1094,7 @@ class DownloadManager:
                         merged_dest = merger_match.group(1).strip()
                         job.filename = os.path.basename(merged_dest)
                         job.filepath = merged_dest
+                        job.relative_path = _compute_relative_path(merged_dest)
 
                     # Throttle status updates to UI to avoid flooding websockets
                     now = datetime.now().timestamp()
@@ -1110,6 +1135,8 @@ class DownloadManager:
                                         reasons.append("Prioritized English audio as primary track (Track 0 Default)")
                                     if opt_res.get("transcoded"):
                                         reasons.append("Converted audio to web-compatible AAC for browser playback")
+                                    if opt_res.get("video_transcoded"):
+                                        reasons.append("Transcoded HEVC video to web-compatible H.264")
                                     summary = "; ".join(reasons) if reasons else "Optimized audio streams"
                                     await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] {summary}.")
 
