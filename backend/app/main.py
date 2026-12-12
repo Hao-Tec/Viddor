@@ -327,7 +327,7 @@ async def inspect_url(req: InspectRequest):
     is_direct_stream = any(target_url.lower().endswith(ext) or f"{ext}?" in target_url.lower() for ext in [".m3u8", ".mpd", ".mp4", ".mkv", ".webm", ".ts"])
     if not target_url.startswith("magnet:?") and not is_direct_stream and not any(k in target_url for k in ["youtube.com", "youtu.be", "tiktok.com", "instagram.com"]):
         try:
-            detected_page_streams = await extract_page_media_streams(target_url, referer=eff_referer)
+            detected_page_streams = await extract_page_media_streams(target_url, referer=eff_referer, cookies_enabled=req.cookies_enabled)
         except Exception:
             pass
 
@@ -373,9 +373,11 @@ async def inspect_url(req: InspectRequest):
                     first_stream["url"],
                     req.cookies_enabled,
                     req.player_client or "default",
-                    eff_referer or target_url,
+                    first_stream.get("referer") or eff_referer or target_url,
                     "chrome",
                 )
+                if info and first_stream.get("preserve_title") and first_stream.get("title"):
+                    info["title"] = first_stream["title"]
             except Exception:
                 pass
 
@@ -409,10 +411,11 @@ async def inspect_url(req: InspectRequest):
     if not info:
         raise HTTPException(status_code=404, detail="No stream or metadata could be extracted")
 
-    duration = info.get("duration")
+    raw_duration = info.get("duration")
+    duration = int(round(raw_duration)) if isinstance(raw_duration, (int, float)) else None
     duration_str = info.get("duration_string")
-    if not duration_str and duration:
-        m, s = divmod(int(duration), 60)
+    if not duration_str and duration is not None:
+        m, s = divmod(duration, 60)
         h, m = divmod(m, 60)
         duration_str = f"{h:d}:{m:02d}:{s:02d}" if h > 0 else f"{m:02d}:{s:02d}"
 

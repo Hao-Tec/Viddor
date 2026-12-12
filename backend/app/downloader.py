@@ -7,7 +7,7 @@ import ssl
 import sys
 import uuid
 import urllib.request
-from urllib.parse import urljoin, urlparse, unquote
+from urllib.parse import urljoin, urlparse, unquote, parse_qs
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Set
@@ -294,7 +294,103 @@ def optimize_audio_and_language_priority(file_path: Path) -> dict:
     except Exception as e:
         return {"modified": False, "reason": str(e)}
 
-async def extract_page_media_streams(page_url: str, referer: Optional[str] = None, depth: int = 0) -> List[dict]:
+def _load_cookies_for_url(url: str) -> Dict[str, str]:
+    """Loads matching Netscape cookies from COOKIES_FILE for the target URL host."""
+    cookies: Dict[str, str] = {}
+    if not COOKIES_FILE.exists() or COOKIES_FILE.stat().st_size == 0:
+        return cookies
+    try:
+        import http.cookiejar
+        host = (urlparse(url).hostname or "").lower()
+        if not host:
+            return cookies
+        cj = http.cookiejar.MozillaCookieJar(str(COOKIES_FILE))
+        cj.load(ignore_discard=True, ignore_expires=True)
+        for c in cj:
+            cdom = (c.domain or "").lstrip(".").lower()
+            if cdom and (host == cdom or host.endswith("." + cdom)):
+                cookies[c.name] = c.value
+    except Exception:
+        pass
+    return cookies
+
+
+def _extract_learnworlds_streams(page_url: str, html: str, cookies: Dict[str, str]) -> List[dict]:
+    """Resolves authenticated LearnWorlds /path-player course units to their underlying video provider URLs."""
+    parsed = urlparse(page_url)
+    qs = parse_qs(parsed.query)
+    is_lw = ("/path-player" in parsed.path.lower() and "courseid" in qs) or (
+        "lw_client" in (html or "") and "courseid" in qs
+    )
+    if not is_lw:
+        return []
+
+    course_id = (qs.get("courseid") or [""])[0].strip()
+    if not course_id:
+        return []
+
+    raw_unit = (qs.get("unit") or [""])[0].strip()
+    unit_id = raw_unit[:-4] if raw_unit.endswith("Unit") else raw_unit
+
+    base_origin = f"{parsed.scheme}://{parsed.netloc}"
+    api_url = f"{base_origin}/api/course/{course_id}?contents&path-player"
+
+    data = None
+    try:
+        from curl_cffi import requests as cffi_requests
+        resp = cffi_requests.get(
+            api_url,
+            cookies=cookies or None,
+            headers={"Referer": page_url, "Accept": "application/json"},
+            impersonate="chrome",
+            timeout=15,
+            verify=False,
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+    except Exception:
+        data = None
+
+    if not isinstance(data, dict):
+        return []
+
+    videos = (data.get("course") or {}).get("videos") or {}
+    if not isinstance(videos, dict) or not videos:
+        return []
+
+    candidates = [videos[unit_id]] if unit_id and unit_id in videos else list(videos.values())[:5]
+    results: List[dict] = []
+    for v in candidates:
+        if not isinstance(v, dict):
+            continue
+        vtype = (v.get("type") or "").strip().lower()
+        sourceid = (v.get("sourceid") or "").strip()
+        vimeoid = (v.get("vimeoid") or "").strip()
+        title = (v.get("title") or "Course Lesson").strip()
+
+        resolved_url = ""
+        if vtype == "wistia" and sourceid:
+            resolved_url = f"https://fast.wistia.net/embed/iframe/{sourceid}"
+        elif (vtype == "vimeo" and (vimeoid or sourceid)) or vimeoid:
+            resolved_url = f"https://player.vimeo.com/video/{vimeoid or sourceid}"
+        elif vtype == "youtube" and sourceid:
+            resolved_url = f"https://www.youtube.com/watch?v={sourceid}"
+        elif sourceid.startswith("http://") or sourceid.startswith("https://"):
+            resolved_url = sourceid
+
+        if resolved_url:
+            results.append({
+                "url": resolved_url,
+                "title": title,
+                "preserve_title": True,
+                "media_type": "video",
+                "referer": f"{base_origin}/",
+                "subtitles": [],
+            })
+    return results
+
+
+async def extract_page_media_streams(page_url: str, referer: Optional[str] = None, depth: int = 0, cookies_enabled: bool = True) -> List[dict]:
     """
     Scrapes an HTML webpage for ALL embedded media sources (<video>, <source>, iframes, direct .m3u8/.mp4/.mkv).
     Recursively inspects embedded player iframes (e.g. vidnest, vidsrc, streamtape, embed players) up to depth 1.
@@ -321,6 +417,7 @@ async def extract_page_media_streams(page_url: str, referer: Optional[str] = Non
             }]
 
         effective_ref = (referer.strip() if referer and referer.strip() else "") or _origin_from_url(page_url)
+        cookies = _load_cookies_for_url(page_url) if cookies_enabled else {}
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
@@ -342,6 +439,7 @@ async def extract_page_media_streams(page_url: str, referer: Optional[str] = Non
                         with cffi_requests.get(
                             page_url,
                             headers=headers,
+                            cookies=cookies or None,
                             impersonate=profile,
                             timeout=12,
                             verify=False,
@@ -369,7 +467,10 @@ async def extract_page_media_streams(page_url: str, referer: Optional[str] = Non
                 pass
 
             # Fallback: standard library urllib
-            req = urllib.request.Request(page_url, headers=headers)
+            urllib_headers = dict(headers)
+            if cookies:
+                urllib_headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in cookies.items())
+            req = urllib.request.Request(page_url, headers=urllib_headers)
             ctx = ssl.create_default_context()
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE
@@ -381,6 +482,13 @@ async def extract_page_media_streams(page_url: str, referer: Optional[str] = Non
                 return chunk.decode('utf-8', errors='ignore')
 
         html = await loop.run_in_executor(None, _fetch)
+
+        # LearnWorlds /path-player course API resolution (works for private/enrolled courses when cookies are loaded)
+        if depth == 0:
+            lw_streams = await loop.run_in_executor(None, _extract_learnworlds_streams, page_url, html or "", cookies)
+            if lw_streams:
+                return lw_streams
+
         if not html:
             return streams
 
@@ -446,7 +554,7 @@ async def extract_page_media_streams(page_url: str, referer: Optional[str] = Non
         if depth == 0 and found_iframes:
             for iframe_url in found_iframes[:2]:
                 try:
-                    sub_streams = await extract_page_media_streams(iframe_url, referer=page_url, depth=depth + 1)
+                    sub_streams = await extract_page_media_streams(iframe_url, referer=page_url, depth=depth + 1, cookies_enabled=cookies_enabled)
                     for ss in sub_streams:
                         if ss["url"] not in seen_urls:
                             seen_urls.add(ss["url"])
@@ -472,8 +580,8 @@ async def extract_page_media_streams(page_url: str, referer: Optional[str] = Non
         pass
     return streams
 
-async def extract_embedded_media_url(page_url: str, referer: Optional[str] = None) -> Optional[dict]:
-    streams = await extract_page_media_streams(page_url, referer)
+async def extract_embedded_media_url(page_url: str, referer: Optional[str] = None, cookies_enabled: bool = True) -> Optional[dict]:
+    streams = await extract_page_media_streams(page_url, referer, cookies_enabled=cookies_enabled)
     return streams[0] if streams else None
 
 def _compute_relative_path(raw_path: Optional[str]) -> Optional[str]:
@@ -1359,10 +1467,12 @@ class DownloadManager:
                 elif unsupported_url_detected:
                     # Attempt automatic fallback extraction from page HTML
                     await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Attempting automatic embedded video source extraction from webpage...")
-                    extracted = await extract_embedded_media_url(job.url, req.custom_referer)
+                    extracted = await extract_embedded_media_url(job.url, req.custom_referer, req.cookies_enabled)
                     if extracted and extracted.get("url") and extracted.get("url") != job.url:
                         media_link = extracted["url"]
                         page_ref = extracted["referer"]
+                        if extracted.get("preserve_title") and extracted.get("title") and not (req.custom_title and req.custom_title.strip()):
+                            req.custom_title = extracted["title"]
                         await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Extracted direct stream: {media_link}")
                         job.url = media_link
                         req.custom_referer = page_ref
