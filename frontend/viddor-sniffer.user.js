@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Viddor Universal Media Sniffer
 // @namespace    https://github.com/Hao-Tec/Viddor
-// @version      1.3.3
+// @version      1.3.4
 // @description  Automatically detects video streams (.m3u8, .mp4, .mkv) and subtitles (.vtt, .srt) across all streaming sites and nested iframes, sending them to Viddor with 1 click.
 // @author       Viddor
 // @match        *://*/*
@@ -75,25 +75,26 @@
         return;
       }
 
-      // Check for video streams
+      // Check for video streams (HLS .m3u8, DASH .mpd, direct MP4/MKV/WEBM/MOV)
       const isHls = pathname.endsWith('.m3u8') || fullUrl.includes('.m3u8?');
-      const isVideo = pathname.endsWith('.mp4') || pathname.endsWith('.mkv') || pathname.endsWith('.webm') || fullUrl.includes('.mp4?') || fullUrl.includes('.mkv?');
+      const isDash = pathname.endsWith('.mpd') || fullUrl.includes('.mpd?');
+      const isVideo = pathname.endsWith('.mp4') || pathname.endsWith('.mkv') || pathname.endsWith('.webm') || pathname.endsWith('.mov') || fullUrl.includes('.mp4?') || fullUrl.includes('.mkv?') || fullUrl.includes('.webm?');
 
-      if (isHls || isVideo) {
+      if (isHls || isDash || isVideo) {
         // Exclude tiny ad clips or tracking beacons
         if (pathname.includes('/ads/') || pathname.includes('telemetry') || pathname.includes('/beacon')) return;
 
         let priority = 50;
-        let mediaType = 'HLS (.m3u8)';
+        let mediaType = isDash ? 'DASH (.mpd)' : 'HLS (.m3u8)';
 
         if (pathname.endsWith('.mkv')) {
           mediaType = 'MKV';
           priority = 95;
-        } else if (pathname.endsWith('.mp4') || pathname.endsWith('.webm')) {
+        } else if (pathname.endsWith('.mp4') || pathname.endsWith('.webm') || pathname.endsWith('.mov')) {
           mediaType = 'MP4';
           priority = 90;
-        } else if (isHls) {
-          if (pathname.includes('master') || pathname.includes('playlist') || pathname.includes('index')) {
+        } else if (isHls || isDash) {
+          if (pathname.includes('master') || pathname.includes('playlist') || pathname.includes('index') || isDash) {
             priority = 100; // Multivariant master manifests with full 1080p video + audio
           } else {
             priority = 60;
@@ -173,6 +174,60 @@
           checkUrlForMedia(src, isTop ? window.location.href : document.referrer || window.location.href);
         }
       });
+
+      // Helper for embedded provider URLs when <video> uses encrypted/MSE blob: playback
+      const registerProviderEmbed = (embedUrl, labelType) => {
+        if (!embedUrl || detectedStreams.has(embedUrl)) return;
+        const item = {
+          url: embedUrl,
+          subUrl: getBestSubtitleUrl(),
+          title: cleanPageTitle(),
+          referer: isTop ? window.location.href : document.referrer || window.location.href,
+          type: labelType || 'Embed',
+          priority: 40,
+          detectedAt: Date.now()
+        };
+        detectedStreams.set(embedUrl, item);
+        broadcastFoundStreams();
+      };
+
+      // Scan Mux, Cloudflare Stream, Wistia, Lite-YouTube Web Components & Provider Iframes
+      document.querySelectorAll('mux-player[playback-id], mux-video[playback-id]').forEach(el => {
+        const pid = el.getAttribute('playback-id');
+        if (pid) checkUrlForMedia(`https://stream.mux.com/${pid}.m3u8`, window.location.href);
+      });
+      document.querySelectorAll('stream[src]').forEach(el => {
+        const uid = el.getAttribute('src');
+        if (uid && /^[a-f0-9]{32}$/i.test(uid)) {
+          checkUrlForMedia(`https://cloudflarestream.com/${uid}/manifest/video.m3u8`, window.location.href);
+        }
+      });
+      document.querySelectorAll('[class*="wistia_async_"], [data-wistia-id]').forEach(el => {
+        const m = (el.className || '').match(/wistia_async_([a-zA-Z0-9]{8,16})/);
+        const wid = el.getAttribute('data-wistia-id') || (m ? m[1] : '');
+        if (wid) registerProviderEmbed(`https://fast.wistia.net/embed/iframe/${wid}`, 'Wistia');
+      });
+      document.querySelectorAll('lite-youtube[videoid]').forEach(el => {
+        const yid = el.getAttribute('videoid');
+        if (yid) registerProviderEmbed(`https://www.youtube.com/watch?v=${yid}`, 'YouTube');
+      });
+      document.querySelectorAll('iframe[src]').forEach(fr => {
+        const fsrc = fr.getAttribute('src') || '';
+        if (/player\.vimeo\.com\/video\/|fast\.wistia\.(?:com|net)\/embed\/|iframe\.mediadelivery\.net\/|loom\.com\/embed\//i.test(fsrc)) {
+          registerProviderEmbed(new URL(fsrc, window.location.href).href, 'Embed');
+        }
+      });
+
+      // Scan Performance Resource Timing entries for manifests loaded before fetch/XHR hook attached
+      if (window.performance && typeof window.performance.getEntriesByType === 'function') {
+        const entries = window.performance.getEntriesByType('resource');
+        for (let i = Math.max(0, entries.length - 60); i < entries.length; i++) {
+          const name = entries[i] && entries[i].name;
+          if (name && /\.(?:m3u8|mpd|mp4|mkv|vtt|srt)(?:\?|$)/i.test(name)) {
+            checkUrlForMedia(name, window.location.href);
+          }
+        }
+      }
     } catch (_) {}
   }
 

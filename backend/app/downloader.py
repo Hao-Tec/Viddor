@@ -294,6 +294,20 @@ def optimize_audio_and_language_priority(file_path: Path) -> dict:
     except Exception as e:
         return {"modified": False, "reason": str(e)}
 
+def _unescape_html_url(raw: str) -> str:
+    """Normalizes JSON-escaped and HTML-entity-escaped URLs extracted from inline scripts."""
+    if not raw:
+        return ""
+    return (
+        raw.replace("\\/", "/")
+           .replace("\\u002F", "/")
+           .replace("\\u002f", "/")
+           .replace("\\u0026", "&")
+           .replace("&amp;", "&")
+           .strip()
+    )
+
+
 def _load_cookies_for_url(url: str) -> Dict[str, str]:
     """Loads matching Netscape cookies from COOKIES_FILE for the target URL host."""
     cookies: Dict[str, str] = {}
@@ -377,6 +391,9 @@ def _extract_learnworlds_streams(page_url: str, html: str, cookies: Dict[str, st
             resolved_url = f"https://www.youtube.com/watch?v={sourceid}"
         elif sourceid.startswith("http://") or sourceid.startswith("https://"):
             resolved_url = sourceid
+        elif v.get("courseId") and v.get("id"):
+            # Fallback for LearnWorlds native / custom video library units
+            resolved_url = f"{base_origin}/videoplayer?courseid={v['courseId']}&videoid={v['id']}"
 
         if resolved_url:
             results.append({
@@ -492,6 +509,30 @@ async def extract_page_media_streams(page_url: str, referer: Optional[str] = Non
         if not html:
             return streams
 
+        import html as html_lib
+        title_match = re.search(r'<title[^>]*>(.*?)</title>', html, re.IGNORECASE | re.DOTALL)
+        page_title = html_lib.unescape(re.sub(r'\s+', ' ', title_match.group(1)).strip()) if title_match else ""
+        norm_html = _unescape_html_url(html)
+
+        def _add_stream(url: str, title: Optional[str] = None, media_type: Optional[str] = None, preserve_title: bool = False, stream_ref: Optional[str] = None):
+            clean_u = _unescape_html_url(url)
+            if not clean_u or not (clean_u.startswith("http://") or clean_u.startswith("https://")):
+                return
+            if clean_u in seen_urls:
+                return
+            seen_urls.add(clean_u)
+            low_u = clean_u.lower()
+            mtype = media_type or ("hls" if ".m3u8" in low_u else ("dash" if ".mpd" in low_u else "video"))
+            fname = Path(urlparse(clean_u).path).stem or page_title or f"Stream {len(streams) + 1}"
+            streams.append({
+                "url": clean_u,
+                "title": (title or page_title or unquote(fname)).strip(),
+                "preserve_title": preserve_title,
+                "media_type": mtype,
+                "referer": stream_ref or page_url,
+                "subtitles": detected_tracks
+            })
+
         # Extract companion subtitle <track> elements from page DOM
         detected_tracks = []
         for m in re.finditer(r'<track[^>]+src=["\']([^"\']+\.(?:vtt|srt)[^"\']*)["\']', html, re.IGNORECASE):
@@ -504,41 +545,49 @@ async def extract_page_media_streams(page_url: str, referer: Optional[str] = Non
                 detected_tracks.append({"url": full_t, "label": t_label})
 
         # 1. Regex find all <video> or <source> tags
-        for m in re.finditer(r'<(?:source|video)[^>]+src=["\']([^"\']+\.(?:mkv|mp4|webm|m3u8)[^"\']*)["\']', html, re.IGNORECASE):
-            raw = m.group(1).strip()
-            full_url = urljoin(page_url, raw)
-            if full_url not in seen_urls:
-                seen_urls.add(full_url)
-                mtype = "hls" if ".m3u8" in full_url.lower() else "video"
-                fname = Path(urlparse(full_url).path).name or f"Stream {len(streams) + 1}"
-                streams.append({
-                    "url": full_url,
-                    "title": unquote(fname),
-                    "media_type": mtype,
-                    "referer": page_url,
-                    "subtitles": detected_tracks
-                })
+        for m in re.finditer(r'<(?:source|video)[^>]+src=["\']([^"\']+\.(?:mkv|mp4|webm|mov|m4v|m3u8|mpd)[^"\']*)["\']', html, re.IGNORECASE):
+            full_url = urljoin(page_url, m.group(1).strip())
+            fname = Path(urlparse(full_url).path).name
+            _add_stream(full_url, title=page_title or unquote(fname))
 
-        # 2. Find direct media URLs in page scripts / JSON configs (e.g. file: "...", sources: [...], m3u8 manifests)
-        for m in re.finditer(r'["\'](https?://[^"\']+\.(?:m3u8|mp4|mkv))(?:\?[^"\']*)?["\']', html, re.IGNORECASE):
+        # 1b. OpenGraph, Twitter Card, and JSON-LD structured media tags
+        for m in re.finditer(r'<meta[^>]+(?:property|name)=["\'](?:og:video(?::secure_url|:url)?|twitter:player:stream)["\'][^>]+content=["\']([^"\']+)["\']', html, re.IGNORECASE):
+            _add_stream(urljoin(page_url, m.group(1).strip()))
+        for m in re.finditer(r'"(?:contentUrl|embedUrl)"\s*:\s*"(https?://[^"]+)"', norm_html, re.IGNORECASE):
+            _add_stream(m.group(1))
+
+        # 1c. Modern LMS & JS Player Embeds (Wistia async divs, Mux Web Components, Cloudflare Stream, Vimeo hash embeds, Bunny Stream, Loom, Lite-YouTube)
+        for m in re.finditer(r'(?:wistia_async_|data-wistia-id=["\']|fast\.wistia\.(?:com|net)/embed/(?:medias|iframe)/)([a-zA-Z0-9]{8,16})', norm_html, re.IGNORECASE):
+            _add_stream(f"https://fast.wistia.net/embed/iframe/{m.group(1)}", media_type="embed", preserve_title=bool(page_title))
+        for m in re.finditer(r'<mux-(?:player|video)[^>]+playback-id=["\']([a-zA-Z0-9]+)["\']', html, re.IGNORECASE):
+            _add_stream(f"https://stream.mux.com/{m.group(1)}.m3u8", media_type="hls", preserve_title=bool(page_title))
+        for m in re.finditer(r'<stream[^>]+src=["\']([a-f0-9]{32})["\']', html, re.IGNORECASE):
+            _add_stream(f"https://cloudflarestream.com/{m.group(1)}/manifest/video.m3u8", media_type="hls", preserve_title=bool(page_title))
+        for m in re.finditer(r'<lite-youtube[^>]+videoid=["\']([a-zA-Z0-9_-]{6,15})["\']', html, re.IGNORECASE):
+            _add_stream(f"https://www.youtube.com/watch?v={m.group(1)}", media_type="embed", preserve_title=bool(page_title))
+        for m in re.finditer(r'(https?://player\.vimeo\.com/video/\d+(?:\?[^"\'\s<>]+)?)', norm_html, re.IGNORECASE):
+            _add_stream(m.group(1), media_type="embed", preserve_title=bool(page_title))
+        for m in re.finditer(r'data-vimeo-id=["\'](\d{6,14})["\']', html, re.IGNORECASE):
+            _add_stream(f"https://player.vimeo.com/video/{m.group(1)}", media_type="embed", preserve_title=bool(page_title))
+        for m in re.finditer(r'(https?://iframe\.mediadelivery\.net/(?:embed|play)/[^"\'\s<>]+)', norm_html, re.IGNORECASE):
+            _add_stream(m.group(1), media_type="embed", preserve_title=bool(page_title))
+        for m in re.finditer(r'(https?://(?:www\.)?loom\.com/(?:embed|share)/[a-f0-9]{16,40})', norm_html, re.IGNORECASE):
+            _add_stream(m.group(1).replace("/embed/", "/share/"), media_type="embed", preserve_title=bool(page_title))
+
+        # 2. Find direct media URLs in page scripts / JSON configs (__NEXT_DATA__, Nuxt, JWPlayer, etc.) preserving signed query strings
+        for m in re.finditer(r'["\'](https?://[^"\'\s<>]+\.(?:m3u8|mpd|mp4|mkv|webm|mov)(?:\?[^"\'\s<>]*)?)["\']', norm_html, re.IGNORECASE):
             full_url = m.group(1).strip()
-            if full_url not in seen_urls:
-                seen_urls.add(full_url)
-                mtype = "hls" if ".m3u8" in full_url.lower() else "video"
-                fname = Path(urlparse(full_url).path).stem or f"Stream {len(streams) + 1}"
-                streams.append({
-                    "url": full_url,
-                    "title": unquote(fname),
-                    "media_type": mtype,
-                    "referer": page_url,
-                    "subtitles": detected_tracks
-                })
+            if any(bad in full_url.lower() for bad in ("/ads/", "/beacon", "telemetry", ".js?", ".css?")):
+                continue
+            _add_stream(full_url)
 
-        # 3. Detect and crawl embedded player iframes (vidnest, vidsrc, streamtape, embed, player)
+        # 3. Detect and crawl embedded player iframes
         iframe_keywords = [
-            "youtube", "vimeo", "dailymotion", "bilibili", "player", "embed",
-            "vidnest", "vidsrc", "streamtape", "rabbitstream", "megacloud",
-            "filemoon", "vidcore", "cineby", "movie", "video", "stream"
+            "youtube", "youtu.be", "vimeo", "dailymotion", "bilibili", "player", "embed",
+            "wistia", "mediadelivery", "bunny", "loom", "cloudflarestream", "videodelivery",
+            "mux", "jwplayer", "brightcove", "sproutvideo", "vidyard", "panopto", "kaltura",
+            "twitch", "rumble", "odysee", "vidnest", "vidsrc", "streamtape", "rabbitstream",
+            "megacloud", "filemoon", "vidcore", "cineby", "movie", "video", "stream"
         ]
         found_iframes = []
         for m in re.finditer(r'<iframe[^>]+src=["\']([^"\']+)["\']', html, re.IGNORECASE):
@@ -1233,8 +1282,12 @@ class DownloadManager:
                         # Stream line directly to terminal
                         await self.broadcast_log(f"[{job_id}] {line}")
 
-                        # Detect unsupported URL on generic embed pages
-                        if "Unsupported URL" in line:
+                        # Detect unsupported URL or missing direct formats on generic embed pages
+                        if "Unsupported URL" in line or (
+                            "No video formats found" in line
+                            and "youtube.com" not in job.url.lower()
+                            and "youtu.be" not in job.url.lower()
+                        ):
                             unsupported_url_detected = True
 
                         prog_match = PROGRESS_PATTERN.search(line)

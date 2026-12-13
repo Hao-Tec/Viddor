@@ -364,8 +364,8 @@ async def inspect_url(req: InspectRequest):
             except Exception as e3:
                 raw_err = str(e3)
 
-        # Attempt embed scraping if yt-dlp reports unsupported URL
-        if not info and "Unsupported URL" in raw_err and detected_page_streams:
+        # Attempt embed scraping if yt-dlp reports unsupported URL or no video formats on generic site
+        if not info and ("unsupported url" in raw_err.lower() or "no video formats" in raw_err.lower()) and detected_page_streams:
             first_stream = detected_page_streams[0]
             try:
                 info = await asyncio.to_thread(
