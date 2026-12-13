@@ -288,7 +288,9 @@ function filterLibrary() {
   if (summaryEl) {
     if (libraryFiles.length > 0) {
       const totalBytes = filtered.reduce((acc, f) => acc + (f.size || 0), 0);
-      const catPrefix = activeCategoryFilter !== 'All' ? `${activeCategoryFilter} • ` : '';
+      const catPrefix = selectedCategoryFilter === null
+        ? ''
+        : (selectedCategoryFilter === '__uncategorized__' ? 'General • ' : `${selectedCategoryFilter} • `);
       summaryEl.textContent = `${catPrefix}Showing ${filtered.length} of ${libraryFiles.length} ${libraryFiles.length === 1 ? 'file' : 'files'} (${formatTotalLibraryBytes(totalBytes)})`;
     } else {
       summaryEl.textContent = "";
