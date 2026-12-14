@@ -758,10 +758,14 @@ async def stream_file(file_path: str, request: Request):
     except (ValueError, RuntimeError):
         raise HTTPException(status_code=403, detail="Access denied")
     
-    # If the target file doesn't exist, check if an in-progress .part file exists for live preview
+    # If the target file doesn't exist, resolve stripped base file (from stale .part-Frag* paths) or in-progress .part file
     if not target.exists() or not target.is_file():
-        part_target = Path(str(target) + ".part")
-        if part_target.exists() and part_target.is_file():
+        import re as _re
+        stripped_target = Path(_re.sub(r'\.part(?:-Frag\d+)?(?:\.part)?$', '', str(target), flags=_re.IGNORECASE))
+        part_target = Path(str(stripped_target) + ".part")
+        if stripped_target.exists() and stripped_target.is_file():
+            target = stripped_target
+        elif part_target.exists() and part_target.is_file():
             target = part_target
         else:
             raise HTTPException(status_code=404, detail="Media file not found")

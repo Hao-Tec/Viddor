@@ -1312,23 +1312,24 @@ class DownloadManager:
                                 except ValueError:
                                     pass
 
-                        # Parse destination / filename
+                        # Parse destination / filename (strip yt-dlp fragment suffixes like .part-Frag866)
                         dest_match = DESTINATION_PATTERN.search(line)
                         if dest_match:
                             raw_dest = dest_match.group(1).strip()
-                            job.filename = os.path.basename(raw_dest)
-                            job.filepath = raw_dest
-                            job.relative_path = _compute_relative_path(raw_dest)
+                            clean_dest = re.sub(r'\.part(?:-Frag\d+)?(?:\.part)?$', '', raw_dest, flags=re.IGNORECASE)
+                            job.filename = os.path.basename(clean_dest)
+                            job.filepath = clean_dest
+                            job.relative_path = _compute_relative_path(clean_dest)
                             job.title = job.filename
 
-                            # Check for live preview availability
-                            part_file = Path(raw_dest + ".part")
+                            # Check for live preview availability on the actual media or .part file
+                            part_file = Path(clean_dest + ".part")
                             if part_file.exists() and part_file.stat().st_size > 1024 * 1024:
                                 job.can_preview = True
-                                job.part_filepath = job.relative_path or os.path.basename(raw_dest)
-                            elif Path(raw_dest).exists() and Path(raw_dest).stat().st_size > 1024 * 1024:
+                                job.part_filepath = job.relative_path or os.path.basename(clean_dest)
+                            elif Path(clean_dest).exists() and Path(clean_dest).stat().st_size > 1024 * 1024:
                                 job.can_preview = True
-                                job.part_filepath = job.relative_path or os.path.basename(raw_dest)
+                                job.part_filepath = job.relative_path or os.path.basename(clean_dest)
 
                         aria2_dest_match = ARIA2_COMPLETE_PATTERN.search(line)
                         if aria2_dest_match:
