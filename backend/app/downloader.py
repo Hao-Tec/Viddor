@@ -7,7 +7,7 @@ import ssl
 import sys
 import uuid
 import urllib.request
-from urllib.parse import urljoin, urlparse, unquote, parse_qs
+from urllib.parse import urljoin, urlparse, unquote, parse_qs, quote, urlunparse
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Set
@@ -1459,10 +1459,15 @@ class DownloadManager:
                                             if not sub_url:
                                                 continue
                                             sub_parsed = urlparse(sub_url)
+                                            # Encode unescaped spaces/unicode in subtitle paths without double-encoding %20
+                                            safe_path = quote(unquote(sub_parsed.path), safe="/:@!$&'()*+,;=-._~")
+                                            encoded_sub_url = urlunparse(sub_parsed._replace(path=safe_path))
+
                                             sub_ext = Path(sub_parsed.path).suffix.lower()
                                             if not sub_ext or sub_ext not in ['.vtt', '.srt']:
                                                 sub_ext = '.vtt'
-                                            stem_label = unquote(Path(sub_parsed.path).stem) or f"track_{sub_idx + 1}"
+                                            raw_stem = unquote(Path(sub_parsed.path).stem)
+                                            stem_label = re.sub(r'[\\/:*?"<>|]+', '_', raw_stem).strip() or f"track_{sub_idx + 1}"
                                             target_sub_file = fp.parent / f"{fp.stem}.{stem_label}{sub_ext}"
                                             
                                             sub_referer = (req.custom_referer.strip() if req.custom_referer and req.custom_referer.strip() else "") or _origin_from_url(job.url) or job.url
@@ -1476,22 +1481,26 @@ class DownloadManager:
                                             sub_bytes = None
                                             try:
                                                 from curl_cffi import requests as cffi_requests
-                                                c_resp = cffi_requests.get(sub_url, headers=sub_headers, impersonate="chrome", timeout=12, verify=False)
+                                                c_resp = cffi_requests.get(encoded_sub_url, headers=sub_headers, impersonate="chrome", timeout=12, verify=False)
                                                 if 200 <= c_resp.status_code < 400:
                                                     sub_bytes = c_resp.content[:5 * 1024 * 1024]
                                             except Exception:
                                                 sub_bytes = None
                                             if sub_bytes is None:
-                                                s_req = urllib.request.Request(sub_url, headers=sub_headers)
+                                                s_req = urllib.request.Request(encoded_sub_url, headers=sub_headers)
                                                 s_ctx = ssl.create_default_context()
                                                 s_ctx.check_hostname = False
                                                 s_ctx.verify_mode = ssl.CERT_NONE
                                                 with urllib.request.urlopen(s_req, timeout=12, context=s_ctx) as s_resp:
                                                     sub_bytes = s_resp.read(5 * 1024 * 1024)
                                             if sub_bytes and len(sub_bytes) > 20:
-                                                with open(target_sub_file, "wb") as sf:
-                                                    sf.write(sub_bytes)
-                                                await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Saved companion subtitle: {target_sub_file.name}")
+                                                head_preview = sub_bytes[:256].decode("utf-8", errors="ignore").lstrip().lower()
+                                                if head_preview.startswith(("<!doctype", "<html")):
+                                                    await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] External subtitle skipped: server returned HTML instead of subtitle track")
+                                                else:
+                                                    with open(target_sub_file, "wb") as sf:
+                                                        sf.write(sub_bytes)
+                                                    await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Saved companion subtitle: {target_sub_file.name}")
                                         except Exception as sub_err:
                                             await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] External subtitle download skipped: {sub_err}")
 
