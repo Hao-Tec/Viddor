@@ -74,7 +74,7 @@ def extract_video_frame(filepath: Path, seek_pos: float, target_thumb: Path) -> 
             str(target_thumb)
         ]
         try:
-            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45)
             if target_thumb.exists() and target_thumb.stat().st_size > 1024:
                 return target_thumb
         except Exception:
@@ -95,7 +95,7 @@ def regenerate_video_thumbnail_frame(filepath: Path, cycle: int = 1) -> tuple[Op
             "-of", "default=noprint_wrappers=1:nokey=1",
             str(filepath)
         ]
-        probe_res = subprocess.run(probe_cmd, capture_output=True, text=True, timeout=5)
+        probe_res = subprocess.run(probe_cmd, capture_output=True, text=True, timeout=15)
         duration = 0.0
         try:
             duration = float(probe_res.stdout.strip())

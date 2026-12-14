@@ -686,7 +686,11 @@
         </div>
       </div>
       <div class="relative bg-black flex items-center justify-center aspect-video">
-        <video id="player-video" controls controlsList="nodownload" playsinline class="w-full h-full max-h-[70dvh] focus:outline-none" preload="metadata"></video>
+        <video id="player-video" controls controlsList="nodownload" playsinline class="w-full h-full max-h-[72dvh] focus:outline-none" preload="metadata"></video>
+        <div id="player-loading-overlay" class="hidden pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-black/55 backdrop-blur-[1px] text-white z-[5]">
+          <i data-lucide="loader-2" aria-hidden="true" class="w-8 h-8 animate-spin text-emerald-400"></i>
+          <span class="mt-2 text-xs font-medium tracking-wide text-slate-200">Buffering stream...</span>
+        </div>
         <div id="player-error-banner" class="hidden absolute inset-0 bg-slate-900/95 flex flex-col items-center justify-center p-4 sm:p-6 text-center space-y-3 z-10">
           <div class="w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-rose-500/20 text-rose-400 flex items-center justify-center">
             <i data-lucide="alert-triangle" aria-hidden="true" class="w-5 h-5 sm:w-6 sm:h-6"></i>
@@ -707,16 +711,32 @@
           </div>
         </div>
       </div>
-      <div class="flex items-center justify-between gap-2 px-3 sm:px-4 py-2 bg-slate-50 dark:bg-slate-800/40 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
-        <span class="hidden sm:inline font-mono">Shortcuts: Space Play/Pause &bull; &larr;/&rarr; &plusmn;5s &bull; M Mute &bull; C Subtitles &bull; F Fullscreen &bull; Esc Close</span>
-        <span class="sm:hidden text-slate-500 dark:text-slate-400 truncate">Use controls here or tap outside video to close menus</span>
-        <div class="flex items-center space-x-1.5 flex-shrink-0">
+      <div class="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2 bg-slate-50 dark:bg-slate-800/60 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-300">
+        <div class="flex items-center space-x-1 sm:space-x-1.5 flex-shrink-0">
+          <button type="button" id="player-playpause-btn" onclick="togglePlayerPlayPause()" class="p-1.5 rounded bg-slate-200/80 hover:bg-slate-300/80 dark:bg-slate-700/70 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 transition" title="Play / Pause (Space)">
+            <i data-lucide="play" aria-hidden="true" class="w-3.5 h-3.5"></i>
+          </button>
+          <button type="button" onclick="seekPlayerBy(-10)" class="px-2 py-1 rounded bg-slate-200/80 hover:bg-slate-300/80 dark:bg-slate-700/70 dark:hover:bg-slate-700 font-mono font-medium transition whitespace-nowrap" title="Rewind 10s (J)">-10s</button>
+          <button type="button" onclick="seekPlayerBy(10)" class="px-2 py-1 rounded bg-slate-200/80 hover:bg-slate-300/80 dark:bg-slate-700/70 dark:hover:bg-slate-700 font-mono font-medium transition whitespace-nowrap" title="Forward 10s (L)">+10s</button>
+          <button type="button" id="player-mute-btn" onclick="togglePlayerMute()" class="p-1.5 rounded bg-slate-200/80 hover:bg-slate-300/80 dark:bg-slate-700/70 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 transition" title="Mute / Unmute (M)">
+            <i data-lucide="volume-2" aria-hidden="true" class="w-3.5 h-3.5"></i>
+          </button>
+          <span id="player-meta-badge" class="hidden xs:inline-block pl-1.5 font-mono text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">0:00 / 0:00</span>
+        </div>
+        <div class="flex items-center space-x-1.5 flex-shrink-0 ml-auto">
           <button type="button" id="player-speed-btn" onclick="cyclePlayerSpeed()" class="px-2 py-1 rounded bg-slate-200/80 hover:bg-slate-300/80 dark:bg-slate-700/70 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-mono font-medium transition whitespace-nowrap" title="Cycle playback speed">1x</button>
           <button type="button" id="player-pip-btn" onclick="togglePlayerPiP()" class="hidden px-2 py-1 rounded bg-slate-200/80 hover:bg-slate-300/80 dark:bg-slate-700/70 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-medium flex items-center space-x-1 transition whitespace-nowrap" title="Picture in Picture">
             <i data-lucide="picture-in-picture-2" aria-hidden="true" class="w-3.5 h-3.5"></i>
             <span>PiP</span>
           </button>
+          <button type="button" id="player-theater-btn" onclick="togglePlayerTheaterMode()" class="px-2 py-1 rounded bg-slate-200/80 hover:bg-slate-300/80 dark:bg-slate-700/70 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-medium flex items-center space-x-1 transition whitespace-nowrap" title="Theater Mode (T)">
+            <i data-lucide="maximize-2" aria-hidden="true" class="w-3.5 h-3.5"></i>
+            <span class="hidden sm:inline">Theater</span>
+          </button>
         </div>
+      </div>
+      <div class="hidden sm:flex items-center justify-between px-4 py-1.5 bg-slate-100/70 dark:bg-slate-900/60 border-t border-slate-200/70 dark:border-slate-800/80 text-[10px] text-slate-400 font-mono">
+        <span>Shortcuts: Space Play &bull; &larr;/&rarr; &plusmn;5s &bull; J/L &plusmn;10s &bull; M Mute &bull; C Subtitles &bull; T Theater &bull; F Fullscreen &bull; Esc Close</span>
       </div>
     </div>
   </dialog>
@@ -1049,7 +1069,7 @@
   <script src="/js/app.js?v=2.6"></script>
   <script src="/js/terminal.js?v=2.6"></script>
   <script src="/js/queue.js?v=2.6"></script>
-  <script src="/js/library.js?v=2.7"></script>
+  <script src="/js/library.js?v=2.8"></script>
   <script src="/js/storage.js?v=2.6"></script>
   <script>
     if (window.lucide) lucide.createIcons();

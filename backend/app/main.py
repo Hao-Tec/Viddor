@@ -29,7 +29,8 @@ from .downloader import (
 from .storage import (
     get_storage_info, list_downloaded_files, delete_downloaded_file,
     move_downloaded_file, cleanup_trash_files, format_bytes,
-    ensure_video_thumbnail, regenerate_video_thumbnail_frame, format_seconds
+    ensure_video_thumbnail, regenerate_video_thumbnail_frame, format_seconds,
+    invalidate_files_cache
 )
 from .cookies import get_cookies_status, save_cookies_text, delete_cookies
 
@@ -723,17 +724,34 @@ async def move_file(req: MoveFileRequest):
     await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Storage] Moved '{Path(req.relative_path).name}' to '{target_name}'.")
     return {"success": True, "target_category": req.target_category}
 
-@app.post("/api/files/thumbnail/regenerate")
-async def regenerate_file_thumbnail(path: str, cycle: int = 1):
-    clean_path = unquote(path).lstrip("/\\")
+def _resolve_download_target(file_path: str, allow_part_fallback: bool = False) -> Path:
+    """Resolves a relative download path safely and normalizes stale .part-Frag* references."""
+    import re as _re
+    clean_path = unquote(file_path).lstrip("/\\")
     try:
         target = (DOWNLOAD_DIR / clean_path).resolve()
         target.relative_to(DOWNLOAD_DIR.resolve())
     except (ValueError, RuntimeError):
         raise HTTPException(status_code=403, detail="Access denied")
-    
-    if not target.exists() or not target.is_file():
-        raise HTTPException(status_code=404, detail="Media file not found")
+
+    if target.exists() and target.is_file():
+        return target
+
+    stripped_target = Path(_re.sub(r'\.part(?:-Frag\d+)?(?:\.part)?$', '', str(target), flags=_re.IGNORECASE))
+    if stripped_target.exists() and stripped_target.is_file():
+        return stripped_target
+
+    if allow_part_fallback:
+        part_target = Path(str(stripped_target) + ".part")
+        if part_target.exists() and part_target.is_file():
+            return part_target
+
+    raise HTTPException(status_code=404, detail="Media file not found")
+
+
+@app.post("/api/files/thumbnail/regenerate")
+async def regenerate_file_thumbnail(path: str, cycle: int = 1):
+    target = _resolve_download_target(path, allow_part_fallback=False)
     
     thumb, seek_pos = await asyncio.to_thread(regenerate_video_thumbnail_frame, target, cycle)
     if not thumb or not thumb.exists():
@@ -751,24 +769,7 @@ async def regenerate_file_thumbnail(path: str, cycle: int = 1):
 # Range-supporting video streaming endpoint for instant HTML5 scrubbing & live preview
 @app.api_route("/api/files/stream/{file_path:path}", methods=["GET", "HEAD"])
 async def stream_file(file_path: str, request: Request):
-    clean_path = unquote(file_path).lstrip("/\\")
-    try:
-        target = (DOWNLOAD_DIR / clean_path).resolve()
-        target.relative_to(DOWNLOAD_DIR.resolve())
-    except (ValueError, RuntimeError):
-        raise HTTPException(status_code=403, detail="Access denied")
-    
-    # If the target file doesn't exist, resolve stripped base file (from stale .part-Frag* paths) or in-progress .part file
-    if not target.exists() or not target.is_file():
-        import re as _re
-        stripped_target = Path(_re.sub(r'\.part(?:-Frag\d+)?(?:\.part)?$', '', str(target), flags=_re.IGNORECASE))
-        part_target = Path(str(stripped_target) + ".part")
-        if stripped_target.exists() and stripped_target.is_file():
-            target = stripped_target
-        elif part_target.exists() and part_target.is_file():
-            target = part_target
-        else:
-            raise HTTPException(status_code=404, detail="Media file not found")
+    target = _resolve_download_target(file_path, allow_part_fallback=True)
 
     file_size = target.stat().st_size
     range_header = request.headers.get("range")
@@ -821,18 +822,10 @@ async def stream_file(file_path: str, request: Request):
 # Repair endpoint to strip disguised CDN headers and fix browser playback
 @app.post("/api/files/repair")
 async def repair_file(path: str):
-    clean_path = unquote(path).lstrip("/\\")
-    try:
-        target = (DOWNLOAD_DIR / clean_path).resolve()
-        target.relative_to(DOWNLOAD_DIR.resolve())
-    except (ValueError, RuntimeError):
-        raise HTTPException(status_code=403, detail="Access denied")
-
-    if not target.exists() or not target.is_file():
-        raise HTTPException(status_code=404, detail="File not found")
+    target = _resolve_download_target(path, allow_part_fallback=False)
     
-    repaired = sanitize_media_container(target)
-    opt_res = optimize_audio_and_language_priority(target)
+    repaired = await asyncio.to_thread(sanitize_media_container, target)
+    opt_res = await asyncio.to_thread(optimize_audio_and_language_priority, target)
     
     if repaired or opt_res.get("modified"):
         invalidate_files_cache()
@@ -853,15 +846,7 @@ async def repair_file(path: str):
 # Direct browser download endpoint
 @app.get("/api/files/download/{file_path:path}")
 async def download_file_browser(file_path: str):
-    clean_path = unquote(file_path).lstrip("/\\")
-    try:
-        target = (DOWNLOAD_DIR / clean_path).resolve()
-        target.relative_to(DOWNLOAD_DIR.resolve())
-    except (ValueError, RuntimeError):
-        raise HTTPException(status_code=403, detail="Access denied")
-
-    if not target.exists() or not target.is_file():
-        raise HTTPException(status_code=404, detail="File not found")
+    target = _resolve_download_target(file_path, allow_part_fallback=False)
     
     return FileResponse(
         path=target,
