@@ -758,7 +758,11 @@ def extract_clean_error_message(lines: List[str], exit_code: int, target_url: Op
     if any(k in full_output_lower for k in ["drm protected", "this video is drm", "widevine", "fairplay", "playready", "sample-aes"]):
         return f"DRM-Protected Stream: {host_display.capitalize() if host else 'This site'} encrypts video segments with Widevine/FairPlay/PlayReady DRM, which cannot be downloaded offline."
 
-    # 10. Bot Challenge
+    # 10. Fragment Resume / File Not Found Race
+    if any(k in lower_err for k in ["[errno 2]", "no such file or directory"]) and ".part-frag" in lower_err:
+        return "Fragment Resume Error: Temporary HLS fragment state became out of sync on disk. Retry the download (or re-grab the stream link if the CDN token expired)."
+
+    # 11. Bot Challenge
     if "sign in to confirm you’re not a bot" in lower_err or "bot verification" in lower_err or "confirm you're not a bot" in lower_err:
         return f"Bot Challenge: {host_display.capitalize() if host else 'Platform'} requires verification. Upload Netscape cookies or switch extractor client."
 
@@ -1045,6 +1049,8 @@ class DownloadManager:
         relaxed_format: bool = False,
         extra_referer: Optional[str] = None,
         insecure_ssl: bool = False,
+        concurrent_fragments: int = 4,
+        no_continue: bool = False,
     ) -> List[str]:
         # BitTorrent / Magnet stream ingestion via aria2c
         is_torrent = job.url.startswith("magnet:?") or job.url.lower().endswith(".torrent") or ".torrent?" in job.url.lower()
@@ -1099,8 +1105,8 @@ class DownloadManager:
         # Fault tolerance: continue downloading other items if one has an error
         cmd.extend(["--ignore-errors", "--no-abort-on-error"])
 
-        # Resume partially downloaded files without corruption (or fresh download for intentional duplicate copies)
-        if getattr(req, "allow_duplicate", False):
+        # Resume partially downloaded files without corruption (or fresh download for intentional duplicate copies / self-heal)
+        if getattr(req, "allow_duplicate", False) or no_continue:
             cmd.append("--no-continue")
         else:
             cmd.append("--continue")
@@ -1132,7 +1138,7 @@ class DownloadManager:
             "--retry-sleep", "exp=1:20",
             "--file-access-retries", "10",
             "--hls-use-mpegts",
-            "--concurrent-fragments", "4"
+            "--concurrent-fragments", str(max(1, concurrent_fragments))
         ])
         if insecure_ssl:
             cmd.append("--no-check-certificates")
@@ -1271,14 +1277,16 @@ class DownloadManager:
             captured_output_lines: List[str] = []
             return_code = 1
 
-            # Self-healing retry parameters across transient blocks, stale cookies, aria2c failures, or format issues
+            # Self-healing retry parameters across transient blocks, stale cookies, aria2c failures, or fragment races
             impersonate_target: Optional[str] = "chrome"
             force_native_downloader = False
             bypass_cookies = False
             relaxed_format = False
             extra_referer: Optional[str] = None
             insecure_ssl = False
-            max_attempts = 3
+            concurrent_fragments = 4
+            no_continue = False
+            max_attempts = 4
             
             try:
                 for attempt in range(max_attempts):
@@ -1296,6 +1304,8 @@ class DownloadManager:
                         relaxed_format=relaxed_format,
                         extra_referer=extra_referer,
                         insecure_ssl=insecure_ssl,
+                        concurrent_fragments=concurrent_fragments,
+                        no_continue=no_continue,
                     )
 
                     proc = await asyncio.create_subprocess_exec(
@@ -1418,7 +1428,35 @@ class DownloadManager:
                     using_cookies = bool(not bypass_cookies and req.cookies_enabled and COOKIES_FILE.exists() and COOKIES_FILE.stat().st_size > 0)
                     heal_reason = None
 
-                    if any(k in err_blob for k in ("certificate verify failed", "ssl:", "tlsv1", "unable to get local issuer certificate")) and not insecure_ssl:
+                    if any(k in err_blob for k in ("[errno 2]", "no such file or directory", ".part-frag")):
+                        # Clean orphaned .part-Frag* temp files that cause yt-dlp resume FileNotFoundError races on virtiofs
+                        if job.filepath:
+                            base_fp = Path(re.sub(r'\.part(?:-Frag\d+)?(?:\.part)?$', '', job.filepath, flags=re.IGNORECASE))
+                            if base_fp.parent.exists():
+                                frag_prefix = base_fp.name + ".part-Frag"
+                                for item in base_fp.parent.iterdir():
+                                    if item.is_file() and item.name.startswith(frag_prefix):
+                                        try:
+                                            item.unlink()
+                                        except Exception:
+                                            pass
+                        if concurrent_fragments > 1:
+                            concurrent_fragments = 1
+                            heal_reason = "HLS fragment resume race detected — cleared stray fragment files & switching to sequential fragment mode"
+                        elif not no_continue:
+                            # Stage 2: .ytdl resume metadata itself is desynced; reset partial state for a clean restart
+                            if job.filepath:
+                                base_fp = Path(re.sub(r'\.part(?:-Frag\d+)?(?:\.part)?$', '', job.filepath, flags=re.IGNORECASE))
+                                for ext_s in (".part", ".ytdl"):
+                                    stale = Path(str(base_fp) + ext_s)
+                                    if stale.exists():
+                                        try:
+                                            stale.unlink()
+                                        except Exception:
+                                            pass
+                            no_continue = True
+                            heal_reason = "Corrupted resume state (.ytdl) detected — resetting partial cache for clean sequential download"
+                    elif any(k in err_blob for k in ("certificate verify failed", "ssl:", "tlsv1", "unable to get local issuer certificate")) and not insecure_ssl:
                         insecure_ssl = True
                         heal_reason = "SSL certificate verification failed — retrying with relaxed certificate check"
                     elif any(k in err_blob for k in ("aria2c exited", "aria2")) and not force_native_downloader:
