@@ -79,6 +79,56 @@ def _safe_convert_thumbnail(self, thumbnail_filename, target_ext):
 yt_dlp.postprocessor.ffmpeg.FFmpegThumbnailsConvertorPP.convert_thumbnail = _safe_convert_thumbnail
 
 import yt_dlp
+import yt_dlp.downloader.fragment
+
+
+def _strip_disguised_ts_prefix(frag_content: bytes) -> bytes:
+    """Strips prepended fake image/CDN headers (e.g. 70-byte 1x1 PNG) from MPEG-TS HLS fragments."""
+    if not frag_content or len(frag_content) < 189:
+        return frag_content
+    # Already clean 188-byte MPEG-TS or ISO-BMFF container (MP4/fMP4)
+    if frag_content[0] == 0x47 and frag_content[188] == 0x47:
+        return frag_content
+    if len(frag_content) >= 8 and frag_content[4:8] in (b"ftyp", b"styp", b"moof", b"sidx"):
+        return frag_content
+
+    # Fast path: fake PNG header (\x89PNG\r\n\x1a\n ... IEND + 4-byte CRC) before 0x47 TS sync
+    if frag_content.startswith(b"\x89PNG\r\n\x1a\n"):
+        iend = frag_content.find(b"IEND", 8, 4096)
+        if iend != -1:
+            ts_off = iend + 8
+            if ts_off < len(frag_content) and frag_content[ts_off] == 0x47 and (
+                (len(frag_content) - ts_off) % 188 == 0
+                or (ts_off + 188 < len(frag_content) and frag_content[ts_off + 188] == 0x47)
+            ):
+                return frag_content[ts_off:]
+
+    # Generic fallback for disguised GIF/JPEG/WebP/BMP prefixes before 188-byte aligned TS packets
+    if len(frag_content) >= 377:
+        max_scan = min(4096, len(frag_content) - 377)
+        pos = frag_content.find(b"\x47", 1, max_scan)
+        while pos != -1:
+            if (
+                (len(frag_content) - pos) % 188 == 0
+                and frag_content[pos + 188] == 0x47
+                and frag_content[pos + 376] == 0x47
+            ):
+                return frag_content[pos:]
+            pos = frag_content.find(b"\x47", pos + 1, max_scan)
+
+    return frag_content
+
+
+_orig_append_fragment = yt_dlp.downloader.fragment.FragmentFD._append_fragment
+
+
+def _safe_append_fragment(self, ctx, frag_content):
+    if isinstance(frag_content, (bytes, bytearray)):
+        frag_content = _strip_disguised_ts_prefix(bytes(frag_content))
+    return _orig_append_fragment(self, ctx, frag_content)
+
+
+yt_dlp.downloader.fragment.FragmentFD._append_fragment = _safe_append_fragment
 
 # 4. Patch _write_subtitles so subtitle failures (e.g. HTTP 429 Too Many Requests) warn instead of aborting the download
 _orig_write_subtitles = yt_dlp.YoutubeDL._write_subtitles

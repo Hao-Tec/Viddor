@@ -112,29 +112,87 @@ def sanitize_media_container(file_path: Path) -> bool:
             head = f.read(512)
         
         # Check for disguised MPEG-TS starting with fake PNG header (\x89PNG ... IEND ... 0x47)
+        # Strip every embedded fake PNG header across all concatenated HLS segments cleanly
         if head.startswith(b"\x89PNG\r\n\x1a\n"):
             iend = head.find(b"IEND")
             if iend != -1:
                 ts_offset = iend + 8
                 if ts_offset < len(head) and head[ts_offset] == 0x47:
                     temp_out = file_path.with_name(file_path.stem + "_web.mp4")
-                    # Stream pure TS stream starting at ts_offset into ffmpeg
+                    png_sig = b"\x89PNG\r\n\x1a\n"
+                    overlap_limit = 4096
                     with open(file_path, "rb") as src:
-                        src.seek(ts_offset)
                         proc = subprocess.Popen([
-                            "ffmpeg", "-y", "-f", "mpegts", "-i", "-",
-                            "-c", "copy", "-movflags", "+faststart",
+                            "ffmpeg", "-y", "-fflags", "+genpts", "-f", "mpegts", "-i", "-",
+                            "-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart",
                             str(temp_out)
                         ], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                        
-                        while True:
+
+                        buf = bytearray()
+                        pipe_broken = False
+                        while not pipe_broken:
                             chunk = src.read(1024 * 1024 * 8)
-                            if not chunk:
+                            eof = not chunk
+                            if chunk:
+                                buf.extend(chunk)
+
+                            while buf:
+                                idx = buf.find(png_sig)
+                                if idx == -1:
+                                    keep = 0 if eof else (len(png_sig) - 1)
+                                    emit_len = len(buf) - keep
+                                    if emit_len > 0:
+                                        try:
+                                            proc.stdin.write(buf[:emit_len])
+                                        except (BrokenPipeError, OSError):
+                                            pipe_broken = True
+                                            break
+                                        del buf[:emit_len]
+                                    break
+
+                                if idx > 0:
+                                    try:
+                                        proc.stdin.write(buf[:idx])
+                                    except (BrokenPipeError, OSError):
+                                        pipe_broken = True
+                                        break
+                                    del buf[:idx]
+
+                                iend_pos = buf.find(b"IEND", len(png_sig), overlap_limit)
+                                if iend_pos == -1:
+                                    if eof or len(buf) >= overlap_limit:
+                                        try:
+                                            proc.stdin.write(buf[:len(png_sig)])
+                                        except (BrokenPipeError, OSError):
+                                            pipe_broken = True
+                                            break
+                                        del buf[:len(png_sig)]
+                                        continue
+                                    break
+
+                                next_ts_off = iend_pos + 8
+                                if next_ts_off >= len(buf):
+                                    if eof:
+                                        try:
+                                            proc.stdin.write(buf)
+                                        except (BrokenPipeError, OSError):
+                                            pipe_broken = True
+                                        buf.clear()
+                                    break
+
+                                if buf[next_ts_off] == 0x47:
+                                    del buf[:next_ts_off]
+                                else:
+                                    try:
+                                        proc.stdin.write(buf[:len(png_sig)])
+                                    except (BrokenPipeError, OSError):
+                                        pipe_broken = True
+                                        break
+                                    del buf[:len(png_sig)]
+
+                            if eof:
                                 break
-                            try:
-                                proc.stdin.write(chunk)
-                            except (BrokenPipeError, OSError):
-                                break
+
                         if proc.stdin and not proc.stdin.closed:
                             proc.stdin.close()
                         proc.wait(timeout=600)
@@ -163,8 +221,8 @@ def sanitize_media_container(file_path: Path) -> bool:
         if is_raw_ts:
             temp_out = file_path.with_name(file_path.stem + "_fixed.mp4")
             proc = subprocess.run([
-                "ffmpeg", "-y", "-i", str(file_path),
-                "-c", "copy", "-movflags", "+faststart",
+                "ffmpeg", "-y", "-fflags", "+genpts", "-i", str(file_path),
+                "-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart",
                 str(temp_out)
             ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600)
             if proc.returncode == 0 and temp_out.exists() and temp_out.stat().st_size > 1000:
