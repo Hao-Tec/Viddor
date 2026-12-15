@@ -754,7 +754,11 @@ def extract_clean_error_message(lines: List[str], exit_code: int, target_url: Op
     if any(k in lower_err for k in ["login required", "account required", "members-only", "member-only", "private video"]):
         return f"Authentication Required: Access is restricted. Import your account cookies for {host_display} to download."
 
-    # 9. Bot Challenge
+    # 9. DRM Protected Stream (Widevine / FairPlay / PlayReady)
+    if any(k in full_output_lower for k in ["drm protected", "this video is drm", "widevine", "fairplay", "playready", "sample-aes"]):
+        return f"DRM-Protected Stream: {host_display.capitalize() if host else 'This site'} encrypts video segments with Widevine/FairPlay/PlayReady DRM, which cannot be downloaded offline."
+
+    # 10. Bot Challenge
     if "sign in to confirm you’re not a bot" in lower_err or "bot verification" in lower_err or "confirm you're not a bot" in lower_err:
         return f"Bot Challenge: {host_display.capitalize() if host else 'Platform'} requires verification. Upload Netscape cookies or switch extractor client."
 
@@ -1515,15 +1519,18 @@ class DownloadManager:
                                             sub_origin = _origin_from_url(sub_referer)
                                             if sub_origin:
                                                 sub_headers["Origin"] = sub_origin
+                                            sub_cookies = _load_cookies_for_url(encoded_sub_url) if req.cookies_enabled else {}
                                             sub_bytes = None
                                             try:
                                                 from curl_cffi import requests as cffi_requests
-                                                c_resp = cffi_requests.get(encoded_sub_url, headers=sub_headers, impersonate="chrome", timeout=12, verify=False)
+                                                c_resp = cffi_requests.get(encoded_sub_url, headers=sub_headers, cookies=sub_cookies or None, impersonate="chrome", timeout=12, verify=False)
                                                 if 200 <= c_resp.status_code < 400:
                                                     sub_bytes = c_resp.content[:5 * 1024 * 1024]
                                             except Exception:
                                                 sub_bytes = None
                                             if sub_bytes is None:
+                                                if sub_cookies:
+                                                    sub_headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in sub_cookies.items())
                                                 s_req = urllib.request.Request(encoded_sub_url, headers=sub_headers)
                                                 s_ctx = ssl.create_default_context()
                                                 s_ctx.check_hostname = False
