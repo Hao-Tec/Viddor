@@ -62,6 +62,39 @@ DESTINATION_PATTERN = re.compile(r'\[download\] Destination:\s+(.+)')
 ALREADY_DOWNLOADED_PATTERN = re.compile(r'\[download\]\s+(.+)\s+has already been downloaded')
 MERGER_PATTERN = re.compile(r'\[Merger\] Merging formats into "(.+)"')
 
+def _mp4_has_faststart(file_path: Path) -> bool:
+    """Checks top-level MP4/MOV atoms in O(boxes) to see if moov precedes mdat (faststart already applied)."""
+    try:
+        with open(file_path, "rb") as f:
+            while True:
+                hdr = f.read(8)
+                if len(hdr) < 8:
+                    break
+                size = int.from_bytes(hdr[:4], "big")
+                box_type = hdr[4:8]
+                if box_type == b"moov":
+                    return True
+                if box_type == b"mdat":
+                    return False
+                if size == 1:
+                    ext = f.read(8)
+                    if len(ext) < 8:
+                        break
+                    size = int.from_bytes(ext, "big")
+                    if size < 16:
+                        break
+                    f.seek(size - 16, 1)
+                elif size == 0:
+                    break
+                elif size < 8:
+                    break
+                else:
+                    f.seek(size - 8, 1)
+    except Exception:
+        pass
+    return False
+
+
 def sanitize_media_container(file_path: Path) -> bool:
     """
     Inspects downloaded media file for common streaming disguise tricks
@@ -71,7 +104,8 @@ def sanitize_media_container(file_path: Path) -> bool:
     """
     if not file_path.exists() or not file_path.is_file():
         return False
-    
+
+    temp_out: Optional[Path] = None
     try:
         import subprocess, json
         with open(file_path, "rb") as f:
@@ -103,14 +137,12 @@ def sanitize_media_container(file_path: Path) -> bool:
                                 break
                         if proc.stdin and not proc.stdin.closed:
                             proc.stdin.close()
-                        proc.wait()
+                        proc.wait(timeout=600)
                     
                     if proc.returncode == 0 and temp_out.exists() and temp_out.stat().st_size > 1000:
                         os.replace(temp_out, file_path)
+                        temp_out = None
                         return True
-                    else:
-                        if temp_out.exists():
-                            temp_out.unlink()
 
         # Check for raw MPEG-TS container misnamed as .mp4/.m4v/.mov
         is_raw_ts = (
@@ -120,7 +152,7 @@ def sanitize_media_container(file_path: Path) -> bool:
         if not is_raw_ts and suffix in ['.mp4', '.m4v', '.mov']:
             probe = subprocess.run([
                 'ffprobe', '-v', 'error', '-show_format', '-of', 'json', str(file_path)
-            ], capture_output=True, text=True, timeout=10)
+            ], capture_output=True, text=True, timeout=15)
             if probe.returncode == 0:
                 fmt_name = json.loads(probe.stdout).get('format', {}).get('format_name', '').lower()
                 if 'mpegts' in fmt_name:
@@ -132,32 +164,32 @@ def sanitize_media_container(file_path: Path) -> bool:
                 "ffmpeg", "-y", "-i", str(file_path),
                 "-c", "copy", "-movflags", "+faststart",
                 str(temp_out)
-            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600)
             if proc.returncode == 0 and temp_out.exists() and temp_out.stat().st_size > 1000:
                 os.replace(temp_out, file_path)
+                temp_out = None
                 return True
-            else:
-                if temp_out.exists():
-                    temp_out.unlink()
 
-        # For MP4 files, apply faststart if moov is at the end
-        if suffix in ['.mp4', '.m4v']:
+        # For MP4 files, apply faststart ONLY if moov atom is not already before mdat
+        if suffix in ['.mp4', '.m4v'] and not _mp4_has_faststart(file_path):
             temp_out = file_path.with_name(file_path.stem + "_faststart.mp4")
             proc = subprocess.run([
                 "ffmpeg", "-y", "-i", str(file_path),
                 "-c", "copy", "-movflags", "+faststart",
                 str(temp_out)
-            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
-            if proc.returncode == 0 and temp_out.exists() and temp_out.stat().st_size > 1000:
-                # If size is almost identical (faststart applied cleanly)
-                if abs(temp_out.stat().st_size - file_path.stat().st_size) < 1000000:
-                    os.replace(temp_out, file_path)
-                    return True
-                else:
-                    if temp_out.exists():
-                        temp_out.unlink()
+            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600)
+            if proc.returncode == 0 and temp_out.exists() and temp_out.stat().st_size > file_path.stat().st_size * 0.90:
+                os.replace(temp_out, file_path)
+                temp_out = None
+                return True
     except Exception:
         pass
+    finally:
+        if temp_out is not None and temp_out.exists():
+            try:
+                temp_out.unlink()
+            except Exception:
+                pass
     return False
 
 def optimize_audio_and_language_priority(file_path: Path) -> dict:
@@ -244,53 +276,57 @@ def optimize_audio_and_language_priority(file_path: Path) -> dict:
             ordered_audio_indices = list(range(len(audio_streams)))
 
         temp_out = file_path.with_name(f"{file_path.stem}.opt_temp{suffix}")
-        cmd = ['ffmpeg', '-y', '-i', str(file_path), '-map', '0:v:0']
-        
-        for idx, a_idx in enumerate(ordered_audio_indices):
-            cmd.extend(['-map', f'0:a:{a_idx}'])
-        
-        # Also copy any subtitle streams
-        cmd.extend(['-map', '0:s?'])
-        
-        # Video configuration: transcode HEVC to web-standard H.264 if needed, else lossless stream copy
-        if needs_video_transcode:
-            cmd.extend(['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p'])
-        else:
-            cmd.extend(['-c:v', 'copy'])
-        
-        # Audio configuration
-        if needs_audio_transcode:
-            cmd.extend(['-c:a:0', 'aac', '-b:a:0', '192k'])
-            for idx in range(1, len(ordered_audio_indices)):
-                cmd.extend([f'-c:a:{idx}', 'copy'])
-        else:
-            cmd.extend(['-c:a', 'copy'])
+        try:
+            cmd = ['ffmpeg', '-y', '-i', str(file_path), '-map', '0:v:0']
             
-        cmd.extend(['-c:s', 'copy'])
-        cmd.extend(['-disposition:a:0', 'default'])
-        for idx in range(1, len(ordered_audio_indices)):
-            cmd.extend([f'-disposition:a:{idx}', '0'])
+            for idx, a_idx in enumerate(ordered_audio_indices):
+                cmd.extend(['-map', f'0:a:{a_idx}'])
+            
+            # Also copy any subtitle streams
+            cmd.extend(['-map', '0:s?'])
+            
+            # Video configuration: transcode HEVC to web-standard H.264 if needed, else lossless stream copy
+            if needs_video_transcode:
+                cmd.extend(['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p'])
+            else:
+                cmd.extend(['-c:v', 'copy'])
+            
+            # Audio configuration
+            if needs_audio_transcode:
+                cmd.extend(['-c:a:0', 'aac', '-b:a:0', '192k'])
+                for idx in range(1, len(ordered_audio_indices)):
+                    cmd.extend([f'-c:a:{idx}', 'copy'])
+            else:
+                cmd.extend(['-c:a', 'copy'])
+                
+            cmd.extend(['-c:s', 'copy'])
+            cmd.extend(['-disposition:a:0', 'default'])
+            for idx in range(1, len(ordered_audio_indices)):
+                cmd.extend([f'-disposition:a:{idx}', '0'])
 
-        if suffix == '.mp4':
-            cmd.extend(['-movflags', '+faststart'])
+            if suffix == '.mp4':
+                cmd.extend(['-movflags', '+faststart'])
 
-        cmd.append(str(temp_out))
+            cmd.append(str(temp_out))
 
-        remux_res = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
-        min_expected = 1024 * 100 if (needs_video_transcode or needs_audio_transcode) else (file_path.stat().st_size * 0.8)
-        if remux_res.returncode == 0 and temp_out.exists() and temp_out.stat().st_size > min_expected:
-            os.replace(temp_out, file_path)
-            return {
-                "modified": True,
-                "reordered": needs_reorder,
-                "transcoded": needs_audio_transcode,
-                "video_transcoded": needs_video_transcode,
-                "english_prioritized": eng_index is not None
-            }
-        else:
-            if temp_out.exists():
-                temp_out.unlink()
+            remux_res = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+            min_expected = 1024 * 100 if (needs_video_transcode or needs_audio_transcode) else (file_path.stat().st_size * 0.8)
+            if remux_res.returncode == 0 and temp_out.exists() and temp_out.stat().st_size > min_expected:
+                os.replace(temp_out, file_path)
+                return {
+                    "modified": True,
+                    "reordered": needs_reorder,
+                    "transcoded": needs_audio_transcode,
+                    "video_transcoded": needs_video_transcode,
+                    "english_prioritized": eng_index is not None
+                }
             return {"modified": False, "reason": f"Remux failed: {remux_res.stderr[-200:]}"}
+        finally:
+            if temp_out.exists():
+                try:
+                    temp_out.unlink()
+                except Exception:
+                    pass
     except Exception as e:
         return {"modified": False, "reason": str(e)}
 
@@ -1435,12 +1471,12 @@ class DownloadManager:
                         try:
                             fp = Path(job.filepath)
                             if fp.exists():
-                                was_sanitized = sanitize_media_container(fp)
+                                was_sanitized = await asyncio.to_thread(sanitize_media_container, fp)
                                 if was_sanitized:
                                     await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Sanitized disguised streaming headers & applied FastStart for instant browser playback.")
 
                                 # Automatically ensure English audio priority & web codec compatibility
-                                opt_res = optimize_audio_and_language_priority(fp)
+                                opt_res = await asyncio.to_thread(optimize_audio_and_language_priority, fp)
                                 if opt_res.get("modified"):
                                     reasons = []
                                     if opt_res.get("english_prioritized"):
@@ -1505,11 +1541,11 @@ class DownloadManager:
                                         except Exception as sub_err:
                                             await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] External subtitle download skipped: {sub_err}")
 
-                                # Normalize platform thumbnails and extract browser WebVTT subtitles
+                                # Normalize platform thumbnails and extract browser WebVTT subtitles off the event loop
                                 from .storage import normalize_and_find_thumbnail, ensure_video_thumbnail, find_or_extract_web_subtitles, invalidate_files_cache
-                                normalize_and_find_thumbnail(fp)
-                                ensure_video_thumbnail(fp)
-                                find_or_extract_web_subtitles(fp)
+                                await asyncio.to_thread(normalize_and_find_thumbnail, fp)
+                                await asyncio.to_thread(ensure_video_thumbnail, fp)
+                                await asyncio.to_thread(find_or_extract_web_subtitles, fp)
                                 invalidate_files_cache()
 
                                 # Clean up intermediate temporary part files without touching real thumbnails or browser subtitles

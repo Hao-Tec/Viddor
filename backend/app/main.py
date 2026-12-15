@@ -979,12 +979,21 @@ async def websocket_status(websocket: WebSocket):
 FRONTEND_DIR = Path(__file__).resolve().parent.parent.parent / "frontend"
 
 @app.get("/viddor-sniffer.user.js")
-async def get_viddor_sniffer_userscript():
+async def get_viddor_sniffer_userscript(request: Request):
     script_path = FRONTEND_DIR / "viddor-sniffer.user.js"
     if script_path.exists():
-        return FileResponse(
-            str(script_path),
-            media_type="text/javascript",
+        content = script_path.read_text(encoding="utf-8")
+        req_host = (request.headers.get("host") or "").strip()
+        scheme = request.headers.get("x-forwarded-proto") or request.url.scheme or "http"
+        if req_host and not req_host.startswith(("localhost", "127.0.0.1")):
+            origin_url = f"{scheme}://{req_host}"
+            host_only = req_host.split(":")[0]
+            content = content.replace("http://localhost:8080/viddor-sniffer.user.js", f"{origin_url}/viddor-sniffer.user.js")
+            content = content.replace("const VIDDOR_HOST = 'http://localhost:8080';", f"const VIDDOR_HOST = '{origin_url}';")
+            content = content.replace("// @connect      localhost:8080", f"// @connect      localhost:8080\n// @connect      {req_host}\n// @connect      {host_only}")
+        return Response(
+            content=content,
+            media_type="text/javascript; charset=utf-8",
             headers={
                 "Content-Disposition": "inline; filename=viddor-sniffer.user.js",
                 "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",

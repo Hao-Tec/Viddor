@@ -5,6 +5,7 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 from typing import List, Optional, Set
+from urllib.parse import quote
 from .config import DOWNLOAD_DIR
 from .models import StorageInfo, FileItem
 
@@ -305,8 +306,11 @@ def list_downloaded_files(bypass_cache: bool = False) -> List[FileItem]:
             if suffix not in MEDIA_EXTENSIONS:
                 continue
 
-            # Exclude intermediate yt-dlp temporary merger fragments
-            if '.temp.' in file.lower() or '.part' in file.lower() or '.tmp.' in file.lower():
+            # Exclude intermediate yt-dlp & FFmpeg remux temporary files
+            low_file = file.lower()
+            if '.temp.' in low_file or '.part' in low_file or '.tmp.' in low_file or '.opt_temp.' in low_file:
+                continue
+            if re.search(r'_(?:faststart|fixed|web)\.(mp4|mkv|webm|mov)$', file, re.I):
                 continue
             if re.search(r'\.(f\d+|faudio[a-z0-9_-]*)\.(mp4|mkv|webm|m4a|mp3)$', file, re.I):
                 continue
@@ -330,17 +334,20 @@ def list_downloaded_files(bypass_cache: bool = False) -> List[FileItem]:
                             t_mtime = int(cand_file.stat().st_mtime)
                         except Exception:
                             t_mtime = int(stat.st_mtime)
-                        thumb_url = f"/api/files/raw/{rel_thumb}?t={t_mtime}"
+                        thumb_url = f"/api/files/raw/{quote(rel_thumb, safe='/')}?t={t_mtime}"
                         break
 
-                # Instant in-memory check for companion web subtitles (.vtt)
+                # Instant in-memory check for companion web subtitles (.vtt), matching exact stem or stem.* and preferring English
                 sub_url = None
                 if is_video:
-                    for cand_name in file_set:
-                        if cand_name.startswith(stem) and cand_name.lower().endswith(".vtt"):
-                            rel_sub = (rel_root / cand_name).as_posix() if rel_root != Path(".") else cand_name
-                            sub_url = f"/api/files/raw/{rel_sub}"
-                            break
+                    vtt_matches = [
+                        c for c in file_set
+                        if c.lower().endswith(".vtt") and (c.lower() == f"{stem.lower()}.vtt" or c.startswith(f"{stem}."))
+                    ]
+                    if vtt_matches:
+                        vtt_matches.sort(key=lambda n: (0 if ("en" in n.lower() or "english" in n.lower()) else 1, n))
+                        rel_sub = (rel_root / vtt_matches[0]).as_posix() if rel_root != Path(".") else vtt_matches[0]
+                        sub_url = f"/api/files/raw/{quote(rel_sub, safe='/')}"
                         
                 mime = "video/mp4" if suffix == ".mp4" else \
                        "video/webm" if suffix == ".webm" else \
@@ -514,21 +521,27 @@ def cleanup_trash_files(active_paths: Optional[Set[Path]] = None) -> dict:
 
             should_delete = False
 
-            # 1. Any temporary or incomplete part file
-            if suffix in TEMP_EXTENSIONS or ".part" in name_lower or ".temp" in name_lower:
+            # 1. Any temporary, incomplete part, or interrupted FFmpeg remux file
+            if (
+                suffix in TEMP_EXTENSIONS
+                or ".part" in name_lower
+                or ".temp" in name_lower
+                or ".opt_temp." in name_lower
+                or re.search(r'_(?:faststart|fixed|web)\.(mp4|mkv|webm|mov)$', f, re.I)
+            ):
                 should_delete = True
 
             # 2. Standalone subtitle files: ONLY delete if orphaned (no matching media file on disk)
             elif suffix in SUBTITLE_EXTENSIONS:
                 stem = file_path.stem
-                has_media = any(m == stem or stem.startswith(m) or m.startswith(stem) for m in media_stems)
+                has_media = any(m == stem or stem.startswith(m + ".") for m in media_stems)
                 if not has_media:
                     should_delete = True
 
             # 3. Orphaned thumbnails with no matching media file
             elif suffix in IMAGE_EXTENSIONS:
                 stem = file_path.stem
-                has_media = any(m == stem or stem.startswith(m) or m.startswith(stem) for m in media_stems)
+                has_media = any(m == stem or stem.startswith(m + ".") for m in media_stems)
                 if not has_media:
                     should_delete = True
 
