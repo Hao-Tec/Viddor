@@ -927,11 +927,15 @@ class DownloadManager:
         self._running = False
         for task in self.worker_tasks:
             task.cancel()
+        import signal
         for pid, proc in list(self.active_processes.items()):
             try:
-                proc.terminate()
+                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
             except Exception:
-                pass
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
 
     def subscribe_terminal(self) -> asyncio.Queue:
         q = asyncio.Queue()
@@ -1017,51 +1021,63 @@ class DownloadManager:
         await self.broadcast_status()
         return job_ids
 
-    async def cancel_job(self, job_id: str) -> bool:
-        if job_id in self.active_processes:
-            proc = self.active_processes[job_id]
+    async def _terminate_job_process(self, proc) -> None:
+        if not proc or proc.returncode is not None:
+            return
+        import signal
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        except Exception:
             try:
-                import signal
-                try:
-                    os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-                except Exception:
-                    proc.terminate()
-                await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Queue] Job #{job_id} cancelled.")
+                proc.terminate()
             except Exception:
                 pass
-            del self.active_processes[job_id]
-        
-        if job_id in self.jobs:
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=1.5)
+        except asyncio.TimeoutError:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
+            except Exception:
+                pass
+
+    async def cancel_job(self, job_id: str) -> bool:
+        proc = self.active_processes.pop(job_id, None)
+        found = job_id in self.jobs
+        if found:
             self.jobs[job_id].status = "cancelled"
             self._save_queue()
             await self.broadcast_status()
-            return True
-        return False
+
+        if proc:
+            await self._terminate_job_process(proc)
+            await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Queue] Job #{job_id} cancelled.")
+
+        return found
 
     async def pause_job(self, job_id: str) -> bool:
         """Gracefully pauses an in-progress or queued download preserving .part files."""
-        if job_id in self.active_processes:
-            proc = self.active_processes[job_id]
-            try:
-                import signal
-                try:
-                    os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-                except Exception:
-                    proc.terminate()
-                await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Queue] Job #{job_id} paused. Partial progress saved.")
-            except Exception:
-                pass
-            del self.active_processes[job_id]
-        
-        if job_id in self.jobs:
+        proc = self.active_processes.pop(job_id, None)
+        found = job_id in self.jobs
+        if found:
             job = self.jobs[job_id]
             job.status = "paused"
             job.speed = "--"
             job.eta = "Paused"
             self._save_queue()
             await self.broadcast_status()
-            return True
-        return False
+
+        if proc:
+            await self._terminate_job_process(proc)
+            await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Queue] Job #{job_id} paused. Partial progress saved.")
+
+        return found
 
     async def resume_job(self, job_id: str) -> bool:
         """Resumes a paused download, picking up exactly where it stopped without corruption."""
@@ -1195,8 +1211,8 @@ class DownloadManager:
             "--remote-components", "ejs:github",
             "--socket-timeout", "30",
             "--retries", "30",
-            "--fragment-retries", "30",
-            "--retry-sleep", "exp=1:20",
+            "--fragment-retries", "8",
+            "--retry-sleep", "exp=1:8",
             "--file-access-retries", "10",
             "--hls-use-mpegts",
             "--concurrent-fragments", str(max(1, concurrent_fragments))
@@ -1335,6 +1351,7 @@ class DownloadManager:
             await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [{worker_name}] Starting download for Job #{job_id}: {job.url}")
 
             unsupported_url_detected = False
+            expired_cdn_detected = False
             captured_output_lines: List[str] = []
             return_code = 1
 
@@ -1378,8 +1395,14 @@ class DownloadManager:
                     self.active_processes[job_id] = proc
 
                     last_broadcast_time = datetime.now().timestamp()
+                    consec_frag_auth_errors = 0
+                    last_prog_seen = job.progress
 
                     while True:
+                        if job.status in ("cancelled", "paused"):
+                            await self._terminate_job_process(proc)
+                            break
+
                         line_bytes = await proc.stdout.readline()
                         if not line_bytes:
                             break
@@ -1400,6 +1423,15 @@ class DownloadManager:
                             and "youtu.be" not in job.url.lower()
                         ):
                             unsupported_url_detected = True
+
+                        # Abort infinite retries if an ephemeral signed CDN stream link expires mid-download
+                        if ("HTTP Error 403" in line or "HTTP Error 410" in line) and "Retrying fragment" in line:
+                            consec_frag_auth_errors += 1
+                            if consec_frag_auth_errors >= 12:
+                                expired_cdn_detected = True
+                                await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] CDN link expired mid-download (repeated 403/410 on fragments) — stopping stuck retries.")
+                                await self._terminate_job_process(proc)
+                                break
 
                         prog_match = PROGRESS_PATTERN.search(line)
                         if prog_match:
@@ -1422,6 +1454,10 @@ class DownloadManager:
                                     job.eta = eta_val if eta_val else "--"
                                 except ValueError:
                                     pass
+
+                        if job.progress > last_prog_seen:
+                            last_prog_seen = job.progress
+                            consec_frag_auth_errors = 0
 
                         # Parse destination / filename (strip yt-dlp fragment suffixes like .part-Frag866)
                         dest_match = DESTINATION_PATTERN.search(line)
@@ -1482,7 +1518,7 @@ class DownloadManager:
                     if job_id in self.active_processes:
                         del self.active_processes[job_id]
 
-                    if return_code == 0 or job.status in ("cancelled", "paused") or unsupported_url_detected or attempt + 1 >= max_attempts:
+                    if return_code == 0 or job.status in ("cancelled", "paused") or unsupported_url_detected or expired_cdn_detected or attempt + 1 >= max_attempts:
                         break
 
                     err_blob = "\n".join(captured_output_lines).lower()
@@ -1710,6 +1746,11 @@ class DownloadManager:
                         job.error = "Site loads player dynamically via JavaScript. To download, open browser DevTools -> Network -> search '.m3u8' and paste the stream link."
                         self._save_queue()
                         await self.broadcast_log(f"[{job_id}] Tip: Site loads player dynamically. Inspect browser Network tab for '.m3u8' or direct video link.")
+                elif expired_cdn_detected:
+                    job.status = "failed"
+                    job.error = "CDN Stream Link Expired (403 Forbidden) mid-download. Re-grab a fresh stream link from the site and start again."
+                    self._save_queue()
+                    await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Download stopped: {job.error}")
                 else:
                     clean_err = extract_clean_error_message(captured_output_lines, return_code, target_url=job.url)
                     job.status = "failed"

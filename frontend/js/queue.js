@@ -4,6 +4,7 @@ let statusWs = null;
 let currentJobs = [];
 let selectedQueueFilter = 'all';
 let lastQueueSignature = '';
+let lastActiveStripSignature = '';
 
 function initStatusWebSocket() {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -144,6 +145,7 @@ function renderDownloaderActiveStrip(jobs) {
   const liveJobs = sortQueueJobs(jobs).filter(j => j.status === 'downloading' || j.status === 'merging' || j.status === 'queued' || j.status === 'paused');
 
   if (liveJobs.length === 0) {
+    lastActiveStripSignature = '';
     strip.classList.add('hidden');
     strip.innerHTML = '';
     return;
@@ -152,6 +154,40 @@ function renderDownloaderActiveStrip(jobs) {
   strip.classList.remove('hidden');
   const topJobs = liveJobs.slice(0, 3);
   const extraCount = liveJobs.length - topJobs.length;
+  const stripSig = `${liveJobs.length}|` + topJobs.map(j => `${j.id}:${j.status}`).join('|');
+
+  if (stripSig === lastActiveStripSignature) {
+    let allUpdated = true;
+    for (const job of topJobs) {
+      const row = strip.querySelector(`[data-strip-job="${job.id}"]`);
+      if (!row) {
+        allUpdated = false;
+        break;
+      }
+      const progress = Math.min(100, Math.max(0, job.progress || 0));
+      const isPaused = job.status === 'paused';
+      const isDownloading = job.status === 'downloading';
+      const isMerging = job.status === 'merging';
+      const titleEl = row.querySelector('[data-strip-title]');
+      const metaEl = row.querySelector('[data-strip-meta]');
+      const barEl = row.querySelector('[data-strip-progress]');
+      if (titleEl) titleEl.textContent = job.title || job.url;
+      if (metaEl) {
+        if (isPaused) {
+          metaEl.textContent = `${progress.toFixed(1)}% • Paused`;
+        } else if (isMerging) {
+          metaEl.textContent = `${progress.toFixed(1)}% • ${job.eta || 'Finalizing...'}`;
+        } else {
+          const etaPart = isDownloading && job.eta ? ` • ETA ${job.eta}` : '';
+          metaEl.textContent = `${progress.toFixed(1)}% • ${job.speed || '--'}${etaPart}`;
+        }
+      }
+      if (barEl) barEl.style.width = `${progress}%`;
+    }
+    if (allUpdated) return;
+  }
+
+  lastActiveStripSignature = stripSig;
 
   strip.innerHTML = `
     <div class="flex items-center justify-between gap-2 pb-1">
@@ -168,23 +204,29 @@ function renderDownloaderActiveStrip(jobs) {
       ${topJobs.map(job => {
         const progress = Math.min(100, Math.max(0, job.progress || 0));
         const isPaused = job.status === 'paused';
-        const isRunning = job.status === 'downloading' || job.status === 'merging';
+        const isDownloading = job.status === 'downloading';
+        const isMerging = job.status === 'merging';
         const title = esc(job.title || job.url);
+        const metaText = isPaused
+          ? `${progress.toFixed(1)}% &bull; Paused`
+          : isMerging
+            ? `${progress.toFixed(1)}% &bull; ${esc(job.eta || 'Finalizing...')}`
+            : `${progress.toFixed(1)}% &bull; ${esc(job.speed || '--')}${isDownloading && job.eta ? ` &bull; ETA ${esc(job.eta)}` : ''}`;
         return `
-          <div class="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-3">
+          <div data-strip-job="${esc(job.id)}" class="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-3">
             <div class="flex-1 min-w-0">
               <div class="flex items-center justify-between gap-2 text-xs">
-                <span class="font-medium text-slate-900 dark:text-white truncate">${title}</span>
-                <span class="text-[11px] font-mono text-slate-500 dark:text-slate-400 flex-shrink-0">
-                  ${progress.toFixed(1)}% &bull; ${isPaused ? 'Paused' : esc(job.speed || '--')} ${isRunning && job.eta ? `&bull; ETA ${esc(job.eta)}` : ''}
+                <span data-strip-title class="font-medium text-slate-900 dark:text-white truncate">${title}</span>
+                <span data-strip-meta class="text-[11px] font-mono text-slate-500 dark:text-slate-400 flex-shrink-0">
+                  ${metaText}
                 </span>
               </div>
               <div class="w-full bg-slate-200 dark:bg-slate-700 rounded-full h-1.5 mt-1.5 overflow-hidden">
-                <div class="${isPaused ? 'bg-amber-500' : 'bg-emerald-500'} h-1.5 rounded-full transition-all duration-200" style="width: ${progress}%"></div>
+                <div data-strip-progress class="${isPaused ? 'bg-amber-500' : (isMerging ? 'bg-indigo-500 animate-pulse' : 'bg-emerald-500')} h-1.5 rounded-full transition-all duration-200" style="width: ${progress}%"></div>
               </div>
             </div>
             <div class="flex items-center space-x-1 flex-shrink-0">
-              ${isRunning ? `
+              ${isDownloading ? `
                 <button type="button" onclick="pauseJob('${job.id}')" aria-label="Pause download" title="Pause" class="p-1.5 rounded bg-slate-200 dark:bg-slate-700 hover:bg-amber-100 dark:hover:bg-amber-900/40 text-slate-600 dark:text-slate-300 hover:text-amber-600 transition">
                   <i data-lucide="pause" aria-hidden="true" class="w-3.5 h-3.5"></i>
                 </button>
