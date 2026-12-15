@@ -148,11 +148,13 @@ def sanitize_media_container(file_path: Path) -> bool:
         is_raw_ts = (
             len(head) > 192 and head[0] == 0x47 and (head[188] == 0x47 or head[192] == 0x47)
         )
+        has_ftyp = len(head) >= 8 and head[4:8] == b"ftyp"
         suffix = file_path.suffix.lower()
-        if not is_raw_ts and suffix in ['.mp4', '.m4v', '.mov']:
+        if not is_raw_ts and not has_ftyp and suffix in ['.mp4', '.m4v', '.mov']:
             probe = subprocess.run([
-                'ffprobe', '-v', 'error', '-show_format', '-of', 'json', str(file_path)
-            ], capture_output=True, text=True, timeout=15)
+                'ffprobe', '-v', 'error', '-probesize', '5M', '-analyzeduration', '5M',
+                '-show_format', '-of', 'json', str(file_path)
+            ], capture_output=True, text=True, timeout=45)
             if probe.returncode == 0:
                 fmt_name = json.loads(probe.stdout).get('format', {}).get('format_name', '').lower()
                 if 'mpegts' in fmt_name:
@@ -210,10 +212,11 @@ def optimize_audio_and_language_priority(file_path: Path) -> dict:
         import subprocess, json
         probe_cmd = [
             'ffprobe', '-v', 'error',
+            '-probesize', '5M', '-analyzeduration', '5M',
             '-show_streams', '-show_format',
             '-of', 'json', str(file_path)
         ]
-        probe_res = subprocess.run(probe_cmd, capture_output=True, text=True, timeout=20)
+        probe_res = subprocess.run(probe_cmd, capture_output=True, text=True, timeout=45)
         if probe_res.returncode != 0:
             return {"modified": False, "reason": "ffprobe probe failed"}
         
@@ -1502,22 +1505,87 @@ class DownloadManager:
                     # Process was stopped intentionally by user
                     pass
                 elif return_code == 0:
-                    job.status = "completed"
-                    job.progress = 100.0
-                    job.eta = "Done"
-                    job.completed_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    job.status = "merging"
+                    job.progress = 99.0
+                    job.eta = "Finalizing..."
                     self._save_queue()
+                    await self.broadcast_status()
 
-                    # Sanitize any disguised CDN headers & ensure web compliance (faststart)
                     if job.filepath:
                         try:
                             fp = Path(job.filepath)
                             if fp.exists():
+                                # 1. Download any provided external companion subtitles (.vtt/.srt) off the event loop
+                                if req.subtitle_urls:
+                                    def _fetch_sub_bytes(enc_url: str, hdrs: dict, cks: dict) -> Optional[bytes]:
+                                        data = None
+                                        try:
+                                            from curl_cffi import requests as cffi_requests
+                                            c_resp = cffi_requests.get(enc_url, headers=hdrs, cookies=cks or None, impersonate="chrome", timeout=12, verify=False)
+                                            if 200 <= c_resp.status_code < 400:
+                                                data = c_resp.content[:5 * 1024 * 1024]
+                                        except Exception:
+                                            data = None
+                                        if data is None:
+                                            req_hdrs = dict(hdrs)
+                                            if cks:
+                                                req_hdrs["Cookie"] = "; ".join(f"{k}={v}" for k, v in cks.items())
+                                            s_req = urllib.request.Request(enc_url, headers=req_hdrs)
+                                            s_ctx = ssl.create_default_context()
+                                            s_ctx.check_hostname = False
+                                            s_ctx.verify_mode = ssl.CERT_NONE
+                                            with urllib.request.urlopen(s_req, timeout=12, context=s_ctx) as s_resp:
+                                                data = s_resp.read(5 * 1024 * 1024)
+                                        return data
+
+                                    for sub_idx, sub_item in enumerate(req.subtitle_urls):
+                                        try:
+                                            sub_url = str(sub_item).strip()
+                                            if not sub_url:
+                                                continue
+                                            sub_parsed = urlparse(sub_url)
+                                            safe_path = quote(unquote(sub_parsed.path), safe="/:@!$&'()*+,;=-._~")
+                                            encoded_sub_url = urlunparse(sub_parsed._replace(path=safe_path))
+
+                                            sub_ext = Path(sub_parsed.path).suffix.lower()
+                                            if not sub_ext or sub_ext not in ['.vtt', '.srt']:
+                                                sub_ext = '.vtt'
+                                            raw_stem = unquote(Path(sub_parsed.path).stem)
+                                            stem_label = re.sub(r'[\\/:*?"<>|]+', '_', raw_stem).strip() or f"track_{sub_idx + 1}"
+                                            target_sub_file = fp.parent / f"{fp.stem}.{stem_label}{sub_ext}"
+
+                                            sub_referer = (req.custom_referer.strip() if req.custom_referer and req.custom_referer.strip() else "") or _origin_from_url(job.url) or job.url
+                                            sub_headers = {
+                                                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
+                                                "Referer": sub_referer
+                                            }
+                                            sub_origin = _origin_from_url(sub_referer)
+                                            if sub_origin:
+                                                sub_headers["Origin"] = sub_origin
+                                            sub_cookies = _load_cookies_for_url(encoded_sub_url) if req.cookies_enabled else {}
+                                            sub_bytes = await asyncio.to_thread(_fetch_sub_bytes, encoded_sub_url, sub_headers, sub_cookies)
+
+                                            if sub_bytes and len(sub_bytes) > 20:
+                                                head_preview = sub_bytes[:256].decode("utf-8", errors="ignore").lstrip().lower()
+                                                if head_preview.startswith(("<!doctype", "<html")):
+                                                    await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] External subtitle skipped: server returned HTML instead of subtitle track")
+                                                else:
+                                                    with open(target_sub_file, "wb") as sf:
+                                                        sf.write(sub_bytes)
+                                                    await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Saved companion subtitle: {target_sub_file.name}")
+                                        except Exception as sub_err:
+                                            await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] External subtitle download skipped: {sub_err}")
+
+                                # 2. Sanitize disguised CDN headers & apply MP4 FastStart before surfacing as completed
+                                job.eta = "Optimizing MP4..."
+                                await self.broadcast_status()
                                 was_sanitized = await asyncio.to_thread(sanitize_media_container, fp)
                                 if was_sanitized:
                                     await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Sanitized disguised streaming headers & applied FastStart for instant browser playback.")
 
-                                # Automatically ensure English audio priority & web codec compatibility
+                                # 3. Ensure English audio priority & web codec compatibility
+                                job.eta = "Checking codecs..."
+                                await self.broadcast_status()
                                 opt_res = await asyncio.to_thread(optimize_audio_and_language_priority, fp)
                                 if opt_res.get("modified"):
                                     reasons = []
@@ -1530,70 +1598,15 @@ class DownloadManager:
                                     summary = "; ".join(reasons) if reasons else "Optimized audio streams"
                                     await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] {summary}.")
 
-                                # Download any provided external companion subtitles (.vtt/.srt)
-                                if req.subtitle_urls:
-                                    for sub_idx, sub_item in enumerate(req.subtitle_urls):
-                                        try:
-                                            sub_url = str(sub_item).strip()
-                                            if not sub_url:
-                                                continue
-                                            sub_parsed = urlparse(sub_url)
-                                            # Encode unescaped spaces/unicode in subtitle paths without double-encoding %20
-                                            safe_path = quote(unquote(sub_parsed.path), safe="/:@!$&'()*+,;=-._~")
-                                            encoded_sub_url = urlunparse(sub_parsed._replace(path=safe_path))
-
-                                            sub_ext = Path(sub_parsed.path).suffix.lower()
-                                            if not sub_ext or sub_ext not in ['.vtt', '.srt']:
-                                                sub_ext = '.vtt'
-                                            raw_stem = unquote(Path(sub_parsed.path).stem)
-                                            stem_label = re.sub(r'[\\/:*?"<>|]+', '_', raw_stem).strip() or f"track_{sub_idx + 1}"
-                                            target_sub_file = fp.parent / f"{fp.stem}.{stem_label}{sub_ext}"
-                                            
-                                            sub_referer = (req.custom_referer.strip() if req.custom_referer and req.custom_referer.strip() else "") or _origin_from_url(job.url) or job.url
-                                            sub_headers = {
-                                                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
-                                                "Referer": sub_referer
-                                            }
-                                            sub_origin = _origin_from_url(sub_referer)
-                                            if sub_origin:
-                                                sub_headers["Origin"] = sub_origin
-                                            sub_cookies = _load_cookies_for_url(encoded_sub_url) if req.cookies_enabled else {}
-                                            sub_bytes = None
-                                            try:
-                                                from curl_cffi import requests as cffi_requests
-                                                c_resp = cffi_requests.get(encoded_sub_url, headers=sub_headers, cookies=sub_cookies or None, impersonate="chrome", timeout=12, verify=False)
-                                                if 200 <= c_resp.status_code < 400:
-                                                    sub_bytes = c_resp.content[:5 * 1024 * 1024]
-                                            except Exception:
-                                                sub_bytes = None
-                                            if sub_bytes is None:
-                                                if sub_cookies:
-                                                    sub_headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in sub_cookies.items())
-                                                s_req = urllib.request.Request(encoded_sub_url, headers=sub_headers)
-                                                s_ctx = ssl.create_default_context()
-                                                s_ctx.check_hostname = False
-                                                s_ctx.verify_mode = ssl.CERT_NONE
-                                                with urllib.request.urlopen(s_req, timeout=12, context=s_ctx) as s_resp:
-                                                    sub_bytes = s_resp.read(5 * 1024 * 1024)
-                                            if sub_bytes and len(sub_bytes) > 20:
-                                                head_preview = sub_bytes[:256].decode("utf-8", errors="ignore").lstrip().lower()
-                                                if head_preview.startswith(("<!doctype", "<html")):
-                                                    await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] External subtitle skipped: server returned HTML instead of subtitle track")
-                                                else:
-                                                    with open(target_sub_file, "wb") as sf:
-                                                        sf.write(sub_bytes)
-                                                    await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Saved companion subtitle: {target_sub_file.name}")
-                                        except Exception as sub_err:
-                                            await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] External subtitle download skipped: {sub_err}")
-
-                                # Normalize platform thumbnails and extract browser WebVTT subtitles off the event loop
+                                # 4. Normalize platform thumbnails and extract browser WebVTT subtitles off the event loop
+                                job.eta = "Generating preview..."
+                                await self.broadcast_status()
                                 from .storage import normalize_and_find_thumbnail, ensure_video_thumbnail, find_or_extract_web_subtitles, invalidate_files_cache
                                 await asyncio.to_thread(normalize_and_find_thumbnail, fp)
                                 await asyncio.to_thread(ensure_video_thumbnail, fp)
                                 await asyncio.to_thread(find_or_extract_web_subtitles, fp)
-                                invalidate_files_cache()
 
-                                # Clean up intermediate temporary part files without touching real thumbnails or browser subtitles
+                                # 5. Clean up intermediate temporary part files without touching real thumbnails or browser subtitles
                                 parent = fp.parent
                                 prefix = fp.stem + "."
                                 for item in parent.iterdir():
@@ -1604,10 +1617,18 @@ class DownloadManager:
                                                 item.unlink()
                                             except Exception:
                                                 pass
+                                invalidate_files_cache()
                         except Exception:
                             pass
 
-                    await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Download finished successfully.")
+                    job.status = "completed"
+                    job.progress = 100.0
+                    job.eta = "Done"
+                    job.completed_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    self._save_queue()
+                    from .storage import invalidate_files_cache
+                    invalidate_files_cache()
+                    await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Download finished & ready for playback.")
                 elif unsupported_url_detected:
                     # Attempt automatic fallback extraction from page HTML
                     await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Attempting automatic embedded video source extraction from webpage...")

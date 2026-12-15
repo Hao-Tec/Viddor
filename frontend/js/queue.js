@@ -231,8 +231,14 @@ function updateQueueDomInPlace(sortedFilteredJobs) {
     if (sizeEl) {
       sizeEl.textContent = job.total_bytes_str && job.total_bytes_str !== '--' ? `of ${job.total_bytes_str}` : '';
     }
-    if (spdEl) spdEl.textContent = job.speed || '';
-    if (etaEl) etaEl.textContent = job.eta ? `ETA: ${job.eta}` : '';
+    if (spdEl) spdEl.textContent = job.status === 'merging' ? '' : (job.speed || '');
+    if (etaEl) {
+      if (job.status === 'merging') {
+        etaEl.textContent = job.eta || 'Finalizing...';
+      } else {
+        etaEl.textContent = job.eta ? `ETA: ${job.eta}` : '';
+      }
+    }
   }
   return updated;
 }
@@ -298,14 +304,16 @@ function renderQueue(jobs) {
   const esc = typeof escapeHtml === 'function' ? escapeHtml : (s => String(s || ''));
 
   container.innerHTML = filtered.map(job => {
-    const isDownloading = job.status === "downloading" || job.status === "merging";
+    const isMerging = job.status === "merging";
+    const isDownloading = job.status === "downloading";
     const isPaused = job.status === "paused";
     const isCompleted = job.status === "completed";
     const isFailed = job.status === "failed";
     const isCancelled = job.status === "cancelled";
 
     let badgeClass = "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700";
-    if (isDownloading) badgeClass = "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-700";
+    if (isMerging) badgeClass = "bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border-indigo-300 dark:border-indigo-700 animate-pulse";
+    else if (isDownloading) badgeClass = "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-700";
     else if (isPaused) badgeClass = "bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border-amber-300 dark:border-amber-700";
     else if (isCompleted) badgeClass = "bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-400 border-blue-300 dark:border-blue-700";
     else if (isFailed) badgeClass = "bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 border-rose-300 dark:border-rose-700";
@@ -326,7 +334,7 @@ function renderQueue(jobs) {
           <div class="flex-1 min-w-0">
             <div class="flex items-center space-x-2">
               <span class="px-2 py-0.5 rounded text-[11px] font-mono border uppercase font-medium ${badgeClass}">
-                ${esc(job.status)}
+                ${isMerging ? 'FINALIZING' : esc(job.status)}
               </span>
               <span class="text-[11px] text-slate-400 font-mono">#${esc(job.id)}</span>
               ${job.request_params && job.request_params.category ? `
@@ -381,7 +389,7 @@ function renderQueue(jobs) {
         <!-- Progress Bar -->
         <div class="mt-2.5">
           <div class="w-full bg-slate-200 dark:bg-slate-700 rounded-full h-1.5 overflow-hidden">
-            <div data-job-progress class="bg-emerald-600 dark:bg-emerald-500 h-1.5 rounded-full transition-all duration-200" style="width: ${progress}%"></div>
+            <div data-job-progress class="${isMerging ? 'bg-indigo-500 animate-pulse' : 'bg-emerald-600 dark:bg-emerald-500'} h-1.5 rounded-full transition-all duration-200" style="width: ${progress}%"></div>
           </div>
           <div class="flex justify-between items-center text-[11px] text-slate-500 dark:text-slate-400 mt-1.5 font-mono">
             <div>
@@ -389,7 +397,10 @@ function renderQueue(jobs) {
               <span data-job-size class="ml-1">${job.total_bytes_str && job.total_bytes_str !== '--' ? `of ${esc(job.total_bytes_str)}` : ''}</span>
             </div>
             <div class="flex space-x-3">
-              ${isDownloading ? `
+              ${isMerging ? `
+                <span data-job-speed></span>
+                <span data-job-eta class="text-indigo-600 dark:text-indigo-400 font-medium">${esc(job.eta || 'Finalizing...')}</span>
+              ` : isDownloading ? `
                 <span data-job-speed>${esc(job.speed)}</span>
                 <span data-job-eta>ETA: ${esc(job.eta)}</span>
               ` : isPaused ? `

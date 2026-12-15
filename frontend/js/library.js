@@ -591,6 +591,33 @@ function dismissNativeVideoMenu() {
   });
 }
 
+function attachSubtitleTrackToPlayer(video, subUrl) {
+  if (!video || !subUrl) return;
+  const subBtn = document.getElementById("player-sub-toggle-btn");
+  const existingTracks = video.querySelectorAll("track");
+  existingTracks.forEach(t => t.remove());
+
+  const track = document.createElement("track");
+  track.kind = "subtitles";
+  track.label = "English";
+  track.srclang = "en";
+  track.src = subUrl;
+  track.default = true;
+  video.appendChild(track);
+
+  playerSubtitlesActive = true;
+  if (subBtn) {
+    subBtn.classList.remove("hidden");
+    _updatePlayerSubButtonUI(true);
+  }
+
+  setTimeout(() => {
+    if (video.textTracks && video.textTracks[0]) {
+      video.textTracks[0].mode = playerSubtitlesActive ? "showing" : "disabled";
+    }
+  }, 150);
+}
+
 function openPlayerModal(encodedPath, encodedTitle, encodedSubUrl = null) {
   const modal = document.getElementById("player-modal");
   const video = document.getElementById("player-video");
@@ -632,33 +659,27 @@ function openPlayerModal(encodedPath, encodedTitle, encodedSubUrl = null) {
   if (errBanner) errBanner.classList.add("hidden");
   if (audioNotice) audioNotice.classList.add("hidden");
 
-  // Clean previous tracks & attach subtitles if available
+  // Clean previous tracks & attach subtitles if available (direct arg, cached library match, or live endpoint lookup)
   const existingTracks = video.querySelectorAll("track");
   existingTracks.forEach(t => t.remove());
 
-  if (encodedSubUrl) {
-    const subUrl = decodeURIComponent(encodedSubUrl);
-    const track = document.createElement("track");
-    track.kind = "subtitles";
-    track.label = "English";
-    track.srclang = "en";
-    track.src = subUrl;
-    track.default = true;
-    video.appendChild(track);
+  const matchedFile = Array.isArray(libraryFiles) ? libraryFiles.find(f => f.relative_path === rawPath) : null;
+  const resolvedSubUrl = encodedSubUrl
+    ? decodeURIComponent(encodedSubUrl)
+    : (matchedFile && matchedFile.subtitle_url ? matchedFile.subtitle_url : null);
 
-    playerSubtitlesActive = true;
-    if (subBtn) {
-      subBtn.classList.remove("hidden");
-      _updatePlayerSubButtonUI(true);
-    }
-
-    setTimeout(() => {
-      if (video.textTracks && video.textTracks[0]) {
-        video.textTracks[0].mode = playerSubtitlesActive ? "showing" : "disabled";
-      }
-    }, 150);
+  if (resolvedSubUrl) {
+    attachSubtitleTrackToPlayer(video, resolvedSubUrl);
   } else {
     if (subBtn) subBtn.classList.add("hidden");
+    fetch(`/api/files/subtitle?path=${encodeURIComponent(rawPath)}`, { cache: "no-store" })
+      .then(res => res.ok ? res.json() : null)
+      .then(data => {
+        if (data && data.subtitle_url && currentPlayerPath === encodedPath && modal.open) {
+          attachSubtitleTrackToPlayer(video, data.subtitle_url);
+        }
+      })
+      .catch(() => {});
   }
 
   video.onerror = () => {

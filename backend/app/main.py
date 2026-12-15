@@ -9,7 +9,7 @@ from datetime import datetime
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
-from urllib.parse import urlparse, parse_qs, urlencode, urlunparse, unquote
+from urllib.parse import urlparse, parse_qs, urlencode, urlunparse, unquote, quote
 
 from fastapi import FastAPI, HTTPException, Request, Response, UploadFile, File, Form, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -30,7 +30,7 @@ from .storage import (
     get_storage_info, list_downloaded_files, delete_downloaded_file,
     move_downloaded_file, cleanup_trash_files, format_bytes,
     ensure_video_thumbnail, regenerate_video_thumbnail_frame, format_seconds,
-    invalidate_files_cache
+    invalidate_files_cache, find_existing_web_subtitles
 )
 from .cookies import get_cookies_status, save_cookies_text, delete_cookies
 
@@ -550,6 +550,9 @@ async def cleanup_storage():
 @app.get("/api/files")
 async def get_files():
     files = await asyncio.to_thread(list_downloaded_files)
+    merging_rel_paths = {j.relative_path for j in manager.jobs.values() if j.status == "merging" and j.relative_path}
+    if merging_rel_paths:
+        files = [f for f in files if f.relative_path not in merging_rel_paths]
     cat_files = {}
     for f in files:
         if f.category:
@@ -748,6 +751,19 @@ def _resolve_download_target(file_path: str, allow_part_fallback: bool = False) 
             return part_target
 
     raise HTTPException(status_code=404, detail="Media file not found")
+
+
+@app.get("/api/files/subtitle")
+async def get_file_subtitle(path: str):
+    target = _resolve_download_target(path, allow_part_fallback=False)
+    sub_path = await asyncio.to_thread(find_existing_web_subtitles, target)
+    if sub_path and sub_path.exists():
+        try:
+            rel_sub = sub_path.resolve().relative_to(DOWNLOAD_DIR.resolve()).as_posix()
+            return {"subtitle_url": f"/api/files/raw/{quote(rel_sub, safe='/')}"}
+        except Exception:
+            pass
+    return {"subtitle_url": None}
 
 
 @app.post("/api/files/thumbnail/regenerate")

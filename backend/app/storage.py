@@ -92,11 +92,12 @@ def regenerate_video_thumbnail_frame(filepath: Path, cycle: int = 1) -> tuple[Op
     try:
         probe_cmd = [
             "ffprobe", "-v", "error",
+            "-probesize", "5M", "-analyzeduration", "5M",
             "-show_entries", "format=duration",
             "-of", "default=noprint_wrappers=1:nokey=1",
             str(filepath)
         ]
-        probe_res = subprocess.run(probe_cmd, capture_output=True, text=True, timeout=15)
+        probe_res = subprocess.run(probe_cmd, capture_output=True, text=True, timeout=30)
         duration = 0.0
         try:
             duration = float(probe_res.stdout.strip())
