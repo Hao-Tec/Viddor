@@ -531,7 +531,7 @@ async def clear_terminal():
 
 @app.get("/api/storage")
 async def get_storage():
-    return get_storage_info()
+    return await asyncio.to_thread(get_storage_info)
 
 @app.post("/api/storage/cleanup")
 async def cleanup_storage():
@@ -543,7 +543,7 @@ async def cleanup_storage():
                 active_paths.add(Path(job.filepath).resolve())
             if job.filename:
                 active_paths.add((DOWNLOAD_DIR / job.filename).resolve())
-    result = cleanup_trash_files(active_paths=active_paths)
+    result = await asyncio.to_thread(cleanup_trash_files, active_paths)
     await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Storage] Cleaned up {result['deleted_count']} trash file(s), freed {result['deleted_size_str']}.")
     return result
 
@@ -704,20 +704,21 @@ async def delete_category(category_name: str, force: bool = False):
         )
     
     deleted_count = len(existing_items)
-    shutil.rmtree(cat_dir)
+    await asyncio.to_thread(shutil.rmtree, cat_dir)
+    invalidate_files_cache()
     await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Storage] Deleted collection folder '{safe_name}' ({deleted_count} files removed).")
     return {"success": True, "category": safe_name, "deleted_count": deleted_count}
 
 @app.delete("/api/files")
 async def delete_file(path: str):
-    success = delete_downloaded_file(path)
+    success = await asyncio.to_thread(delete_downloaded_file, path)
     if not success:
         raise HTTPException(status_code=404, detail="File could not be found or deleted")
     return {"success": True}
 
 @app.post("/api/files/move")
 async def move_file(req: MoveFileRequest):
-    success = move_downloaded_file(req.relative_path, req.target_category)
+    success = await asyncio.to_thread(move_downloaded_file, req.relative_path, req.target_category)
     if not success:
         raise HTTPException(status_code=400, detail="Failed to move file. Source file may not exist.")
     target_name = req.target_category if req.target_category else "Downloads Root"

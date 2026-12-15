@@ -233,7 +233,18 @@ def format_bytes(size: float) -> str:
         size /= 1024.0
     return f"{size:.1f} PB"
 
-def get_storage_info() -> StorageInfo:
+_cached_storage: Optional[StorageInfo] = None
+_cached_storage_time: float = 0.0
+STORAGE_CACHE_TTL: float = 3.0
+
+
+def get_storage_info(bypass_cache: bool = False) -> StorageInfo:
+    global _cached_storage, _cached_storage_time
+    import time
+    now = time.time()
+    if not bypass_cache and _cached_storage is not None and (now - _cached_storage_time) < STORAGE_CACHE_TTL:
+        return _cached_storage
+
     DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
     
     # Disk usage for the volume containing DOWNLOAD_DIR
@@ -251,7 +262,12 @@ def get_storage_info() -> StorageInfo:
                 downloads_bytes += stat.st_size
                 total_files += 1
                 if Path(f).suffix.lower() in MEDIA_EXTENSIONS:
-                    if not ('.temp.' in f.lower() or '.part' in f.lower() or '.tmp.' in f.lower() or re.search(r'\.(f\d+|faudio[a-z0-9_-]*)\.(mp4|mkv|webm|m4a|mp3)$', f, re.I)):
+                    low_f = f.lower()
+                    if not (
+                        '.temp.' in low_f or '.part' in low_f or '.tmp.' in low_f or '.opt_temp.' in low_f
+                        or re.search(r'_(?:faststart|fixed|web)\.(mp4|mkv|webm|mov)$', f, re.I)
+                        or re.search(r'\.(f\d+|faudio[a-z0-9_-]*)\.(mp4|mkv|webm|m4a|mp3)$', f, re.I)
+                    ):
                         media_files_count += 1
             except OSError:
                 pass
@@ -259,7 +275,7 @@ def get_storage_info() -> StorageInfo:
     percent_used = round((used / total) * 100, 2) if total > 0 else 0.0
     percent_downloads = round((downloads_bytes / total) * 100, 2) if total > 0 else 0.0
     
-    return StorageInfo(
+    res = StorageInfo(
         total_disk_bytes=total,
         used_disk_bytes=used,
         free_disk_bytes=free,
@@ -273,15 +289,20 @@ def get_storage_info() -> StorageInfo:
         percent_used=percent_used,
         percent_downloads=percent_downloads
     )
+    _cached_storage = res
+    _cached_storage_time = now
+    return res
 
 _cached_files: Optional[List[FileItem]] = None
 _cached_time: float = 0.0
 FILES_CACHE_TTL: float = 2.5
 
 def invalidate_files_cache():
-    global _cached_files, _cached_time
+    global _cached_files, _cached_time, _cached_storage, _cached_storage_time
     _cached_files = None
     _cached_time = 0.0
+    _cached_storage = None
+    _cached_storage_time = 0.0
 
 def list_downloaded_files(bypass_cache: bool = False) -> List[FileItem]:
     global _cached_files, _cached_time
