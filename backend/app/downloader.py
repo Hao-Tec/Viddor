@@ -59,6 +59,7 @@ ANSI_ESCAPE = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
 PROGRESS_PATTERN = re.compile(r'\[download\]\s+(\d+\.?\d*)%\s+of\s+(?:~?\s*)(\S+)\s+at\s+(\S+)\s+ETA\s+(\S+)')
 FRAG_PROGRESS_PATTERN = re.compile(r'\(frag\s+(\d+)/(\d+)\)')
 TOTAL_FRAGS_PATTERN = re.compile(r'Total fragments:\s*(\d+)')
+SKIPPED_FRAG_NUM_PATTERN = re.compile(r'Skipping fragment\s+(\d+)')
 ARIA2_PROGRESS_PATTERN = re.compile(r'\[#\w+\s+(\S+?)/(\S+?)\((\d+)%\)\s+CN:\d+\s+DL:(\S+?)(?:\s+ETA:(\S+?))?\]')
 ARIA2_COMPLETE_PATTERN = re.compile(r'\[NOTICE\]\s+Download complete:\s+(.+)')
 DESTINATION_PATTERN = re.compile(r'\[download\] Destination:\s+(.+)')
@@ -1537,6 +1538,8 @@ class DownloadManager:
             damaged_stream_msg = ""
             skipped_frags = 0
             corrupt_frags = 0
+            consec_missing_frags = 0
+            last_missing_frag_num = -1
             seen_frag_idx = 0
             total_frags = 0
             captured_output_lines: List[str] = []
@@ -1561,6 +1564,8 @@ class DownloadManager:
                     unsupported_url_detected = False
                     skipped_frags = 0
                     corrupt_frags = 0
+                    consec_missing_frags = 0
+                    last_missing_frag_num = -1
                     seen_frag_idx = 0
                     total_frags = 0
                     captured_output_lines = []
@@ -1646,20 +1651,49 @@ class DownloadManager:
                             skipped_frags += 1
 
                         if "[viddor:corrupt-frag]" in line or "Skipping fragment " in line:
+                            skip_m = SKIPPED_FRAG_NUM_PATTERN.search(line)
+                            if skip_m:
+                                frag_num = int(skip_m.group(1))
+                                if last_missing_frag_num >= 0 and frag_num == last_missing_frag_num + 1:
+                                    consec_missing_frags += 1
+                                else:
+                                    consec_missing_frags = 1
+                                last_missing_frag_num = frag_num
+                            else:
+                                consec_missing_frags += 1
+
                             total_missing = skipped_frags + corrupt_frags
-                            processed_frags = max(seen_frag_idx, total_missing, 1)
-                            if total_missing >= 10 and (total_missing / processed_frags >= 0.03 or total_missing >= 20):
+                            processed_frags = max(
+                                seen_frag_idx,
+                                last_missing_frag_num if last_missing_frag_num > 0 else 0,
+                                total_missing,
+                                1,
+                            )
+                            is_dead_streak = consec_missing_frags >= 15
+                            is_catastrophic_loss = (
+                                total_missing >= 40
+                                and processed_frags >= 100
+                                and (total_missing / processed_frags) >= 0.25
+                            )
+                            if is_dead_streak or is_catastrophic_loss:
                                 damaged_stream_detected = True
                                 detail_parts = []
                                 if corrupt_frags:
-                                    detail_parts.append(f"{corrupt_frags} empty/corrupt")
+                                    detail_parts.append(f"{corrupt_frags} empty/placeholder")
                                 if skipped_frags:
                                     detail_parts.append(f"{skipped_frags} unavailable/404")
-                                detail_str = ", ".join(detail_parts)
-                                damaged_stream_msg = (
-                                    f"Damaged Source Stream: {total_missing} of {processed_frags} video segments failed on the upstream CDN "
-                                    f"({detail_str}), which causes skipped scenes and fast-forwarding. Switch to a different server/mirror on the site and re-grab the link."
-                                )
+                                detail_str = ", ".join(detail_parts) or f"{total_missing} failed"
+                                if is_dead_streak:
+                                    damaged_stream_msg = (
+                                        f"Upstream CDN Stream Dead: {consec_missing_frags} consecutive video segments failed "
+                                        f"on the source server ({detail_str}). Switch to a different server/mirror on the site and re-grab the link."
+                                    )
+                                else:
+                                    loss_pct = int(round(100 * total_missing / processed_frags))
+                                    damaged_stream_msg = (
+                                        f"Severely Damaged Source Stream: {total_missing} of {processed_frags} video segments ({loss_pct}%) "
+                                        f"failed on the upstream CDN ({detail_str}), which causes heavy skipping. Switch to a different server/mirror on the site and re-grab the link."
+                                    )
                                 await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] {damaged_stream_msg}")
                                 await self._terminate_job_process(proc)
                                 break
@@ -1936,7 +1970,16 @@ class DownloadManager:
                                 if total_missing > 0 or integrity.get("has_gaps"):
                                     warn_parts = []
                                     if total_missing > 0:
-                                        warn_parts.append(f"{total_missing} missing/corrupt upstream segment(s)")
+                                        missing_details = []
+                                        if corrupt_frags:
+                                            missing_details.append(f"{corrupt_frags} empty/placeholder")
+                                        if skipped_frags:
+                                            missing_details.append(f"{skipped_frags} unavailable/404")
+                                        detail_str = ", ".join(missing_details)
+                                        warn_parts.append(
+                                            f"{total_missing} missing upstream CDN segment(s)"
+                                            + (f" ({detail_str})" if detail_str else "")
+                                        )
                                     if integrity.get("has_gaps"):
                                         warn_parts.append(
                                             f"{integrity['video_gaps']} timeline gap(s) totaling ~{round(integrity['video_gap_sec'])}s"

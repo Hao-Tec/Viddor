@@ -109,7 +109,7 @@ def _sanitize_hls_fragment(
 
     # PNG-prefixed fragment (\x89PNG\r\n\x1a\n ... IEND + 4-byte CRC)
     if frag_content.startswith(b"\x89PNG\r\n\x1a\n"):
-        iend = frag_content.find(b"IEND", 8, min(len(frag_content), 8192))
+        iend = frag_content.find(b"IEND", 8, min(len(frag_content), 65536))
         if iend != -1:
             ts_off = iend + 8
             if ts_off >= len(frag_content) or (len(frag_content) - ts_off) < 188:
@@ -129,12 +129,17 @@ def _sanitize_hls_fragment(
         max_scan = min(4096, len(frag_content) - 377)
         pos = frag_content.find(b"\x47", 1, max_scan)
         while pos != -1:
+            rem = len(frag_content) - pos
+            if rem % 188 == 0 and frag_content[pos + 188] == 0x47 and frag_content[pos + 376] == 0x47:
+                return frag_content[pos:], "mpegts", None
             if (
-                (len(frag_content) - pos) % 188 == 0
+                pos + 564 < len(frag_content)
                 and frag_content[pos + 188] == 0x47
                 and frag_content[pos + 376] == 0x47
+                and frag_content[pos + 564] == 0x47
             ):
-                return frag_content[pos:], "mpegts", None
+                aligned_len = (rem // 188) * 188
+                return frag_content[pos:pos + aligned_len], "mpegts", None
             pos = frag_content.find(b"\x47", pos + 1, max_scan)
 
     # HTML/JSON error body masquerading as a media segment
@@ -172,7 +177,7 @@ def _safe_append_fragment(self, ctx, frag_content):
         if corrupt_reason:
             self.to_screen(
                 f"[viddor:corrupt-frag] Skipping fragment {ctx.get('fragment_index', '?')} "
-                f"({len(frag_content)} bytes: {corrupt_reason})"
+                f"(upstream CDN returned {len(frag_content)} bytes: {corrupt_reason})"
             )
             return _orig_append_fragment(self, ctx, b"")
         frag_content = clean
