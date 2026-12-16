@@ -67,19 +67,22 @@ ALREADY_DOWNLOADED_PATTERN = re.compile(r'\[download\]\s+(.+)\s+has already been
 MERGER_PATTERN = re.compile(r'\[Merger\] Merging formats into "(.+)"')
 
 def _mp4_has_faststart(file_path: Path) -> bool:
-    """Checks top-level MP4/MOV atoms in O(boxes) to see if moov precedes mdat (faststart already applied)."""
+    """Checks top-level MP4/MOV atoms in O(boxes) to see if moov precedes mdat and is not fragmented (moof)."""
+    seen_moov = False
     try:
         with open(file_path, "rb") as f:
-            while True:
+            for _ in range(16):
                 hdr = f.read(8)
                 if len(hdr) < 8:
                     break
                 size = int.from_bytes(hdr[:4], "big")
                 box_type = hdr[4:8]
-                if box_type == b"moov":
-                    return True
-                if box_type == b"mdat":
+                if box_type == b"moof":
                     return False
+                if box_type == b"moov":
+                    seen_moov = True
+                elif box_type == b"mdat":
+                    return seen_moov
                 if size == 1:
                     ext = f.read(8)
                     if len(ext) < 8:
@@ -96,10 +99,10 @@ def _mp4_has_faststart(file_path: Path) -> bool:
                     f.seek(size - 8, 1)
     except Exception:
         pass
-    return False
+    return seen_moov
 
 
-def sanitize_media_container(file_path: Path) -> bool:
+def sanitize_media_container(file_path: Path, has_missing_frags: bool = False) -> bool:
     """
     Inspects downloaded media file for common streaming disguise tricks
     (such as fake 1x1 PNG headers prepended to MPEG-TS streams by CDNs,
@@ -228,13 +231,55 @@ def sanitize_media_container(file_path: Path) -> bool:
 
         if is_raw_ts:
             temp_out = file_path.with_name(file_path.stem + "_fixed.mp4")
-            proc = subprocess.run([
-                "ffmpeg", "-y", "-fflags", "+genpts", "-i", str(file_path),
-                "-map", "0:v?", "-map", "0:a?", "-map", "0:s?", "-dn",
-                "-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart",
-                str(temp_out)
-            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600)
-            if proc.returncode == 0 and temp_out.exists() and temp_out.stat().st_size > 1000:
+
+            def _run_ts_remux(sync_preserve: bool) -> int:
+                if sync_preserve:
+                    remux_cmd = [
+                        "ffmpeg", "-y", "-i", str(file_path),
+                        "-map", "0:v?", "-map", "0:a?", "-map", "0:s?", "-dn",
+                        "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                        "-af", "aresample=async=1:first_pts=0",
+                        "-dts_delta_threshold", "1000",
+                        "-movflags", "+faststart",
+                        str(temp_out)
+                    ]
+                else:
+                    remux_cmd = [
+                        "ffmpeg", "-y", "-i", str(file_path),
+                        "-map", "0:v?", "-map", "0:a?", "-map", "0:s?", "-dn",
+                        "-c", "copy", "-movflags", "+faststart",
+                        str(temp_out)
+                    ]
+                p = subprocess.run(remux_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=900)
+                return p.returncode
+
+            def _has_av_duration_mismatch(mp4_path: Path) -> bool:
+                try:
+                    pr = subprocess.run([
+                        "ffprobe", "-v", "error", "-show_streams", "-of", "json", str(mp4_path)
+                    ], capture_output=True, text=True, timeout=30)
+                    if pr.returncode != 0:
+                        return False
+                    streams = json.loads(pr.stdout).get("streams", [])
+                    v_durs = [float(s["duration"]) for s in streams if s.get("codec_type") == "video" and s.get("duration")]
+                    a_durs = [float(s["duration"]) for s in streams if s.get("codec_type") == "audio" and s.get("duration")]
+                    if v_durs and a_durs:
+                        return abs(v_durs[0] - a_durs[0]) > 1.5
+                except Exception:
+                    pass
+                return False
+
+            rc = _run_ts_remux(sync_preserve=has_missing_frags)
+            if (
+                not has_missing_frags
+                and rc == 0
+                and temp_out.exists()
+                and temp_out.stat().st_size > 1000
+                and (inspect_mp4_integrity(temp_out).get("has_gaps") or _has_av_duration_mismatch(temp_out))
+            ):
+                rc = _run_ts_remux(sync_preserve=True)
+
+            if rc == 0 and temp_out.exists() and temp_out.stat().st_size > 1000:
                 os.replace(temp_out, file_path)
                 temp_out = None
                 return True
@@ -1474,8 +1519,10 @@ class DownloadManager:
                         "--merge-output-format", video_fmt
                     ])
 
-            # Ensure faststart (moov atom at beginning) so MP4 files stream and play immediately in browsers
-            if video_fmt == "mp4":
+            # Ensure faststart (moov atom at beginning) so MP4 files stream and play immediately in browsers.
+            # Skip premature yt-dlp remux on HLS manifests so sanitize_media_container() can preserve A/V/subtitle sync across any missing segments.
+            is_hls_target = ".m3u8" in job.url.lower() or "/hls/" in job.url.lower()
+            if video_fmt == "mp4" and not is_hls_target:
                 cmd.extend([
                     "--remux-video", "mp4",
                     "--postprocessor-args", "ffmpeg:-movflags +faststart"
@@ -1756,12 +1803,13 @@ class DownloadManager:
                         already_match = ALREADY_DOWNLOADED_PATTERN.search(line)
                         if already_match:
                             raw_dest = already_match.group(1).strip()
-                            job.filename = os.path.basename(raw_dest)
-                            job.filepath = raw_dest
-                            job.relative_path = _compute_relative_path(raw_dest)
-                            job.title = job.filename
-                            job.progress = 100.0
-                            job.can_preview = True
+                            if not re.search(r'\.part(?:-Frag\d+)?(?:\.part)?$', raw_dest, flags=re.IGNORECASE):
+                                job.filename = os.path.basename(raw_dest)
+                                job.filepath = raw_dest
+                                job.relative_path = _compute_relative_path(raw_dest)
+                                job.title = job.filename
+                                job.progress = 100.0
+                                job.can_preview = True
 
                         merger_match = MERGER_PATTERN.search(line)
                         if merger_match:
@@ -1945,7 +1993,11 @@ class DownloadManager:
                                 # 2. Sanitize disguised CDN headers & apply MP4 FastStart before surfacing as completed
                                 job.eta = "Optimizing MP4..."
                                 await self.broadcast_status()
-                                was_sanitized = await asyncio.to_thread(sanitize_media_container, fp)
+                                was_sanitized = await asyncio.to_thread(
+                                    sanitize_media_container,
+                                    fp,
+                                    (skipped_frags + corrupt_frags) > 0,
+                                )
                                 if was_sanitized:
                                     await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Sanitized disguised streaming headers & applied FastStart for instant browser playback.")
 
