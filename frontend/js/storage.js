@@ -14,7 +14,13 @@ async function loadStorage(manual = false) {
         : Promise.resolve(null)
     ]);
 
-    const data = await storageRes.json();
+    if (!storageRes.ok) {
+      throw new Error(`HTTP ${storageRes.status}`);
+    }
+    const data = typeof safeJson === 'function' ? await safeJson(storageRes, null) : await storageRes.json();
+    if (!data || typeof data !== 'object') {
+      throw new Error("Invalid storage payload");
+    }
     latestStorageInfo = data;
 
     if (catsRes && catsRes.ok) {
@@ -101,7 +107,7 @@ function renderStorageCollections(categories, totalViddorBytes) {
     const displayName = esc(cat.name);
 
     return `
-      <button type="button" onclick="openLibraryCategory(decodeURIComponent('${safeCat}'))" class="text-left p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 hover:border-emerald-500/60 transition flex flex-col gap-2">
+      <button type="button" onclick="openLibraryCategory(safeDecode('${safeCat}'))" class="text-left p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 hover:border-emerald-500/60 transition flex flex-col gap-2">
         <div class="flex items-center justify-between gap-2 w-full">
           <span class="flex items-center space-x-2 min-w-0">
             <i data-lucide="folder" aria-hidden="true" class="w-4 h-4 text-emerald-600 dark:text-emerald-400 flex-shrink-0"></i>
@@ -124,11 +130,8 @@ function renderStorageCollections(categories, totalViddorBytes) {
 }
 
 function openLibraryCategory(categoryName) {
-  if (typeof selectedCategoryFilter !== 'undefined') {
-    window.selectedCategoryFilter = categoryName;
-    if (typeof selectCategoryFilter === 'function') {
-      selectCategoryFilter(categoryName);
-    }
+  if (typeof selectCategoryFilter === 'function') {
+    selectCategoryFilter(categoryName);
   }
   if (typeof switchTab === 'function') {
     switchTab('library');
@@ -151,8 +154,11 @@ function promptCleanTrash() {
 
       try {
         const res = await fetch('/api/storage/cleanup', { method: 'POST' });
-        const data = await res.json();
-        if (data.deleted_count === 0) {
+        const data = typeof safeJson === 'function' ? await safeJson(res, {}) : await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const msg = typeof extractApiError === 'function' ? extractApiError(data, `HTTP ${res.status}`) : `HTTP ${res.status}`;
+          showToast("Trash cleanup failed: " + msg, "error");
+        } else if (data.deleted_count === 0) {
           showToast("Storage is already clean — no trash files found", "info");
         } else {
           const fileWord = data.deleted_count === 1 ? 'file' : 'files';

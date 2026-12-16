@@ -5,7 +5,7 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 from typing import List, Optional, Set
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 from .config import DOWNLOAD_DIR
 from .models import StorageInfo, FileItem
 
@@ -406,11 +406,16 @@ def list_downloaded_files(bypass_cache: bool = False) -> List[FileItem]:
 
 def delete_downloaded_file(relative_path: str) -> bool:
     try:
-        clean_rel = relative_path.lstrip("/\\")
+        clean_rel = unquote(relative_path).lstrip("/\\")
+        if not clean_rel:
+            return False
+        root_dir = DOWNLOAD_DIR.resolve()
         target = (DOWNLOAD_DIR / clean_rel).resolve()
         # Prevent directory traversal
-        target.relative_to(DOWNLOAD_DIR.resolve())
-            
+        target.relative_to(root_dir)
+        if target == root_dir:
+            return False
+
         if target.exists() and target.is_file():
             parent = target.parent
             stem = target.stem
@@ -419,14 +424,29 @@ def delete_downloaded_file(relative_path: str) -> bool:
             # Delete target media file
             target.unlink()
 
-            # Delete all companions starting with the same stem (thumbnails, subtitles, parts, etc.)
+            # Delete only safe non-media companions or temp/part artifacts sharing the same stem
+            delete_companion_exts = {
+                ".jpg", ".jpeg", ".webp", ".png", ".img", ".image",
+                ".vtt", ".srt", ".ttml", ".part", ".ytdl", ".tmp", ".temp", ".aria2"
+            }
             for item in parent.iterdir():
                 if item.is_file() and item != target:
                     if item.name.startswith(prefix) or item.stem == stem:
-                        try:
-                            item.unlink()
-                        except Exception:
-                            pass
+                        low_name = item.name.lower()
+                        sfx = item.suffix.lower()
+                        is_temp_media = (
+                            ".part" in low_name
+                            or ".temp." in low_name
+                            or ".tmp." in low_name
+                            or ".opt_temp." in low_name
+                        )
+                        if sfx in MEDIA_EXTENSIONS and not is_temp_media:
+                            continue
+                        if is_temp_media or sfx in delete_companion_exts or low_name.endswith(".info.json"):
+                            try:
+                                item.unlink()
+                            except Exception:
+                                pass
             invalidate_files_cache()
             return True
     except Exception:
@@ -439,45 +459,60 @@ def move_downloaded_file(relative_path: str, target_category: Optional[str] = No
     If target_category is None or empty, moves it to the root of DOWNLOAD_DIR.
     """
     try:
-        clean_rel = relative_path.lstrip("/\\")
+        clean_rel = unquote(relative_path).lstrip("/\\")
+        if not clean_rel:
+            return False
+        root_dir = DOWNLOAD_DIR.resolve()
         source = (DOWNLOAD_DIR / clean_rel).resolve()
-        source.relative_to(DOWNLOAD_DIR.resolve())
+        source.relative_to(root_dir)
         if not source.exists() or not source.is_file():
             return False
 
         if target_category and target_category.strip():
-            safe_cat = "".join(c for c in target_category.strip() if c.isalnum() or c in " ._-").strip()[:32]
+            safe_cat = "".join(c for c in target_category.strip() if c.isalnum() or c in (' ', '_', '-')).strip()[:32]
+            if not safe_cat:
+                return False
             dest_dir = (DOWNLOAD_DIR / safe_cat).resolve()
         else:
-            dest_dir = DOWNLOAD_DIR.resolve()
+            dest_dir = root_dir
 
-        dest_dir.relative_to(DOWNLOAD_DIR.resolve())
+        dest_dir.relative_to(root_dir)
+        if dest_dir == source.parent.resolve():
+            return True
+
         dest_dir.mkdir(parents=True, exist_ok=True)
         dest_file = dest_dir / source.name
 
         # Prevent overwriting another existing file in destination
         if dest_file.exists() and dest_file != source:
-            stem = source.stem
+            orig_stem = source.stem
             ext = source.suffix
             counter = 1
-            while (dest_dir / f"{stem} ({counter}){ext}").exists():
+            while (dest_dir / f"{orig_stem} ({counter}){ext}").exists():
                 counter += 1
-            dest_file = dest_dir / f"{stem} ({counter}){ext}"
+            dest_file = dest_dir / f"{orig_stem} ({counter}){ext}"
 
         parent = source.parent
         stem = source.stem
+        dest_stem = dest_file.stem
         prefix = stem + "."
 
         # Move the main file
         shutil.move(str(source), str(dest_file))
 
-        # Move any companion files (thumbnails, subtitles, info json)
-        COMPANION_EXTS = {".jpg", ".jpeg", ".webp", ".png", ".srt", ".vtt", ".ttml", ".info.json"}
+        # Move companion files (thumbnails, subtitles, info json), renaming to match dest_file.stem on collision
+        companion_exts = {".jpg", ".jpeg", ".webp", ".png", ".srt", ".vtt", ".ttml"}
         for item in parent.iterdir():
             if item.is_file() and item != source:
-                if (item.name.startswith(prefix) or item.stem == stem) and item.suffix.lower() in COMPANION_EXTS:
+                sfx_low = item.suffix.lower()
+                is_info_json = item.name.lower().endswith(".info.json")
+                if (item.name.startswith(prefix) or item.stem == stem) and (sfx_low in companion_exts or is_info_json):
                     try:
-                        dest_companion = dest_dir / item.name
+                        if item.name.startswith(prefix):
+                            comp_name = dest_stem + item.name[len(stem):]
+                        else:
+                            comp_name = dest_stem + item.suffix
+                        dest_companion = dest_dir / comp_name
                         shutil.move(str(item), str(dest_companion))
                     except Exception:
                         pass

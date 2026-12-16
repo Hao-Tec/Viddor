@@ -11,15 +11,48 @@ try {
   const cachedCats = localStorage.getItem("viddor_cached_categories");
   const cachedBusts = localStorage.getItem("viddor_thumb_busts");
   if (cached) {
-    libraryFiles = JSON.parse(cached);
+    const parsedFiles = JSON.parse(cached);
+    if (Array.isArray(parsedFiles)) libraryFiles = parsedFiles;
   }
   if (cachedCats) {
-    window.cachedCategoriesDetails = JSON.parse(cachedCats);
+    const parsedCats = JSON.parse(cachedCats);
+    if (Array.isArray(parsedCats)) window.cachedCategoriesDetails = parsedCats;
   }
   if (cachedBusts) {
-    window.thumbBustMap = JSON.parse(cachedBusts);
+    const parsedBusts = JSON.parse(cachedBusts);
+    if (parsedBusts && typeof parsedBusts === "object" && !Array.isArray(parsedBusts)) {
+      window.thumbBustMap = parsedBusts;
+    }
   }
 } catch (_) {}
+
+function _decodeSafe(val) {
+  if (typeof safeDecode === "function") return safeDecode(val);
+  if (val === null || val === undefined) return "";
+  try {
+    return decodeURIComponent(val);
+  } catch (_) {
+    return String(val);
+  }
+}
+
+async function _readJsonSafe(res, fallback = {}) {
+  if (typeof safeJson === "function") return safeJson(res, fallback);
+  try {
+    return await res.json();
+  } catch (_) {
+    return fallback;
+  }
+}
+
+function _readApiErr(data, fallback = "Request failed") {
+  if (typeof extractApiError === "function") return extractApiError(data, fallback);
+  if (data && typeof data === "object") {
+    if (typeof data.detail === "string" && data.detail.trim()) return data.detail.trim();
+    if (typeof data.message === "string" && data.message.trim()) return data.message.trim();
+  }
+  return fallback;
+}
 
 function buildThumbUrl(thumbUrl, relPath, modified) {
   if (!thumbUrl) return '';
@@ -81,10 +114,14 @@ async function loadLibrary(manual = false, silent = false) {
         'Pragma': 'no-cache'
       }
     });
-    const filesData = await res.json().catch(() => ({ files: [], categories: [] }));
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const filesData = await _readJsonSafe(res, null);
+    if (!filesData || !Array.isArray(filesData.files)) {
+      throw new Error("Invalid library response");
+    }
 
     hasInitialFetchCompleted = true;
-    libraryFiles = filesData.files || [];
+    libraryFiles = filesData.files;
     if (filesData.categories && Array.isArray(filesData.categories)) {
       window.cachedCategoriesDetails = filesData.categories;
       if (typeof cachedCategoriesDetails !== 'undefined') {
@@ -183,7 +220,7 @@ function renderCategoryPills(files) {
     const count = categories[cat] || 0;
     const safeCat = encodeURIComponent(cat).replace(/'/g, "%27");
     html += `
-      <button type="button" onclick="selectCategoryFilter(decodeURIComponent('${safeCat}'))" class="category-pill ${isAct ? 'active bg-emerald-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'} px-3 py-1 rounded-full text-xs font-semibold shadow-sm transition whitespace-nowrap">
+      <button type="button" onclick="selectCategoryFilter(_decodeSafe('${safeCat}'))" class="category-pill ${isAct ? 'active bg-emerald-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'} px-3 py-1 rounded-full text-xs font-semibold shadow-sm transition whitespace-nowrap">
         ${esc(cat)} (${count})
       </button>
     `;
@@ -542,7 +579,8 @@ function togglePlayerPlayPause() {
 function seekPlayerBy(deltaSec) {
   const video = document.getElementById("player-video");
   if (!video) return;
-  const target = Math.max(0, Math.min(video.duration || Infinity, (video.currentTime || 0) + deltaSec));
+  const maxDur = (isFinite(video.duration) && video.duration > 0) ? video.duration : Infinity;
+  const target = Math.max(0, Math.min(maxDur, (video.currentTime || 0) + deltaSec));
   video.currentTime = target;
   updatePlayerTransportUI();
 }
@@ -644,8 +682,8 @@ function openPlayerModal(encodedPath, encodedTitle, encodedSubUrl = null) {
     }
   }
 
-  const rawPath = decodeURIComponent(encodedPath);
-  const title = encodedTitle ? decodeURIComponent(encodedTitle) : rawPath.split('/').pop();
+  const rawPath = _decodeSafe(encodedPath);
+  const title = encodedTitle ? _decodeSafe(encodedTitle) : rawPath.split('/').pop();
 
   currentPlayerPath = encodedPath;
   currentPlayerTitle = title;
@@ -665,7 +703,7 @@ function openPlayerModal(encodedPath, encodedTitle, encodedSubUrl = null) {
 
   const matchedFile = Array.isArray(libraryFiles) ? libraryFiles.find(f => f.relative_path === rawPath) : null;
   const resolvedSubUrl = encodedSubUrl
-    ? decodeURIComponent(encodedSubUrl)
+    ? _decodeSafe(encodedSubUrl)
     : (matchedFile && matchedFile.subtitle_url ? matchedFile.subtitle_url : null);
 
   if (resolvedSubUrl) {
@@ -723,7 +761,7 @@ function openPlayerModal(encodedPath, encodedTitle, encodedSubUrl = null) {
           </div>
           <h4 class="text-base font-semibold text-white mb-1">Audio Track Active</h4>
           <p class="text-xs text-slate-400 max-w-sm mb-3">Playing audio-only stream without video frames.</p>
-          <span class="text-[11px] font-mono text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">Audio • ${video.duration ? Math.round(video.duration) + 's' : 'AAC Stream'}</span>
+          <span class="text-[11px] font-mono text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">Audio &bull; ${(isFinite(video.duration) && video.duration > 0) ? formatPlayerClock(video.duration) : 'Audio Stream'}</span>
         `;
         video.parentElement.appendChild(notice);
         if (window.lucide) lucide.createIcons({ root: notice });
@@ -746,7 +784,7 @@ function openPlayerModal(encodedPath, encodedTitle, encodedSubUrl = null) {
 
 async function repairCurrentPlayerFile() {
   if (!currentPlayerPath) return;
-  const decodedPath = decodeURIComponent(currentPlayerPath);
+  const decodedPath = _decodeSafe(currentPlayerPath);
   const btn = document.getElementById("player-repair-btn");
   const origHtml = btn ? btn.innerHTML : "";
   if (btn) {
@@ -760,8 +798,8 @@ async function repairCurrentPlayerFile() {
     const res = await fetch(`/api/files/repair?path=${encodeURIComponent(decodedPath)}`, {
       method: 'POST'
     });
-    const data = await res.json();
-    if (data.success) {
+    const data = await _readJsonSafe(res, {});
+    if (res.ok && data.success) {
       showToast(data.message || "Video repaired! Reloading player...", "success");
       const errBanner = document.getElementById("player-error-banner");
       if (errBanner) errBanner.classList.add("hidden");
@@ -773,7 +811,7 @@ async function repairCurrentPlayerFile() {
       }
       await loadLibrary(false, true);
     } else {
-      showToast(data.message || "Repair could not be completed automatically. Use 'Save' to play in VLC.", "info");
+      showToast(_readApiErr(data, "Repair could not be completed automatically. Use 'Save' to play in VLC."), res.ok ? "info" : "error");
     }
   } catch (e) {
     showToast("Repair error: " + e.message, "error");
@@ -828,7 +866,7 @@ function closePlayerModal() {
 }
 
 function promptDeleteFile(encodedPath) {
-  const relativePath = decodeURIComponent(encodedPath);
+  const relativePath = _decodeSafe(encodedPath);
   showConfirm({
     title: 'Delete Media File',
     message: `Are you sure you want to permanently delete:\n"${relativePath}"?`,
@@ -863,10 +901,11 @@ function promptDeleteFile(encodedPath) {
           if (typeof loadStorage === "function") loadStorage();
           loadLibrary(false, true);
         } else {
+          const errData = await _readJsonSafe(res, {});
           libraryFiles = prevFiles;
           renderCategoryPills(libraryFiles);
           filterLibrary();
-          showToast("Failed to delete file", "error");
+          showToast(_readApiErr(errData, "Failed to delete file"), "error");
         }
       } catch (e) {
         libraryFiles = prevFiles;
@@ -883,7 +922,7 @@ async function regenerateThumbnail(event, encodedRelPath, btnEl) {
     event.stopPropagation();
     event.preventDefault();
   }
-  const relPath = decodeURIComponent(encodedRelPath);
+  const relPath = _decodeSafe(encodedRelPath);
 
   if (!window.thumbCycles) window.thumbCycles = {};
   window.thumbCycles[relPath] = (window.thumbCycles[relPath] || 0) + 1;
@@ -902,12 +941,7 @@ async function regenerateThumbnail(event, encodedRelPath, btnEl) {
     const res = await fetch(`/api/files/thumbnail/regenerate?path=${encodeURIComponent(relPath)}&cycle=${cycle}`, {
       method: "POST"
     });
-    let data;
-    try {
-      data = await res.json();
-    } catch {
-      data = { detail: res.statusText || "Server error" };
-    }
+    const data = await _readJsonSafe(res, { detail: res.statusText || "Server error" });
     if (res.ok && data.success) {
       const timeLabel = data.timestamp_str ? ` (${data.timestamp_str})` : '';
       showToast(`Updated thumbnail: scene #${cycle}${timeLabel}`, "success");
@@ -920,7 +954,7 @@ async function regenerateThumbnail(event, encodedRelPath, btnEl) {
         localStorage.setItem('viddor_thumb_busts', JSON.stringify(stored));
       } catch (_) {}
 
-      const imgs = document.querySelectorAll(`img[data-relpath="${encodedRelPath}"]`);
+      const imgs = Array.from(document.querySelectorAll('img[data-relpath]')).filter(img => img.dataset.relpath === encodedRelPath);
       if (imgs.length > 0) {
         imgs.forEach(img => {
           const base = img.src.split('?')[0];
@@ -943,7 +977,7 @@ async function regenerateThumbnail(event, encodedRelPath, btnEl) {
 
       await loadLibrary(false, true);
     } else {
-      showToast(data.detail || "Could not generate thumbnail from video", "error");
+      showToast(_readApiErr(data, "Could not generate thumbnail from video"), "error");
       if (btnEl) {
         btnEl.disabled = false;
         btnEl.innerHTML = origHTML || `<i data-lucide="camera" aria-hidden="true" class="w-4 h-4"></i>`;
@@ -965,7 +999,7 @@ async function repairLibraryFile(event, encodedPath, btnEl) {
     event.stopPropagation();
     event.preventDefault();
   }
-  const relPath = decodeURIComponent(encodedPath);
+  const relPath = _decodeSafe(encodedPath);
 
   let origHTML = '';
   if (btnEl) {
@@ -980,12 +1014,7 @@ async function repairLibraryFile(event, encodedPath, btnEl) {
     const res = await fetch(`/api/files/repair?path=${encodeURIComponent(relPath)}`, {
       method: "POST"
     });
-    let data;
-    try {
-      data = await res.json();
-    } catch {
-      data = { message: res.statusText || "Server error" };
-    }
+    const data = await _readJsonSafe(res, { message: res.statusText || "Server error" });
     if (res.ok && data.success) {
       showToast(`Optimized: ${data.message}`, "success");
       if (btnEl) {
@@ -999,7 +1028,7 @@ async function repairLibraryFile(event, encodedPath, btnEl) {
       }
       await loadLibrary(false, true);
     } else {
-      showToast(data.message || data.detail || "File is already optimal for playback", "info");
+      showToast(_readApiErr(data, "File is already optimal for playback"), res.ok ? "info" : "error");
       if (btnEl) {
         btnEl.disabled = false;
         btnEl.innerHTML = origHTML || `<i data-lucide="wrench" aria-hidden="true" class="w-4 h-4"></i>`;
@@ -1021,9 +1050,9 @@ let currentMoveFilePath = null;
 let currentMoveFileName = null;
 
 function promptMoveFile(encodedPath, encodedTitle, encodedCategory) {
-  const filePath = decodeURIComponent(encodedPath);
-  const safeTitle = encodedTitle ? decodeURIComponent(encodedTitle) : filePath.split('/').pop();
-  const currentCategory = encodedCategory ? decodeURIComponent(encodedCategory) : "";
+  const filePath = _decodeSafe(encodedPath);
+  const safeTitle = encodedTitle ? _decodeSafe(encodedTitle) : filePath.split('/').pop();
+  const currentCategory = encodedCategory ? _decodeSafe(encodedCategory) : "";
   const esc = typeof escapeHtml === 'function' ? escapeHtml : (s => String(s || ''));
 
   currentMoveFilePath = filePath;
@@ -1087,7 +1116,7 @@ async function executeMoveFileConfirmed() {
         target_category: targetCategory || null
       })
     });
-    const data = await res.json();
+    const data = await _readJsonSafe(res, {});
     if (res.ok && data.success) {
       const destName = targetCategory || "Downloads Root";
       showToast(`Moved "${currentMoveFileName}" to ${destName}`, "success");
@@ -1095,7 +1124,7 @@ async function executeMoveFileConfirmed() {
       await loadLibrary(false, true);
       if (typeof loadCategoriesList === "function") await loadCategoriesList();
     } else {
-      showToast(data.detail || "Failed to move file", "error");
+      showToast(_readApiErr(data, "Failed to move file"), "error");
     }
   } catch (err) {
     showToast("Move failed: " + err.message, "error");
@@ -1148,7 +1177,8 @@ document.addEventListener("DOMContentLoaded", () => {
       video.currentTime = Math.max(0, (video.currentTime || 0) - 5);
     } else if (e.code === "ArrowRight") {
       e.preventDefault();
-      video.currentTime = Math.min(video.duration || Infinity, (video.currentTime || 0) + 5);
+      const maxDur = (isFinite(video.duration) && video.duration > 0) ? video.duration : Infinity;
+      video.currentTime = Math.min(maxDur, (video.currentTime || 0) + 5);
     } else if (e.code === "KeyM") {
       video.muted = !video.muted;
       showToast(video.muted ? "Muted" : "Unmuted", "info");

@@ -1,5 +1,8 @@
 import asyncio
+import json
+import math
 import os
+import re
 import sys
 import shutil
 import mimetypes
@@ -8,10 +11,12 @@ import urllib.request
 from datetime import datetime
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 from urllib.parse import urlparse, parse_qs, urlencode, urlunparse, unquote, quote
 
 from fastapi import FastAPI, HTTPException, Request, Response, UploadFile, File, Form, WebSocket, WebSocketDisconnect
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -20,7 +25,7 @@ from .config import DOWNLOAD_DIR, PORT, HOST, COOKIES_FILE
 from .models import (
     DownloadRequest, InspectRequest, InspectResponse, MediaFormatInfo, DetectedStream,
     CategoryCreateRequest, DuplicateCheckRequest, DuplicateCheckResponse, ExistingFileInfo,
-    MoveFileRequest
+    MoveFileRequest, CookiesTextRequest
 )
 from .downloader import (
     manager, sanitize_media_container, optimize_audio_and_language_priority, extract_embedded_media_url,
@@ -31,9 +36,11 @@ from .storage import (
     get_storage_info, list_downloaded_files, delete_downloaded_file,
     move_downloaded_file, cleanup_trash_files, format_bytes,
     ensure_video_thumbnail, regenerate_video_thumbnail_frame, format_seconds,
-    invalidate_files_cache, find_existing_web_subtitles
+    invalidate_files_cache, find_existing_web_subtitles, VIDEO_EXTENSIONS
 )
 from .cookies import get_cookies_status, save_cookies_text, delete_cookies
+
+_ytdlp_update_lock = asyncio.Lock()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -57,6 +64,57 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    parts = []
+    for err in exc.errors():
+        loc = ".".join(str(x) for x in err.get("loc", []) if x != "body")
+        msg = err.get("msg", "Invalid input")
+        parts.append(f"{loc}: {msg}" if loc else msg)
+    detail_msg = "; ".join(parts) if parts else "Invalid request parameters"
+    return JSONResponse(status_code=422, content={"detail": detail_msg, "errors": jsonable_encoder(exc.errors())})
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    print(f"[Viddor Error] Unhandled exception on {request.method} {request.url.path}: {exc!r}", file=sys.stderr)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "An unexpected internal error occurred. Check Viddor logs for details."}
+    )
+
+
+@app.get("/api/health")
+async def health_check():
+    return {"status": "ok"}
+
+
+@app.get("/favicon.ico")
+async def favicon():
+    return Response(status_code=204)
+
+
+def _safe_int(val) -> Optional[int]:
+    try:
+        if val is None or isinstance(val, bool):
+            return None
+        if isinstance(val, (int, float)) and not math.isfinite(val):
+            return None
+        return int(val)
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def _safe_float(val) -> Optional[float]:
+    try:
+        if val is None or isinstance(val, bool):
+            return None
+        f = float(val)
+        return f if math.isfinite(f) else None
+    except (ValueError, TypeError, OverflowError):
+        return None
 
 # ---------------- API: Downloader & Queue ----------------
 
@@ -249,59 +307,70 @@ async def check_duplicate_download(req: DuplicateCheckRequest):
     if not valid_urls:
         return DuplicateCheckResponse(has_duplicates=False, duplicates=[])
 
-    current_files = list_downloaded_files()
-    duplicates: List[ExistingFileInfo] = []
+    jobs_snapshot = list(manager.jobs.values())
 
-    for target_url in valid_urls:
-        
-        # 1. Check if URL matches any completed job where file still exists on disk
-        for job in manager.jobs.values():
-            if job.url == target_url and job.status == "completed" and job.filepath:
-                fp = Path(job.filepath)
-                if fp.exists() and fp.is_file():
-                    stat = fp.stat()
+    def _check_dups_sync():
+        current_files = list_downloaded_files()
+        duplicates: List[ExistingFileInfo] = []
+
+        for target_url in valid_urls:
+            # 1. Check if URL matches any completed job where file still exists on disk
+            for job in jobs_snapshot:
+                if job.url == target_url and job.status == "completed" and job.filepath:
+                    fp = Path(job.filepath)
                     try:
-                        rel = fp.relative_to(DOWNLOAD_DIR).as_posix()
-                    except ValueError:
-                        rel = fp.name
-                    cat = fp.parent.name if fp.parent != DOWNLOAD_DIR else None
-                    if not any(d.filepath == str(fp) for d in duplicates):
-                        duplicates.append(ExistingFileInfo(
-                            filename=fp.name,
-                            filepath=str(fp),
-                            relative_path=rel,
-                            size_str=format_bytes(stat.st_size),
-                            modified=datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
-                            category=cat,
-                            original_url=target_url
-                        ))
-                    break
-
-        # 2. Check if YouTube video ID is contained in existing file stems on disk
-        if ("youtube.com" in target_url or "youtu.be" in target_url):
-            v_id = None
-            if "youtu.be/" in target_url:
-                v_id = target_url.split("youtu.be/")[1].split("?")[0].split("&")[0]
-            elif "v=" in target_url:
-                qs = parse_qs(urlparse(target_url).query)
-                v_id = qs.get("v", [None])[0]
-            
-            if v_id and len(v_id) >= 6:
-                for file_item in current_files:
-                    if f"[{v_id}]" in file_item.name or v_id in file_item.name:
-                        full_p = DOWNLOAD_DIR / file_item.relative_path
-                        if full_p.exists() and full_p.is_file():
-                            if not any(d.filename == file_item.name for d in duplicates):
+                        if fp.exists() and fp.is_file():
+                            stat = fp.stat()
+                            try:
+                                rel = fp.relative_to(DOWNLOAD_DIR).as_posix()
+                            except ValueError:
+                                rel = fp.name
+                            cat = fp.parent.name if fp.parent != DOWNLOAD_DIR else None
+                            if not any(d.filepath == str(fp) for d in duplicates):
                                 duplicates.append(ExistingFileInfo(
-                                    filename=file_item.name,
-                                    filepath=str(full_p),
-                                    relative_path=file_item.relative_path,
-                                    size_str=file_item.size_str,
-                                    modified=file_item.modified,
-                                    category=file_item.category,
+                                    filename=fp.name,
+                                    filepath=str(fp),
+                                    relative_path=rel,
+                                    size_str=format_bytes(stat.st_size),
+                                    modified=datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+                                    category=cat,
                                     original_url=target_url
                                 ))
+                            break
+                    except OSError:
+                        continue
 
+            # 2. Check if YouTube video ID is contained in existing file stems on disk
+            if ("youtube.com" in target_url or "youtu.be" in target_url):
+                v_id = None
+                if "youtu.be/" in target_url:
+                    v_id = target_url.split("youtu.be/")[1].split("?")[0].split("&")[0]
+                elif "v=" in target_url:
+                    qs = parse_qs(urlparse(target_url).query)
+                    v_id = qs.get("v", [None])[0]
+                
+                if v_id and len(v_id) >= 6:
+                    for file_item in current_files:
+                        if f"[{v_id}]" in file_item.name or v_id in file_item.name:
+                            full_p = DOWNLOAD_DIR / file_item.relative_path
+                            try:
+                                if full_p.exists() and full_p.is_file():
+                                    if not any(d.filename == file_item.name for d in duplicates):
+                                        duplicates.append(ExistingFileInfo(
+                                            filename=file_item.name,
+                                            filepath=str(full_p),
+                                            relative_path=file_item.relative_path,
+                                            size_str=file_item.size_str,
+                                            modified=file_item.modified,
+                                            category=file_item.category,
+                                            original_url=target_url
+                                        ))
+                            except OSError:
+                                continue
+
+        return duplicates
+
+    duplicates = await asyncio.to_thread(_check_dups_sync)
     return DuplicateCheckResponse(
         has_duplicates=len(duplicates) > 0,
         duplicates=duplicates
@@ -385,7 +454,6 @@ async def inspect_url(req: InspectRequest):
 
         if not info and detected_page_streams:
             # Build synthetic inspection metadata from extracted page/iframe streams
-            from urllib.parse import urlparse
             first_stream = detected_page_streams[0]
             stream_url = first_stream.get("url", target_url)
             ext = Path(urlparse(stream_url).path).suffix.lstrip(".").lower() or "mp4"
@@ -414,7 +482,12 @@ async def inspect_url(req: InspectRequest):
         raise HTTPException(status_code=404, detail="No stream or metadata could be extracted")
 
     raw_duration = info.get("duration")
-    duration = int(round(raw_duration)) if isinstance(raw_duration, (int, float)) else None
+    duration = _safe_int(round(raw_duration)) if (
+        isinstance(raw_duration, (int, float))
+        and not isinstance(raw_duration, bool)
+        and math.isfinite(raw_duration)
+        and raw_duration >= 0
+    ) else None
     duration_str = info.get("duration_string")
     if not duration_str and duration is not None:
         m, s = divmod(duration, 60)
@@ -426,8 +499,10 @@ async def inspect_url(req: InspectRequest):
     seen_res = set()
 
     for f in reversed(raw_formats):
-        fid = str(f.get("format_id", ""))
-        ext = str(f.get("ext", "mp4")).lower()
+        if not isinstance(f, dict):
+            continue
+        fid = str(f.get("format_id") or "")
+        ext = str(f.get("ext") or "mp4").lower()
         height = f.get("height")
         width = f.get("width")
         vcodec = f.get("vcodec", "none")
@@ -440,13 +515,13 @@ async def inspect_url(req: InspectRequest):
         if vcodec == "none" and acodec == "none":
             continue
 
-        h_val = int(height) if height and str(height).isdigit() else (int(height) if isinstance(height, (int, float)) else None)
+        h_val = _safe_int(height)
         res = f"{h_val}p" if h_val else (f"{width}x{height}" if width and height else f.get("format_note", "audio"))
-        fps = f.get("fps")
-        tbr = f.get("tbr")
+        fps = _safe_float(f.get("fps"))
+        tbr = _safe_float(f.get("tbr"))
 
-        fsize = f.get("filesize") or f.get("filesize_approx")
-        fsize_str = format_bytes(fsize) if fsize else None
+        fsize = _safe_int(f.get("filesize") or f.get("filesize_approx"))
+        fsize_str = format_bytes(fsize) if fsize is not None and fsize >= 0 else None
 
         key = (h_val, ext) if h_val else (ext, acodec)
         if key not in seen_res:
@@ -459,21 +534,33 @@ async def inspect_url(req: InspectRequest):
                 vcodec=str(vcodec) if vcodec != "none" else None,
                 acodec=str(acodec) if acodec != "none" else None,
                 filesize_str=fsize_str,
-                fps=float(fps) if fps else None,
-                tbr=float(tbr) if tbr else None,
+                fps=fps,
+                tbr=tbr,
                 note=str(note) if note else None
             ))
 
     detected_items = []
     if len(detected_page_streams) > 1:
         for idx, s in enumerate(detected_page_streams):
+            if not isinstance(s, dict) or not s.get("url"):
+                continue
             detected_items.append(DetectedStream(
-                index=idx + 1,
+                index=len(detected_items) + 1,
                 url=s["url"],
-                title=s.get("title", f"Video {idx + 1}"),
+                title=s.get("title", f"Video {len(detected_items) + 1}"),
                 media_type=s.get("media_type", "video"),
                 note=s.get("media_type", "").upper()
             ))
+
+    playlist_count = None
+    if info.get("_type") == "playlist":
+        raw_pc = info.get("playlist_count")
+        if isinstance(raw_pc, int) and not isinstance(raw_pc, bool):
+            playlist_count = raw_pc
+        else:
+            entries = info.get("entries")
+            if isinstance(entries, (list, tuple)):
+                playlist_count = len(entries)
 
     return InspectResponse(
         id=str(info.get("id", "")),
@@ -487,7 +574,7 @@ async def inspect_url(req: InspectRequest):
         description=(info.get("description") or "")[:280],
         extractor=info.get("extractor_key") or info.get("extractor"),
         is_playlist=info.get("_type") == "playlist",
-        playlist_count=len(info.get("entries", [])) if info.get("_type") == "playlist" else None,
+        playlist_count=playlist_count,
         formats=clean_formats[:20],
         has_multiple_streams=len(detected_items) > 1,
         detected_streams=detected_items
@@ -538,20 +625,37 @@ async def get_storage():
 async def cleanup_storage():
     # Gather active downloading / queued file paths to safeguard against accidental deletion
     active_paths = set()
-    for job in manager.jobs.values():
+    for job in list(manager.jobs.values()):
         if job.status in ("queued", "downloading", "merging", "paused"):
             if job.filepath:
-                active_paths.add(Path(job.filepath).resolve())
+                try:
+                    active_paths.add(Path(job.filepath).resolve())
+                except Exception:
+                    pass
             if job.filename:
-                active_paths.add((DOWNLOAD_DIR / job.filename).resolve())
+                try:
+                    active_paths.add((DOWNLOAD_DIR / job.filename).resolve())
+                except Exception:
+                    pass
     result = await asyncio.to_thread(cleanup_trash_files, active_paths)
     await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Storage] Cleaned up {result['deleted_count']} trash file(s), freed {result['deleted_size_str']}.")
     return result
 
+def _list_category_dirs_sync() -> List[Path]:
+    try:
+        DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        return [
+            item for item in sorted(DOWNLOAD_DIR.iterdir(), key=lambda p: p.name.lower())
+            if item.is_dir() and not item.name.startswith(".")
+        ]
+    except OSError:
+        return []
+
 @app.get("/api/files")
 async def get_files():
     files = await asyncio.to_thread(list_downloaded_files)
-    merging_rel_paths = {j.relative_path for j in manager.jobs.values() if j.status == "merging" and j.relative_path}
+    cat_dirs = await asyncio.to_thread(_list_category_dirs_sync)
+    merging_rel_paths = {j.relative_path for j in list(manager.jobs.values()) if j.status == "merging" and j.relative_path}
     if merging_rel_paths:
         files = [f for f in files if f.relative_path not in merging_rel_paths]
     cat_files = {}
@@ -560,19 +664,15 @@ async def get_files():
             cat_files.setdefault(f.category, []).append(f)
     
     details = []
-    try:
-        for item in sorted(DOWNLOAD_DIR.iterdir(), key=lambda p: p.name.lower()):
-            if item.is_dir() and not item.name.startswith("."):
-                c_files = cat_files.get(item.name, [])
-                total_size = sum(f.size for f in c_files)
-                details.append({
-                    "name": item.name,
-                    "file_count": len(c_files),
-                    "total_size": total_size,
-                    "total_size_str": format_bytes(total_size)
-                })
-    except Exception:
-        pass
+    for item in cat_dirs:
+        c_files = cat_files.get(item.name, [])
+        total_size = sum(f.size for f in c_files)
+        details.append({
+            "name": item.name,
+            "file_count": len(c_files),
+            "total_size": total_size,
+            "total_size_str": format_bytes(total_size)
+        })
 
     return JSONResponse(
         content={
@@ -589,6 +689,7 @@ async def get_files():
 @app.get("/api/categories")
 async def get_categories():
     files = await asyncio.to_thread(list_downloaded_files)
+    cat_dirs = await asyncio.to_thread(_list_category_dirs_sync)
     cat_files = {}
     for f in files:
         if f.category:
@@ -596,21 +697,20 @@ async def get_categories():
     
     details = []
     # Discover all subdirectories in DOWNLOAD_DIR
-    for item in sorted(DOWNLOAD_DIR.iterdir(), key=lambda p: p.name.lower()):
-        if item.is_dir() and not item.name.startswith("."):
-            c_files = cat_files.get(item.name, [])
-            total_size = sum(f.size for f in c_files)
-            details.append({
-                "name": item.name,
-                "file_count": len(c_files),
-                "total_size": total_size,
-                "total_size_str": format_bytes(total_size) if total_size > 0 else "0 B",
-                "files": [{
-                    "name": f.name,
-                    "size_str": f.size_str,
-                    "modified": f.modified
-                } for f in c_files]
-            })
+    for item in cat_dirs:
+        c_files = cat_files.get(item.name, [])
+        total_size = sum(f.size for f in c_files)
+        details.append({
+            "name": item.name,
+            "file_count": len(c_files),
+            "total_size": total_size,
+            "total_size_str": format_bytes(total_size) if total_size > 0 else "0 B",
+            "files": [{
+                "name": f.name,
+                "size_str": f.size_str,
+                "modified": f.modified
+            } for f in c_files]
+        })
 
     return JSONResponse(
         content={
@@ -627,25 +727,43 @@ async def get_categories():
 @app.get("/api/categories/{category_name}")
 async def get_category_contents(category_name: str):
     safe_name = category_name.strip()
+    root_dir = DOWNLOAD_DIR.resolve()
     try:
         cat_dir = (DOWNLOAD_DIR / safe_name).resolve()
-        cat_dir.relative_to(DOWNLOAD_DIR.resolve())
+        cat_dir.relative_to(root_dir)
     except (ValueError, RuntimeError):
         raise HTTPException(status_code=403, detail="Access denied")
 
+    if not safe_name or cat_dir == root_dir:
+        raise HTTPException(status_code=400, detail="Invalid category folder name")
     if not cat_dir.exists() or not cat_dir.is_dir():
         raise HTTPException(status_code=404, detail="Category folder not found")
-    
-    files = []
-    for item in cat_dir.iterdir():
-        if item.is_file() and not item.name.startswith("."):
-            stat = item.stat()
-            files.append({
-                "name": item.name,
-                "size_str": format_bytes(stat.st_size),
-                "modified": datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
-            })
-    files.sort(key=lambda x: x["name"].lower())
+
+    def _list_contents_sync():
+        entries = []
+        for item in cat_dir.iterdir():
+            if item.name.startswith("."):
+                continue
+            try:
+                stat = item.stat()
+                if item.is_file():
+                    entries.append({
+                        "name": item.name,
+                        "size_str": format_bytes(stat.st_size),
+                        "modified": datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+                    })
+                elif item.is_dir():
+                    entries.append({
+                        "name": f"{item.name}/",
+                        "size_str": "Folder",
+                        "modified": datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+                    })
+            except OSError:
+                continue
+        entries.sort(key=lambda x: x["name"].lower())
+        return entries
+
+    files = await asyncio.to_thread(_list_contents_sync)
     return {
         "category": safe_name,
         "file_count": len(files),
@@ -662,53 +780,102 @@ async def create_category(req: CategoryCreateRequest):
     safe_name = "".join(c for c in raw_name if c.isalnum() or c in (' ', '_', '-')).strip()
     if not safe_name:
         raise HTTPException(status_code=400, detail="Invalid folder name. Use alphanumeric characters, spaces, dashes or underscores.")
-    
-    # Check if folder already exists (case-insensitive check against disk)
-    for item in DOWNLOAD_DIR.iterdir():
-        if item.is_dir() and item.name.lower() == safe_name.lower():
-            raise HTTPException(status_code=409, detail=f"Collection folder '{item.name}' already exists.")
 
-    cat_dir = DOWNLOAD_DIR / safe_name
-    cat_dir.mkdir(parents=True, exist_ok=True)
+    def _create_cat_sync():
+        DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        for item in DOWNLOAD_DIR.iterdir():
+            if item.is_dir() and item.name.lower() == safe_name.lower():
+                return item.name
+        cat_dir = DOWNLOAD_DIR / safe_name
+        cat_dir.mkdir(parents=True, exist_ok=True)
+        return None
+
+    try:
+        conflict_name = await asyncio.to_thread(_create_cat_sync)
+    except OSError as e:
+        raise HTTPException(status_code=400, detail=f"Could not create folder: {e}")
+
+    if conflict_name:
+        raise HTTPException(status_code=409, detail=f"Collection folder '{conflict_name}' already exists.")
+
+    invalidate_files_cache()
     return {"success": True, "category": safe_name}
 
 @app.delete("/api/categories/{category_name}")
 async def delete_category(category_name: str, force: bool = False):
     safe_name = category_name.strip()
+    root_dir = DOWNLOAD_DIR.resolve()
     try:
         cat_dir = (DOWNLOAD_DIR / safe_name).resolve()
-        cat_dir.relative_to(DOWNLOAD_DIR.resolve())
+        cat_dir.relative_to(root_dir)
     except (ValueError, RuntimeError):
         raise HTTPException(status_code=403, detail="Access denied")
 
     if not cat_dir.exists() or not cat_dir.is_dir():
         raise HTTPException(status_code=404, detail="Category folder not found")
-    if cat_dir == DOWNLOAD_DIR.resolve():
+    if not safe_name or cat_dir == root_dir:
         raise HTTPException(status_code=400, detail="Cannot delete root downloads folder")
-    
-    existing_items = [p for p in cat_dir.iterdir() if not p.name.startswith(".")]
-    if existing_items and not force:
-        files_info = []
-        for item in existing_items:
-            if item.is_file():
+
+    # Reject deletion while an active job is writing into this folder
+    for job in list(manager.jobs.values()):
+        if job.status in ("queued", "downloading", "merging"):
+            in_cat = False
+            if job.filepath:
+                try:
+                    Path(job.filepath).resolve().relative_to(cat_dir)
+                    in_cat = True
+                except (ValueError, RuntimeError, OSError):
+                    pass
+            j_cat = ((job.request_params or {}).get("category") or "").strip().lower()
+            if not in_cat and j_cat and j_cat == cat_dir.name.lower():
+                in_cat = True
+            if in_cat:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Cannot delete folder while an active download is writing to it. Pause or cancel the download first."
+                )
+
+    def _inspect_cat_sync():
+        existing = [p for p in cat_dir.iterdir() if not p.name.startswith(".")]
+        info_list = []
+        for item in existing:
+            try:
                 stat = item.stat()
-                files_info.append({
-                    "name": item.name,
-                    "size_str": format_bytes(stat.st_size),
-                    "modified": datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
-                })
+                if item.is_file():
+                    info_list.append({
+                        "name": item.name,
+                        "size_str": format_bytes(stat.st_size),
+                        "modified": datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+                    })
+                elif item.is_dir():
+                    info_list.append({
+                        "name": f"{item.name}/",
+                        "size_str": "Folder",
+                        "modified": datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+                    })
+            except OSError:
+                continue
+        return existing, info_list
+
+    existing_items, files_info = await asyncio.to_thread(_inspect_cat_sync)
+    if existing_items and not force:
+        msg = f"Folder '{safe_name}' contains {len(existing_items)} file(s)."
         return JSONResponse(
             status_code=400,
             content={
+                "detail": msg,
                 "has_files": True,
-                "message": f"Folder '{safe_name}' contains {len(existing_items)} file(s).",
+                "message": msg,
                 "file_count": len(files_info),
                 "files": files_info
             }
         )
     
     deleted_count = len(existing_items)
-    await asyncio.to_thread(shutil.rmtree, cat_dir)
+    try:
+        await asyncio.to_thread(shutil.rmtree, cat_dir)
+    except OSError as e:
+        raise HTTPException(status_code=409, detail=f"Could not delete folder (files may be in use): {e}")
     invalidate_files_cache()
     await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Storage] Deleted collection folder '{safe_name}' ({deleted_count} files removed).")
     return {"success": True, "category": safe_name, "deleted_count": deleted_count}
@@ -731,23 +898,32 @@ async def move_file(req: MoveFileRequest):
 
 def _resolve_download_target(file_path: str, allow_part_fallback: bool = False) -> Path:
     """Resolves a relative download path safely and normalizes stale .part-Frag* references."""
-    import re as _re
     clean_path = unquote(file_path).lstrip("/\\")
+    root_dir = DOWNLOAD_DIR.resolve()
     try:
         target = (DOWNLOAD_DIR / clean_path).resolve()
-        target.relative_to(DOWNLOAD_DIR.resolve())
+        target.relative_to(root_dir)
     except (ValueError, RuntimeError):
         raise HTTPException(status_code=403, detail="Access denied")
 
     if target.exists() and target.is_file():
         return target
 
-    stripped_target = Path(_re.sub(r'\.part(?:-Frag\d+)?(?:\.part)?$', '', str(target), flags=_re.IGNORECASE))
+    try:
+        stripped_target = Path(re.sub(r'\.part(?:-Frag\d+)?(?:\.part)?$', '', str(target), flags=re.IGNORECASE)).resolve()
+        stripped_target.relative_to(root_dir)
+    except (ValueError, RuntimeError):
+        raise HTTPException(status_code=403, detail="Access denied")
+
     if stripped_target.exists() and stripped_target.is_file():
         return stripped_target
 
     if allow_part_fallback:
-        part_target = Path(str(stripped_target) + ".part")
+        try:
+            part_target = Path(str(stripped_target) + ".part").resolve()
+            part_target.relative_to(root_dir)
+        except (ValueError, RuntimeError):
+            raise HTTPException(status_code=403, detail="Access denied")
         if part_target.exists() and part_target.is_file():
             return part_target
 
@@ -770,10 +946,13 @@ async def get_file_subtitle(path: str):
 @app.post("/api/files/thumbnail/regenerate")
 async def regenerate_file_thumbnail(path: str, cycle: int = 1):
     target = _resolve_download_target(path, allow_part_fallback=False)
-    
+    if target.suffix.lower() not in VIDEO_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Thumbnails can only be generated for video files.")
+
+    cycle = max(1, min(cycle, 100000))
     thumb, seek_pos = await asyncio.to_thread(regenerate_video_thumbnail_frame, target, cycle)
     if not thumb or not thumb.exists():
-        raise HTTPException(status_code=500, detail="Could not capture video frame for thumbnail")
+        raise HTTPException(status_code=422, detail="Could not capture video frame for thumbnail.")
     
     invalidate_files_cache()
     return {
@@ -784,12 +963,61 @@ async def regenerate_file_thumbnail(path: str, cycle: int = 1):
         "timestamp_str": format_seconds(seek_pos)
     }
 
+
+def _parse_byte_range(range_header: str, file_size: int):
+    """
+    Parses an RFC 9110 single-range HTTP header.
+    Returns None (ignore malformed range and serve full file), ("416", None, None), or ("206", start, end).
+    """
+    if not range_header or not range_header.strip().lower().startswith("bytes="):
+        return None
+    if file_size <= 0:
+        return ("416", None, None)
+
+    spec = range_header.strip()[6:].split(",", 1)[0].strip()
+    if "-" not in spec:
+        return None
+
+    start_s, end_s = spec.split("-", 1)
+    start_s = start_s.strip()
+    end_s = end_s.strip()
+
+    if not start_s:
+        if not end_s.isdigit():
+            return None
+        suffix_len = int(end_s)
+        if suffix_len <= 0:
+            return ("416", None, None)
+        start = max(0, file_size - suffix_len)
+        return ("206", start, file_size - 1)
+
+    if not start_s.isdigit():
+        return None
+    start = int(start_s)
+
+    if not end_s:
+        end = file_size - 1
+    else:
+        if not end_s.isdigit():
+            return None
+        end = int(end_s)
+
+    if start >= file_size or end < start:
+        return ("416", None, None)
+
+    end = min(end, file_size - 1)
+    return ("206", start, end)
+
+
 # Range-supporting video streaming endpoint for instant HTML5 scrubbing & live preview
 @app.api_route("/api/files/stream/{file_path:path}", methods=["GET", "HEAD"])
 async def stream_file(file_path: str, request: Request):
     target = _resolve_download_target(file_path, allow_part_fallback=True)
 
-    file_size = target.stat().st_size
+    try:
+        file_size = target.stat().st_size
+    except OSError:
+        raise HTTPException(status_code=404, detail="Media file not found")
     range_header = request.headers.get("range")
     
     # Guess mime type based on actual extension or base video format
@@ -807,25 +1035,63 @@ async def stream_file(file_path: str, request: Request):
         return Response(status_code=200, headers=headers)
 
     if range_header:
-        # Format: bytes=start-end
-        range_match = range_header.replace("bytes=", "").split("-")
-        start = int(range_match[0]) if range_match[0] else 0
-        end = int(range_match[1]) if len(range_match) > 1 and range_match[1] else file_size - 1
-        end = min(end, file_size - 1)
+        parsed_range = _parse_byte_range(range_header, file_size)
+        if parsed_range is None:
+            if file_size <= 0:
+                return Response(
+                    status_code=200,
+                    media_type=content_type,
+                    headers={"Accept-Ranges": "bytes", "Content-Length": "0"}
+                )
+
+            def iterfull():
+                try:
+                    with open(target, mode="rb") as f:
+                        chunk_size = 1024 * 512
+                        while True:
+                            data = f.read(chunk_size)
+                            if not data:
+                                break
+                            yield data
+                except OSError:
+                    return
+
+            return StreamingResponse(
+                iterfull(),
+                status_code=200,
+                headers={
+                    "Accept-Ranges": "bytes",
+                    "Content-Length": str(file_size),
+                    "Content-Type": content_type,
+                }
+            )
+
+        status_kind, start, end = parsed_range
+        if status_kind == "416":
+            return Response(
+                status_code=416,
+                headers={
+                    "Content-Range": f"bytes */{file_size}",
+                    "Accept-Ranges": "bytes",
+                }
+            )
         content_length = end - start + 1
 
         def iterfile():
-            with open(target, mode="rb") as f:
-                f.seek(start)
-                remaining = content_length
-                chunk_size = 1024 * 512  # 512 KB chunk
-                while remaining > 0:
-                    read_bytes = min(remaining, chunk_size)
-                    data = f.read(read_bytes)
-                    if not data:
-                        break
-                    remaining -= len(data)
-                    yield data
+            try:
+                with open(target, mode="rb") as f:
+                    f.seek(start)
+                    remaining = content_length
+                    chunk_size = 1024 * 512  # 512 KB chunk
+                    while remaining > 0:
+                        read_bytes = min(remaining, chunk_size)
+                        data = f.read(read_bytes)
+                        if not data:
+                            break
+                        remaining -= len(data)
+                        yield data
+            except OSError:
+                return
 
         headers = {
             "Content-Range": f"bytes {start}-{end}/{file_size}",
@@ -870,7 +1136,8 @@ async def repair_file(path: str):
         await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Media] Repaired and optimized '{target.name}': {msg}.")
         return {"success": True, "message": msg}
     if gap_note:
-        return {"success": False, "message": f"Container is already web-ready, but {gap_note}"}
+        note_lower = gap_note[0].lower() + gap_note[1:]
+        return {"success": False, "message": f"Container is already web-ready, but {note_lower}"}
     return {"success": False, "message": "File is already optimal for web and desktop playback"}
 
 # Direct browser download endpoint
@@ -908,14 +1175,15 @@ async def get_raw_file(file_path: str):
 
 @app.get("/api/cookies")
 async def get_cookies():
-    return get_cookies_status()
+    return await asyncio.to_thread(get_cookies_status)
 
 @app.post("/api/cookies/text")
-async def save_cookies_from_text(payload: dict):
-    text = payload.get("text", "")
-    merge = bool(payload.get("merge", True))
-    status = save_cookies_text(text, merge=merge)
-    action_word = "Merged" if merge else "Updated"
+async def save_cookies_from_text(payload: CookiesTextRequest):
+    try:
+        status = await asyncio.to_thread(save_cookies_text, payload.text, payload.merge)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    action_word = "Merged" if payload.merge else "Updated"
     domain_str = f"{status.domains_count} {'domain' if status.domains_count == 1 else 'domains'}"
     services_str = ", ".join(status.detected_services) if status.detected_services else domain_str
     await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Cookies] {action_word} cookies ({services_str}, {status.size_bytes} bytes)")
@@ -923,9 +1191,15 @@ async def save_cookies_from_text(payload: dict):
 
 @app.post("/api/cookies/upload")
 async def upload_cookies_file(file: UploadFile = File(...), merge: bool = Form(True)):
-    content = await file.read()
+    max_cookie_bytes = 5 * 1024 * 1024
+    content = await file.read(max_cookie_bytes + 1)
+    if len(content) > max_cookie_bytes:
+        raise HTTPException(status_code=413, detail="Cookie file is too large (max 5 MB).")
     text = content.decode("utf-8", errors="ignore")
-    status = save_cookies_text(text, merge=merge)
+    try:
+        status = await asyncio.to_thread(save_cookies_text, text, merge)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     action_word = "Merged" if merge else "Uploaded"
     domain_str = f"{status.domains_count} {'domain' if status.domains_count == 1 else 'domains'}"
     services_str = ", ".join(status.detected_services) if status.detected_services else domain_str
@@ -934,7 +1208,7 @@ async def upload_cookies_file(file: UploadFile = File(...), merge: bool = Form(T
 
 @app.delete("/api/cookies")
 async def remove_cookies():
-    success = delete_cookies()
+    success = await asyncio.to_thread(delete_cookies)
     await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Cookies] Cookies cleared.")
     return {"success": success}
 
@@ -942,21 +1216,34 @@ async def remove_cookies():
 
 @app.post("/api/system/update-ytdlp")
 async def update_ytdlp():
-    await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [System] Checking and updating yt-dlp to latest version...")
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            sys.executable, "-m", "pip", "install", "--upgrade", "yt-dlp[default]",
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT
-        )
-        stdout, _ = await proc.communicate()
-        log_output = stdout.decode('utf-8', errors='replace')
-        for line in log_output.splitlines():
-            await manager.broadcast_log(f"[Pip] {line}")
-        return {"success": proc.returncode == 0, "output": log_output}
-    except Exception as e:
-        await manager.broadcast_log(f"[System Error] {str(e)}")
-        return {"success": False, "error": str(e)}
+    if _ytdlp_update_lock.locked():
+        return JSONResponse(status_code=409, content={"success": False, "detail": "An engine update is already in progress."})
+    async with _ytdlp_update_lock:
+        await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [System] Checking and updating yt-dlp to latest version...")
+        proc = None
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable, "-m", "pip", "install", "--upgrade", "yt-dlp[default]",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT
+            )
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=180.0)
+            log_output = stdout.decode('utf-8', errors='replace')
+            for line in log_output.splitlines():
+                await manager.broadcast_log(f"[Pip] {line}")
+            return {"success": proc.returncode == 0, "output": log_output}
+        except asyncio.TimeoutError:
+            if proc and proc.returncode is None:
+                try:
+                    proc.kill()
+                    await proc.wait()
+                except Exception:
+                    pass
+            await manager.broadcast_log("[System Error] yt-dlp engine update timed out after 180 seconds.")
+            return {"success": False, "error": "Update timed out after 180 seconds."}
+        except Exception as e:
+            await manager.broadcast_log(f"[System Error] {str(e)}")
+            return {"success": False, "error": str(e)}
 
 # ---------------- WebSockets ----------------
 
@@ -966,17 +1253,20 @@ async def websocket_terminal(websocket: WebSocket):
     q = manager.subscribe_terminal()
     try:
         # On reload/reconnect, send clean active status rather than replaying ancient dead job logs
-        active_jobs = [j for j in manager.jobs.values() if j.status in ("downloading", "merging")]
+        active_jobs = [j for j in list(manager.jobs.values()) if j.status in ("downloading", "merging")]
         if active_jobs:
             for aj in active_jobs:
-                await websocket.send_text(f"[Viddor Active Task] Job #{aj.id}: {aj.progress:.1f}% of {aj.total_bytes_str} at {aj.speed} (ETA: {aj.eta})")
+                await asyncio.wait_for(
+                    websocket.send_text(f"[Viddor Active Task] Job #{aj.id}: {aj.progress:.1f}% of {aj.total_bytes_str} at {aj.speed} (ETA: {aj.eta})"),
+                    timeout=10.0
+                )
         # Only send recent active logs (last 10 lines)
-        for line in manager.recent_logs[-10:]:
-            await websocket.send_text(line)
+        for line in list(manager.recent_logs[-10:]):
+            await asyncio.wait_for(websocket.send_text(line), timeout=10.0)
         
         while True:
             line = await q.get()
-            await websocket.send_text(line)
+            await asyncio.wait_for(websocket.send_text(line), timeout=10.0)
     except WebSocketDisconnect:
         pass
     except Exception:
@@ -990,13 +1280,15 @@ async def websocket_status(websocket: WebSocket):
     q = manager.subscribe_status()
     try:
         # Send initial state
-        jobs_data = [job.model_dump() for job in manager.jobs.values()]
-        import json
-        await websocket.send_text(json.dumps({"type": "queue_update", "jobs": jobs_data}))
+        jobs_data = [job.model_dump() for job in list(manager.jobs.values())]
+        await asyncio.wait_for(
+            websocket.send_text(json.dumps({"type": "queue_update", "jobs": jobs_data})),
+            timeout=10.0
+        )
         
         while True:
             msg = await q.get()
-            await websocket.send_text(msg)
+            await asyncio.wait_for(websocket.send_text(msg), timeout=10.0)
     except WebSocketDisconnect:
         pass
     except Exception:
@@ -1014,8 +1306,10 @@ async def get_viddor_sniffer_userscript(request: Request):
     if script_path.exists():
         content = script_path.read_text(encoding="utf-8")
         req_host = (request.headers.get("host") or "").strip()
-        scheme = request.headers.get("x-forwarded-proto") or request.url.scheme or "http"
-        if req_host and not req_host.startswith(("localhost", "127.0.0.1")):
+        raw_scheme = (request.headers.get("x-forwarded-proto") or request.url.scheme or "http").strip().lower()
+        scheme = raw_scheme if raw_scheme in ("http", "https") else "http"
+        valid_host = bool(req_host and len(req_host) <= 128 and re.fullmatch(r'[A-Za-z0-9.\-:\[\]]+', req_host))
+        if valid_host and req_host not in ("localhost:8080", "127.0.0.1:8080"):
             origin_url = f"{scheme}://{req_host}"
             host_only = req_host.split(":")[0]
             content = content.replace("http://localhost:8080/viddor-sniffer.user.js", f"{origin_url}/viddor-sniffer.user.js")

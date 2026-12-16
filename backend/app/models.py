@@ -175,3 +175,7 @@ class DuplicateCheckResponse(BaseModel):
 class MoveFileRequest(BaseModel):
     relative_path: str
     target_category: Optional[str] = None
+
+class CookiesTextRequest(BaseModel):
+    text: str = Field(default="")
+    merge: bool = True

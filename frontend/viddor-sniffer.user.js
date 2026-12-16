@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Viddor Universal Media Sniffer
 // @namespace    https://github.com/Hao-Tec/Viddor
-// @version      1.3.4
+// @version      1.3.5
 // @description  Automatically detects video streams (.m3u8, .mp4, .mkv) and subtitles (.vtt, .srt) across all streaming sites and nested iframes, sending them to Viddor with 1 click.
 // @author       Viddor
 // @match        *://*/*
@@ -26,6 +26,16 @@
 
   const VIDDOR_HOST = 'http://localhost:8080';
   const isTop = window.self === window.top;
+
+  function escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
 
   // Stream state: url -> { url, subUrl, title, referer, type, priority }
   let detectedStreams = new Map();
@@ -445,7 +455,7 @@
           const streamInfoEl = document.getElementById('viddor-stream-info');
           if (streamInfoEl) {
             const shortLive = current.url.length > 55 ? current.url.substring(0, 52) + '...' : current.url;
-            streamInfoEl.innerHTML = `<span style="color: #38bdf8; font-weight: 700;">${current.type}:</span> ${shortLive}`;
+            streamInfoEl.innerHTML = `<span style="color: #38bdf8; font-weight: 700;">${escapeHtml(current.type)}:</span> ${escapeHtml(shortLive)}`;
           }
           const subEl = document.getElementById('viddor-sub-display');
           if (subEl) {
@@ -486,14 +496,14 @@
             <!-- Title & Info -->
             <div>
               <div style="font-size: 11px; color: #94a3b8; text-transform: uppercase; font-weight: 600;">Media Title</div>
-              <input id="viddor-title-input" value="${displayTitle}" style="
+              <input id="viddor-title-input" value="${escapeHtml(displayTitle)}" style="
                 width: 100%; box-sizing: border-box; background: #1e293b; border: 1px solid #334155;
                 color: #f8fafc; border-radius: 6px; padding: 5px 8px; font-size: 12px; margin-top: 3px;
               " />
             </div>
 
             <div style="font-size: 11px; color: #cbd5e1; background: #1e293b; padding: 7px 10px; border-radius: 6px; word-break: break-all;">
-              <div id="viddor-stream-info"><span style="color: #38bdf8; font-weight: 700;">${current.type}:</span> ${shortUrl}</div>
+              <div id="viddor-stream-info"><span style="color: #38bdf8; font-weight: 700;">${escapeHtml(current.type)}:</span> ${escapeHtml(shortUrl)}</div>
               <div id="viddor-sub-display" style="margin-top: 4px; font-size: 10px; color: ${current.subUrl ? '#34d399' : '#94a3b8'};">${subDisplay}</div>
             </div>
 
@@ -566,7 +576,13 @@
                 let errDetail = 'Server error (' + status + ')';
                 try {
                   const errJson = JSON.parse(responseText);
-                  errDetail = errJson.detail || errDetail;
+                  if (typeof errJson.detail === 'string' && errJson.detail) {
+                    errDetail = errJson.detail;
+                  } else if (Array.isArray(errJson.detail)) {
+                    errDetail = errJson.detail.map(e => (e && e.msg) ? e.msg : JSON.stringify(e)).join('; ') || errDetail;
+                  } else if (errJson.detail && typeof errJson.detail === 'object') {
+                    errDetail = errJson.detail.message || errJson.detail.raw_error || errDetail;
+                  }
                 } catch (_) {}
                 reject(new Error(errDetail));
               }
@@ -633,8 +649,8 @@
           const text = target.url + (subUrl ? '\n' + subUrl : '');
           if (typeof GM_setClipboard !== 'undefined') {
             GM_setClipboard(text);
-          } else {
-            navigator.clipboard.writeText(text);
+          } else if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).catch(() => {});
           }
           const copyBtn = document.getElementById('viddor-copy-btn');
           copyBtn.textContent = '✅ Copied!';

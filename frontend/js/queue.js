@@ -1,23 +1,44 @@
 // Viddor Download Queue & Real-time Task Manager
 
 let statusWs = null;
+let statusWsReconnectTimer = null;
+let statusWsRetryDelay = 2000;
+let statusWsHasConnectedOnce = false;
 let currentJobs = [];
 let selectedQueueFilter = 'all';
 let lastQueueSignature = '';
 let lastActiveStripSignature = '';
 
 function initStatusWebSocket() {
+  if (statusWsReconnectTimer) {
+    clearTimeout(statusWsReconnectTimer);
+    statusWsReconnectTimer = null;
+  }
+  if (statusWs && (statusWs.readyState === WebSocket.OPEN || statusWs.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
+
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const wsUrl = `${protocol}//${window.location.host}/ws/status`;
 
-  statusWs = new WebSocket(wsUrl);
+  const socket = new WebSocket(wsUrl);
+  statusWs = socket;
 
   let lastCompletedCount = -1;
 
-  statusWs.onmessage = (event) => {
+  socket.onopen = () => {
+    const isReconnect = statusWsHasConnectedOnce;
+    statusWsHasConnectedOnce = true;
+    statusWsRetryDelay = 2000;
+    if (isReconnect) {
+      loadQueue();
+    }
+  };
+
+  socket.onmessage = (event) => {
     try {
       const data = JSON.parse(event.data);
-      if (data.type === "queue_update" && data.jobs) {
+      if (data.type === "queue_update" && Array.isArray(data.jobs)) {
         currentJobs = data.jobs;
         renderQueue(currentJobs);
         renderDownloaderActiveStrip(currentJobs);
@@ -39,17 +60,39 @@ function initStatusWebSocket() {
     }
   };
 
-  statusWs.onclose = () => {
-    setTimeout(initStatusWebSocket, 3000);
+  socket.onerror = () => {
+    try {
+      socket.close();
+    } catch (_) {}
+  };
+
+  socket.onclose = () => {
+    if (statusWs === socket) {
+      statusWs = null;
+    }
+    if (statusWsReconnectTimer) {
+      clearTimeout(statusWsReconnectTimer);
+    }
+    const delay = statusWsRetryDelay;
+    statusWsRetryDelay = Math.min(15000, Math.round(statusWsRetryDelay * 1.5));
+    statusWsReconnectTimer = setTimeout(initStatusWebSocket, delay);
   };
 }
+
+function ensureStatusWebSocket() {
+  if (!statusWs || (statusWs.readyState !== WebSocket.OPEN && statusWs.readyState !== WebSocket.CONNECTING)) {
+    initStatusWebSocket();
+  }
+}
+window.ensureStatusWebSocket = ensureStatusWebSocket;
 
 // Direct synchronous load on page reload / tab switch to avoid empty queue flash
 async function loadQueue() {
   try {
     const res = await fetch('/api/queue', { cache: 'no-store' });
-    const data = await res.json();
-    if (data.jobs) {
+    if (!res.ok) return;
+    const data = typeof safeJson === 'function' ? await safeJson(res, null) : await res.json().catch(() => null);
+    if (data && Array.isArray(data.jobs)) {
       currentJobs = data.jobs;
       renderQueue(currentJobs);
       renderDownloaderActiveStrip(currentJobs);
@@ -478,69 +521,113 @@ function renderQueue(jobs) {
   }
 }
 
+async function _postQueueAction(url) {
+  const res = await fetch(url, { method: 'POST' });
+  const data = typeof safeJson === 'function' ? await safeJson(res, {}) : await res.json().catch(() => ({}));
+  return { res, data };
+}
+
 async function cancelJob(jobId) {
   try {
-    await fetch(`/api/queue/cancel/${jobId}`, { method: 'POST' });
-    showToast("Download cancelled", "info");
+    const { res, data } = await _postQueueAction(`/api/queue/cancel/${encodeURIComponent(jobId)}`);
+    if (!res.ok) {
+      const msg = typeof extractApiError === 'function' ? extractApiError(data, "Cancel failed") : "Cancel failed";
+      showToast(msg, "error");
+      return;
+    }
+    showToast(data.success ? "Download cancelled" : "Task was already finished or inactive", "info");
   } catch (e) {
-    console.error("Cancel failed:", e);
+    showToast("Cancel failed: " + e.message, "error");
   }
 }
 
 async function pauseJob(jobId) {
   try {
-    await fetch(`/api/queue/pause/${jobId}`, { method: 'POST' });
-    showToast("Download paused. Progress saved.", "info");
+    const { res, data } = await _postQueueAction(`/api/queue/pause/${encodeURIComponent(jobId)}`);
+    if (!res.ok) {
+      const msg = typeof extractApiError === 'function' ? extractApiError(data, "Pause failed") : "Pause failed";
+      showToast(msg, "error");
+      return;
+    }
+    showToast(data.success ? "Download paused. Progress saved." : "Task cannot be paused in its current state", "info");
   } catch (e) {
-    console.error("Pause failed:", e);
+    showToast("Pause failed: " + e.message, "error");
   }
 }
 
 async function resumeJob(jobId) {
   try {
-    await fetch(`/api/queue/resume/${jobId}`, { method: 'POST' });
-    showToast("Download resumed.", "success");
+    const { res, data } = await _postQueueAction(`/api/queue/resume/${encodeURIComponent(jobId)}`);
+    if (!res.ok) {
+      const msg = typeof extractApiError === 'function' ? extractApiError(data, "Resume failed") : "Resume failed";
+      showToast(msg, "error");
+      return;
+    }
+    if (data.success) {
+      showToast("Download resumed.", "success");
+    } else {
+      showToast("Task is not paused", "info");
+    }
   } catch (e) {
-    console.error("Resume failed:", e);
+    showToast("Resume failed: " + e.message, "error");
   }
 }
 
 async function retryJob(jobId) {
   try {
-    await fetch(`/api/queue/retry/${jobId}`, { method: 'POST' });
-    showToast("Download requeued", "info");
+    const { res, data } = await _postQueueAction(`/api/queue/retry/${encodeURIComponent(jobId)}`);
+    if (!res.ok) {
+      const msg = typeof extractApiError === 'function' ? extractApiError(data, "Retry failed") : "Retry failed";
+      showToast(msg, "error");
+      return;
+    }
+    showToast(data.success ? "Download requeued" : "Task cannot be retried right now", "info");
   } catch (e) {
-    console.error("Retry failed:", e);
+    showToast("Retry failed: " + e.message, "error");
   }
 }
 
 async function pauseAllJobs() {
   const targets = currentJobs.filter(j => j.status === 'downloading' || j.status === 'merging' || j.status === 'queued');
   if (!targets.length) return;
-  await Promise.all(targets.map(j => fetch(`/api/queue/pause/${j.id}`, { method: 'POST' }).catch(() => {})));
-  showToast(`Paused ${targets.length} ${targets.length === 1 ? 'task' : 'tasks'}`, "info");
+  const results = await Promise.all(
+    targets.map(j => _postQueueAction(`/api/queue/pause/${encodeURIComponent(j.id)}`).catch(() => null))
+  );
+  const count = results.filter(r => r && r.res.ok && r.data.success).length;
+  showToast(count > 0 ? `Paused ${count} ${count === 1 ? 'task' : 'tasks'}` : "No active tasks could be paused", count > 0 ? "info" : "error");
 }
 
 async function resumeAllJobs() {
   const targets = currentJobs.filter(j => j.status === 'paused');
   if (!targets.length) return;
-  await Promise.all(targets.map(j => fetch(`/api/queue/resume/${j.id}`, { method: 'POST' }).catch(() => {})));
-  showToast(`Resumed ${targets.length} ${targets.length === 1 ? 'task' : 'tasks'}`, "success");
+  const results = await Promise.all(
+    targets.map(j => _postQueueAction(`/api/queue/resume/${encodeURIComponent(j.id)}`).catch(() => null))
+  );
+  const count = results.filter(r => r && r.res.ok && r.data.success).length;
+  showToast(count > 0 ? `Resumed ${count} ${count === 1 ? 'task' : 'tasks'}` : "No paused tasks could be resumed", count > 0 ? "success" : "error");
 }
 
 async function retryAllFailedJobs() {
   const targets = currentJobs.filter(j => j.status === 'failed');
   if (!targets.length) return;
-  await Promise.all(targets.map(j => fetch(`/api/queue/retry/${j.id}`, { method: 'POST' }).catch(() => {})));
-  showToast(`Requeued ${targets.length} failed ${targets.length === 1 ? 'task' : 'tasks'}`, "info");
+  const results = await Promise.all(
+    targets.map(j => _postQueueAction(`/api/queue/retry/${encodeURIComponent(j.id)}`).catch(() => null))
+  );
+  const count = results.filter(r => r && r.res.ok && r.data.success).length;
+  showToast(count > 0 ? `Requeued ${count} failed ${count === 1 ? 'task' : 'tasks'}` : "No failed tasks could be requeued", count > 0 ? "info" : "error");
 }
 
 async function clearCompletedQueue() {
   try {
-    await fetch('/api/queue/clear', { method: 'POST' });
+    const { res, data } = await _postQueueAction('/api/queue/clear');
+    if (!res.ok) {
+      const msg = typeof extractApiError === 'function' ? extractApiError(data, "Failed to clear completed tasks") : "Failed to clear completed tasks";
+      showToast(msg, "error");
+      return;
+    }
     showToast("Cleared finished tasks from queue", "info");
   } catch (e) {
-    console.error("Clear completed failed:", e);
+    showToast("Clear failed: " + e.message, "error");
   }
 }
 

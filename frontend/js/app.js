@@ -24,6 +24,43 @@ function escapeHtml(str) {
 }
 window.escapeHtml = escapeHtml;
 
+function safeDecode(val) {
+  if (val === null || val === undefined) return '';
+  try {
+    return decodeURIComponent(val);
+  } catch (_) {
+    return String(val);
+  }
+}
+window.safeDecode = safeDecode;
+
+async function safeJson(res, fallback = {}) {
+  try {
+    return await res.json();
+  } catch (_) {
+    return fallback;
+  }
+}
+window.safeJson = safeJson;
+
+function extractApiError(data, fallback = 'Request failed') {
+  if (!data || typeof data !== 'object') return fallback;
+  const d = data.detail;
+  if (typeof d === 'string' && d.trim()) return d.trim();
+  if (Array.isArray(d) && d.length > 0) {
+    const msgs = d.map(e => (e && typeof e === 'object' ? (e.msg || JSON.stringify(e)) : String(e))).filter(Boolean);
+    if (msgs.length > 0) return msgs.join('; ');
+  }
+  if (d && typeof d === 'object') {
+    if (typeof d.message === 'string' && d.message.trim()) return d.message.trim();
+    if (typeof d.raw_error === 'string' && d.raw_error.trim()) return d.raw_error.trim();
+  }
+  if (typeof data.message === 'string' && data.message.trim()) return data.message.trim();
+  if (typeof data.error === 'string' && data.error.trim()) return data.error.trim();
+  return fallback;
+}
+window.extractApiError = extractApiError;
+
 function updateGlobalTitleBadge(count) {
   if (typeof count === 'number') {
     activeDownloadBadgeCount = count;
@@ -81,7 +118,10 @@ function initDialogLightDismissFallback() {
 // ================= THEME TOGGLE =================
 
 function initTheme() {
-  const savedTheme = localStorage.getItem('viddor-theme');
+  let savedTheme = null;
+  try {
+    savedTheme = localStorage.getItem('viddor-theme');
+  } catch (_) {}
   if (savedTheme === 'light') {
     document.documentElement.classList.remove('dark');
   } else {
@@ -92,7 +132,9 @@ function initTheme() {
 function toggleTheme() {
   document.documentElement.classList.add('switching-theme');
   const isDark = document.documentElement.classList.toggle('dark');
-  localStorage.setItem('viddor-theme', isDark ? 'dark' : 'light');
+  try {
+    localStorage.setItem('viddor-theme', isDark ? 'dark' : 'light');
+  } catch (_) {}
   void document.documentElement.offsetHeight;
   document.documentElement.classList.remove('switching-theme');
 }
@@ -284,20 +326,28 @@ function setDownloadMode(mode) {
   const submitText = document.getElementById('btn-submit-text');
 
   if (mode === 'batch') {
-    singleContainer.classList.add('hidden');
-    batchContainer.classList.remove('hidden');
-    btnSingle.classList.remove('bg-white', 'dark:bg-slate-900', 'text-slate-900', 'dark:text-white', 'shadow-sm');
-    btnSingle.classList.add('text-slate-600', 'dark:text-slate-400');
-    btnBatch.classList.add('bg-white', 'dark:bg-slate-900', 'text-slate-900', 'dark:text-white', 'shadow-sm');
-    btnBatch.classList.remove('text-slate-600', 'dark:text-slate-400');
+    if (singleContainer) singleContainer.classList.add('hidden');
+    if (batchContainer) batchContainer.classList.remove('hidden');
+    if (btnSingle) {
+      btnSingle.classList.remove('bg-white', 'dark:bg-slate-900', 'text-slate-900', 'dark:text-white', 'shadow-sm');
+      btnSingle.classList.add('text-slate-600', 'dark:text-slate-400');
+    }
+    if (btnBatch) {
+      btnBatch.classList.add('bg-white', 'dark:bg-slate-900', 'text-slate-900', 'dark:text-white', 'shadow-sm');
+      btnBatch.classList.remove('text-slate-600', 'dark:text-slate-400');
+    }
     if (submitText) submitText.textContent = 'Enqueue Batch Downloads';
   } else {
-    singleContainer.classList.remove('hidden');
-    batchContainer.classList.add('hidden');
-    btnSingle.classList.add('bg-white', 'dark:bg-slate-900', 'text-slate-900', 'dark:text-white', 'shadow-sm');
-    btnSingle.classList.remove('text-slate-600', 'dark:text-slate-400');
-    btnBatch.classList.remove('bg-white', 'dark:bg-slate-900', 'text-slate-900', 'dark:text-white', 'shadow-sm');
-    btnBatch.classList.add('text-slate-600', 'dark:text-slate-400');
+    if (singleContainer) singleContainer.classList.remove('hidden');
+    if (batchContainer) batchContainer.classList.add('hidden');
+    if (btnSingle) {
+      btnSingle.classList.add('bg-white', 'dark:bg-slate-900', 'text-slate-900', 'dark:text-white', 'shadow-sm');
+      btnSingle.classList.remove('text-slate-600', 'dark:text-slate-400');
+    }
+    if (btnBatch) {
+      btnBatch.classList.remove('bg-white', 'dark:bg-slate-900', 'text-slate-900', 'dark:text-white', 'shadow-sm');
+      btnBatch.classList.add('text-slate-600', 'dark:text-slate-400');
+    }
     if (submitText) submitText.textContent = 'Start Download';
   }
 }
@@ -569,19 +619,21 @@ async function handleDownloadSubmit(event, bypassDuplicateCheck = false) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ urls: urls })
       });
-      const dupData = await dupRes.json();
-      if (dupData.has_duplicates && dupData.duplicates.length > 0) {
-        const firstDup = dupData.duplicates[0];
-        showConfirm({
-          title: 'Duplicate File Found on Disk',
-          message: `This video was already downloaded and is currently stored on disk:\n\n"${firstDup.filename}" (${firstDup.size_str})\nSaved in: ${firstDup.category || 'Downloads'}\n\nDo you want to download a duplicate copy anyway?`,
-          okText: 'Download Duplicate',
-          okColor: 'emerald',
-          onConfirm: () => {
-            handleDownloadSubmit(null, true);
-          }
-        });
-        return;
+      if (dupRes.ok) {
+        const dupData = await safeJson(dupRes, {});
+        if (dupData.has_duplicates && Array.isArray(dupData.duplicates) && dupData.duplicates.length > 0) {
+          const firstDup = dupData.duplicates[0];
+          showConfirm({
+            title: 'Duplicate File Found on Disk',
+            message: `This video was already downloaded and is currently stored on disk:\n\n"${firstDup.filename}" (${firstDup.size_str})\nSaved in: ${firstDup.category || 'Downloads'}\n\nDo you want to download a duplicate copy anyway?`,
+            okText: 'Download Duplicate',
+            okColor: 'emerald',
+            onConfirm: () => {
+              handleDownloadSubmit(null, true);
+            }
+          });
+          return;
+        }
       }
     } catch (e) {
       console.warn("Duplicate check failed to reach server:", e);
@@ -637,10 +689,12 @@ async function handleDownloadSubmit(event, bypassDuplicateCheck = false) {
   };
 
   const btnSubmit = document.getElementById('btn-submit');
-  const originalText = btnSubmit.innerHTML;
-  btnSubmit.disabled = true;
-  btnSubmit.innerHTML = `<i data-lucide="loader-2" aria-hidden="true" class="w-4 h-4 animate-spin"></i><span>Adding to Queue...</span>`;
-  if (window.lucide) lucide.createIcons({ root: btnSubmit });
+  const originalText = btnSubmit ? btnSubmit.innerHTML : '';
+  if (btnSubmit) {
+    btnSubmit.disabled = true;
+    btnSubmit.innerHTML = `<i data-lucide="loader-2" aria-hidden="true" class="w-4 h-4 animate-spin"></i><span>Adding to Queue...</span>`;
+    if (window.lucide) lucide.createIcons({ root: btnSubmit });
+  }
 
   try {
     const res = await fetch('/api/download', {
@@ -649,7 +703,7 @@ async function handleDownloadSubmit(event, bypassDuplicateCheck = false) {
       body: JSON.stringify(payload)
     });
 
-    const data = await res.json();
+    const data = await safeJson(res, {});
     if (res.ok && data.success) {
       if (currentMode === 'single') {
         const inp = document.getElementById('input-url');
@@ -668,14 +722,16 @@ async function handleDownloadSubmit(event, bypassDuplicateCheck = false) {
         appendTerminalLine(`[UI] Queued ${data.count} ${itemWord} successfully.`);
       }
     } else {
-      showToast("Error adding downloads: " + (data.detail || "Server error"), "error");
+      showToast("Error adding downloads: " + extractApiError(data, `Server error (${res.status})`), "error");
     }
   } catch (err) {
     showToast("Failed to submit download: " + err.message, "error");
   } finally {
-    btnSubmit.disabled = false;
-    btnSubmit.innerHTML = originalText;
-    if (window.lucide) lucide.createIcons({ root: btnSubmit });
+    if (btnSubmit) {
+      btnSubmit.disabled = false;
+      btnSubmit.innerHTML = originalText;
+      if (window.lucide) lucide.createIcons({ root: btnSubmit });
+    }
   }
 }
 
@@ -684,7 +740,9 @@ async function handleDownloadSubmit(event, bypassDuplicateCheck = false) {
 async function loadCookiesStatus() {
   try {
     const res = await fetch('/api/cookies', { cache: 'no-store' });
-    const data = await res.json();
+    if (!res.ok) return;
+    const data = await safeJson(res, null);
+    if (!data || typeof data !== 'object') return;
 
     const dot = document.getElementById('cookie-status-dot');
     const text = document.getElementById('cookie-status-text');
@@ -794,6 +852,7 @@ async function handleSaveCookiesText() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text: text, merge: merge })
     });
+    const data = await safeJson(res, {});
     if (res.ok) {
       if (textarea) textarea.value = '';
       await loadCookiesStatus();
@@ -801,7 +860,7 @@ async function handleSaveCookiesText() {
       const successMsg = merge ? "Cookies merged with existing platforms" : "Cookies updated successfully";
       showToast(successMsg, "success");
     } else {
-      showToast("Failed to save cookies", "error");
+      showToast(extractApiError(data, "Failed to save cookies"), "error");
     }
   } catch (e) {
     showToast("Error saving cookies: " + e.message, "error");
@@ -820,13 +879,14 @@ async function uploadCookieFile(file) {
       method: 'POST',
       body: formData
     });
+    const data = await safeJson(res, {});
     if (res.ok) {
       await loadCookiesStatus();
       closeCookiesModal();
       const successMsg = merge ? "Cookies file merged successfully" : "Cookies file uploaded successfully";
       showToast(successMsg, "success");
     } else {
-      showToast("Failed to upload cookie file", "error");
+      showToast(extractApiError(data, "Failed to upload cookie file"), "error");
     }
   } catch (e) {
     showToast("Error uploading cookies: " + e.message, "error");
@@ -849,10 +909,13 @@ function promptDeleteCookies() {
     onConfirm: async () => {
       try {
         const res = await fetch('/api/cookies', { method: 'DELETE' });
-        if (res.ok) {
+        const data = await safeJson(res, {});
+        if (res.ok && data.success !== false) {
           await loadCookiesStatus();
           closeCookiesModal();
           showToast("Cookies deleted successfully", "success");
+        } else {
+          showToast(extractApiError(data, "Failed to delete cookies"), "error");
         }
       } catch (e) {
         showToast("Delete cookies failed: " + e.message, "error");
@@ -874,13 +937,14 @@ function promptUpdateCore() {
       showToast("Starting yt-dlp core upgrade...", "info");
       try {
         const res = await fetch('/api/system/update-ytdlp', { method: 'POST' });
-        const data = await res.json();
-        if (data.success) {
+        const data = await safeJson(res, {});
+        if (res.ok && data.success) {
           if (typeof appendTerminalLine === 'function') appendTerminalLine("[System] yt-dlp successfully updated to latest version.");
           showToast("yt-dlp successfully updated to latest version", "success");
         } else {
-          if (typeof appendTerminalLine === 'function') appendTerminalLine("[System Error] Upgrade finished with warnings or error.");
-          showToast("Upgrade finished with warnings", "error");
+          const errMsg = extractApiError(data, "Upgrade finished with warnings or error.");
+          if (typeof appendTerminalLine === 'function') appendTerminalLine(`[System Error] ${errMsg}`);
+          showToast(errMsg, "error");
         }
       } catch (e) {
         if (typeof appendTerminalLine === 'function') appendTerminalLine("[System Error] Could not initiate upgrade: " + e.message);
@@ -928,23 +992,17 @@ async function inspectCurrentUrl() {
     });
 
     if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
+      const err = await safeJson(res, {});
       const detail = err.detail;
-      let toastMsg = "Inspection failed";
-      let terminalMsg = "Inspection failed";
-      if (typeof detail === 'object' && detail !== null) {
-        toastMsg = detail.message || toastMsg;
-        terminalMsg = detail.raw_error || toastMsg;
-      } else if (typeof detail === 'string') {
-        toastMsg = detail;
-        terminalMsg = detail;
-      }
+      const toastMsg = extractApiError(err, `Inspection failed (${res.status})`);
+      const terminalMsg = (detail && typeof detail === 'object' && detail.raw_error) ? detail.raw_error : toastMsg;
       const errObj = new Error(toastMsg);
       errObj.rawError = terminalMsg;
       throw errObj;
     }
 
-    const data = await res.json();
+    const data = await safeJson(res, null);
+    if (!data) throw new Error("Server returned an empty inspection response");
     currentInspectionData = data;
     renderInspectionCard(data);
     showToast("Metadata & streams extracted successfully", "success");
@@ -1006,7 +1064,8 @@ function renderInspectionCard(data) {
         const pill = document.createElement('button');
         pill.type = 'button';
         pill.className = 'px-2 py-1 rounded text-[11px] font-mono bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:border-emerald-500 hover:text-emerald-500 transition text-slate-700 dark:text-slate-300 flex items-center space-x-1';
-        const label = `${f.resolution || (f.height ? f.height + 'p' : f.ext.toUpperCase())} ${f.ext.toUpperCase()}${f.filesize_str ? ' (' + f.filesize_str + ')' : ''}`;
+        const extUpper = (f.ext || 'mp4').toUpperCase();
+        const label = `${f.resolution || (f.height ? f.height + 'p' : extUpper)} ${extUpper}${f.filesize_str ? ' (' + f.filesize_str + ')' : ''}`;
         pill.textContent = label;
         pill.title = `Codecs: ${f.vcodec || 'none'}/${f.acodec || 'none'}`;
         pill.onclick = () => selectInspectedFormat(f, pill);
@@ -1042,7 +1101,7 @@ function renderInspectionCard(data) {
 }
 
 function selectDetectedStream(encodedUrl) {
-  const url = decodeURIComponent(encodedUrl);
+  const url = safeDecode(encodedUrl);
   const input = document.getElementById('input-url');
   if (input) {
     input.value = url;
@@ -1102,7 +1161,7 @@ async function handleCreateFolderSubmit(e) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: name })
     });
-    const data = await res.json();
+    const data = await safeJson(res, {});
     if (res.ok && data.success) {
       showToast(`Created collection folder: "${data.category}"`, "success");
       closeFolderModal();
@@ -1114,7 +1173,7 @@ async function handleCreateFolderSubmit(e) {
       }
       if (typeof loadLibrary === "function") loadLibrary();
     } else {
-      showToast(data.detail || "Failed to create folder", "error");
+      showToast(extractApiError(data, "Failed to create folder"), "error");
     }
   } catch (err) {
     showToast(err.message, "error");
@@ -1134,8 +1193,10 @@ function promptCreateCategory() {
 async function loadCategoriesList(preserveSelection = true, updatePills = true) {
   try {
     const res = await fetch('/api/categories', { cache: 'no-store' });
-    const data = await res.json();
-    cachedCategoriesDetails = data.details || [];
+    if (!res.ok) return;
+    const data = await safeJson(res, null);
+    if (!data || !Array.isArray(data.details)) return;
+    cachedCategoriesDetails = data.details;
     window.cachedCategoriesDetails = cachedCategoriesDetails;
 
     const select = document.getElementById('select-category');
@@ -1195,7 +1256,10 @@ async function renderFolderManagerList() {
 
   try {
     const res = await fetch('/api/categories', { cache: 'no-store' });
-    const data = await res.json();
+    const data = await safeJson(res, {});
+    if (!res.ok) {
+      throw new Error(extractApiError(data, `Server error (${res.status})`));
+    }
     cachedCategoriesDetails = data.details || [];
     window.cachedCategoriesDetails = cachedCategoriesDetails;
 
@@ -1259,7 +1323,7 @@ async function renderFolderManagerList() {
 }
 
 function selectFolderFromManager(encodedOrRaw) {
-  const folderName = decodeURIComponent(encodedOrRaw);
+  const folderName = safeDecode(encodedOrRaw);
   const select = document.getElementById('select-category');
   if (select) {
     select.value = folderName;
@@ -1270,16 +1334,17 @@ function selectFolderFromManager(encodedOrRaw) {
 }
 
 async function promptDeleteFolder(encodedOrRaw) {
-  const folderName = decodeURIComponent(encodedOrRaw);
+  const folderName = safeDecode(encodedOrRaw);
   try {
     const res = await fetch('/api/categories/' + encodeURIComponent(folderName));
     if (!res.ok) {
-      showToast("Folder not found or already deleted", "error");
+      const errPayload = await safeJson(res, {});
+      showToast(extractApiError(errPayload, "Folder not found or already deleted"), "error");
       await renderFolderManagerList();
       await loadCategoriesList();
       return;
     }
-    const data = await res.json();
+    const data = await safeJson(res, {});
     const files = data.files || [];
 
     if (files.length === 0) {
@@ -1293,14 +1358,14 @@ async function promptDeleteFolder(encodedOrRaw) {
       if (!confirmed) return;
 
       const delRes = await fetch('/api/categories/' + encodeURIComponent(folderName), { method: 'DELETE' });
+      const delData = await safeJson(delRes, {});
       if (delRes.ok) {
         showToast(`Folder "${folderName}" deleted`, "success");
         await renderFolderManagerList();
         await loadCategoriesList();
         if (typeof loadLibrary === "function") loadLibrary();
       } else {
-        const errData = await delRes.json();
-        showToast(errData.detail || "Failed to delete folder", "error");
+        showToast(extractApiError(delData, "Failed to delete folder"), "error");
       }
       return;
     }
@@ -1353,7 +1418,7 @@ async function executeDeleteFolderConfirmed() {
     const res = await fetch(`/api/categories/${encodeURIComponent(folderName)}?force=true`, {
       method: 'DELETE'
     });
-    const data = await res.json();
+    const data = await safeJson(res, {});
     if (res.ok && data.success) {
       showToast(`Deleted folder "${folderName}" and all contents (${data.deleted_count} files)`, "success");
       closeFolderDeleteModal();
@@ -1361,7 +1426,7 @@ async function executeDeleteFolderConfirmed() {
       await loadCategoriesList();
       if (typeof loadLibrary === "function") loadLibrary();
     } else {
-      showToast(data.detail || "Failed to delete folder", "error");
+      showToast(extractApiError(data, "Failed to delete folder"), "error");
     }
   } catch (err) {
     showToast("Delete failed: " + err.message, "error");
@@ -1455,8 +1520,9 @@ function selectInspectedFormat(f, btnElement) {
     btnElement.classList.add('border-emerald-500', 'bg-emerald-500/15', 'dark:bg-emerald-500/25', 'text-emerald-700', 'dark:text-emerald-300', 'ring-1', 'ring-emerald-500');
   }
 
-  const resLabel = height ? `${height}p` : (f.resolution || f.ext.toUpperCase());
-  showToast(`Preselected ${resLabel} (${f.ext.toUpperCase()})`, "info");
+  const extUpper = (f.ext || 'mp4').toUpperCase();
+  const resLabel = height ? `${height}p` : (f.resolution || extUpper);
+  showToast(`Preselected ${resLabel} (${extUpper})`, "info");
 }
 
 function closeInspectionCard() {
@@ -1543,15 +1609,6 @@ async function copyBookmarkletCode() {
   const origin = window.location.origin;
   const code = `javascript:(function(){try{var v=document.querySelector('video source[src]')||document.querySelector('video[src]')||document.querySelector('iframe[src*="embed"], iframe[src*="player"], iframe[src*="stream"], iframe[src*="vidnest"]');var s=v?(v.currentSrc||v.src||v.getAttribute('src')):'';var p=window.location.href;var t=(s&&(s.indexOf('http://')===0||s.indexOf('https://')===0))?s:p;var r=(t!==p)?'&ref='+encodeURIComponent(p):'';var trks=Array.from(document.querySelectorAll('video track[src]')).map(function(k){return k.src}).filter(Boolean);var subQ=trks.length?'&subs='+encodeURIComponent(trks.join(',')):'';var tEl=document.querySelector('h1')||document.querySelector('[aria-label*="Video Player"]');var tStr=tEl?(tEl.innerText||tEl.getAttribute('aria-label')||''):document.title;tStr=tStr.replace(/^Video Player\\s*-\\s*/i,'').replace(/\\s*-\\s*(?:Cineby|VidNest).*$/i,'').trim();var titQ=tStr?'&title='+encodeURIComponent(tStr):'';window.open('${origin}/?url='+encodeURIComponent(t)+r+subQ+titQ,'_blank');}catch(e){window.open('${origin}/?url='+encodeURIComponent(window.location.href),'_blank');}})();`;
   await copyToClipboard(code, "Bookmarklet JavaScript copied to clipboard");
-}
-
-function safeDecode(val) {
-  if (!val) return '';
-  try {
-    return decodeURIComponent(val);
-  } catch (_) {
-    return String(val);
-  }
 }
 
 function handleDeepLinkQuery() {
@@ -1706,4 +1763,11 @@ document.addEventListener("DOMContentLoaded", () => {
   if (typeof loadStorage === 'function') {
     setInterval(loadStorage, 30000);
   }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      if (typeof ensureStatusWebSocket === 'function') ensureStatusWebSocket();
+      if (typeof ensureTerminalWebSocket === 'function') ensureTerminalWebSocket();
+      if (typeof loadQueue === 'function') loadQueue();
+    }
+  });
 });

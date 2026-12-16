@@ -1010,7 +1010,7 @@ class DownloadManager:
         try:
             QUEUE_FILE.parent.mkdir(parents=True, exist_ok=True)
             jobs_data = []
-            for j in self.jobs.values():
+            for j in list(self.jobs.values()):
                 req = getattr(j, "_request", None)
                 if req and hasattr(req, "model_dump"):
                     j.request_params = req.model_dump()
@@ -1058,7 +1058,7 @@ class DownloadManager:
                             p_file = Path(job.filepath + ".part")
                             if p_file.exists() and p_file.stat().st_size > 1024 * 512:
                                 job.can_preview = True
-                                job.part_filepath = p_file.name
+                                job.part_filepath = job.relative_path or p_file.name
 
                     self.jobs[job.id] = job
                 except Exception:
@@ -1095,7 +1095,7 @@ class DownloadManager:
                     pass
 
     def subscribe_terminal(self) -> asyncio.Queue:
-        q = asyncio.Queue()
+        q = asyncio.Queue(maxsize=250)
         self.terminal_subscribers.add(q)
         return q
 
@@ -1106,7 +1106,7 @@ class DownloadManager:
         self.recent_logs.clear()
 
     def subscribe_status(self) -> asyncio.Queue:
-        q = asyncio.Queue()
+        q = asyncio.Queue(maxsize=32)
         self.status_subscribers.add(q)
         return q
 
@@ -1124,16 +1124,34 @@ class DownloadManager:
 
         for q in list(self.terminal_subscribers):
             try:
-                await q.put(clean_text)
+                q.put_nowait(clean_text)
+            except asyncio.QueueFull:
+                try:
+                    q.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+                try:
+                    q.put_nowait(clean_text)
+                except Exception:
+                    pass
             except Exception:
                 pass
 
     async def broadcast_status(self):
-        jobs_data = [job.model_dump() for job in self.jobs.values()]
+        jobs_data = [job.model_dump() for job in list(self.jobs.values())]
         payload = json.dumps({"type": "queue_update", "jobs": jobs_data})
         for q in list(self.status_subscribers):
             try:
-                await q.put(payload)
+                q.put_nowait(payload)
+            except asyncio.QueueFull:
+                try:
+                    q.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+                try:
+                    q.put_nowait(payload)
+                except Exception:
+                    pass
             except Exception:
                 pass
 
@@ -1205,36 +1223,38 @@ class DownloadManager:
                 pass
 
     async def cancel_job(self, job_id: str) -> bool:
+        job = self.jobs.get(job_id)
+        if not job or job.status not in ("queued", "downloading", "merging", "paused"):
+            return False
+
         proc = self.active_processes.pop(job_id, None)
-        found = job_id in self.jobs
-        if found:
-            self.jobs[job_id].status = "cancelled"
-            self._save_queue()
-            await self.broadcast_status()
+        job.status = "cancelled"
+        self._save_queue()
+        await self.broadcast_status()
 
         if proc:
             await self._terminate_job_process(proc)
-            await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Queue] Job #{job_id} cancelled.")
-
-        return found
+        await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Queue] Job #{job_id} cancelled.")
+        return True
 
     async def pause_job(self, job_id: str) -> bool:
         """Gracefully pauses an in-progress or queued download preserving .part files."""
+        job = self.jobs.get(job_id)
+        if not job or job.status not in ("queued", "downloading", "merging"):
+            return False
+
         proc = self.active_processes.pop(job_id, None)
-        found = job_id in self.jobs
-        if found:
-            job = self.jobs[job_id]
-            job.status = "paused"
-            job.speed = "--"
-            job.eta = "Paused"
-            self._save_queue()
-            await self.broadcast_status()
+        job.status = "paused"
+        job.speed = "--"
+        job.eta = "Paused"
+        self._save_queue()
+        await self.broadcast_status()
 
         if proc:
             await self._terminate_job_process(proc)
             await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Queue] Job #{job_id} paused. Partial progress saved.")
 
-        return found
+        return True
 
     async def resume_job(self, job_id: str) -> bool:
         """Resumes a paused download, picking up exactly where it stopped without corruption."""
@@ -1253,20 +1273,21 @@ class DownloadManager:
         return False
 
     async def retry_job(self, job_id: str) -> bool:
-        if job_id in self.jobs:
-            job = self.jobs[job_id]
-            job.status = "queued"
-            job.progress = 0.0
-            job.speed = "0 KiB/s"
-            job.eta = "--:--"
-            job.error = None
-            job.warning = None
-            self._save_queue()
-            await self.queue.put(job_id)
-            await self.broadcast_status()
-            await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Queue] Job #{job_id} requeued.")
-            return True
-        return False
+        job = self.jobs.get(job_id)
+        if not job or job.status not in ("failed", "cancelled", "paused"):
+            return False
+
+        job.status = "queued"
+        job.progress = 0.0
+        job.speed = "0 KiB/s"
+        job.eta = "--:--"
+        job.error = None
+        job.warning = None
+        self._save_queue()
+        await self.queue.put(job_id)
+        await self.broadcast_status()
+        await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Queue] Job #{job_id} requeued.")
+        return True
 
     async def clear_completed(self):
         to_del = [jid for jid, j in self.jobs.items() if j.status in ("completed", "failed", "cancelled")]
@@ -1951,14 +1972,15 @@ class DownloadManager:
                         except Exception:
                             pass
 
-                    job.status = "completed"
-                    job.progress = 100.0
-                    job.eta = "Done"
-                    job.completed_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                    self._save_queue()
-                    from .storage import invalidate_files_cache
-                    invalidate_files_cache()
-                    await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Download finished & ready for playback.")
+                    if job.status not in ("cancelled", "paused"):
+                        job.status = "completed"
+                        job.progress = 100.0
+                        job.eta = "Done"
+                        job.completed_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                        self._save_queue()
+                        from .storage import invalidate_files_cache
+                        invalidate_files_cache()
+                        await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Download finished & ready for playback.")
                 elif unsupported_url_detected:
                     # Attempt automatic fallback extraction from page HTML
                     await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Attempting automatic embedded video source extraction from webpage...")

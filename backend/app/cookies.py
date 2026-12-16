@@ -147,7 +147,22 @@ def merge_netscape_cookies(existing_text: str, new_text: str) -> str:
     merged_lines = [cookies_map[k] for k in keys_order]
     return header + "\n".join(merged_lines) + "\n"
 
+def _has_cookie_entries(text: str) -> bool:
+    """Returns True if text contains at least one non-empty Netscape cookie line."""
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("#HttpOnly_"):
+            return True
+        if not line.startswith("#"):
+            return True
+    return False
+
 def save_cookies_text(text: str, merge: bool = True) -> CookieStatus:
+    if not isinstance(text, str) or not _has_cookie_entries(text):
+        raise ValueError("No valid cookie entries found. Export cookies in Netscape cookies.txt format.")
+
     COOKIES_FILE.parent.mkdir(parents=True, exist_ok=True)
     
     if merge and COOKIES_FILE.exists() and COOKIES_FILE.stat().st_size > 0:
@@ -160,8 +175,10 @@ def save_cookies_text(text: str, merge: bool = True) -> CookieStatus:
     else:
         final_text = merge_netscape_cookies("", text)
 
-    with open(COOKIES_FILE, "w", encoding="utf-8") as f:
+    temp_cookies = COOKIES_FILE.with_suffix(".tmp")
+    with open(temp_cookies, "w", encoding="utf-8") as f:
         f.write(final_text)
+    os.replace(temp_cookies, COOKIES_FILE)
     return get_cookies_status()
 
 def delete_cookies() -> bool:

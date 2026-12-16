@@ -1,6 +1,8 @@
 // Viddor Terminal Output Streamer
 
 let terminalWs = null;
+let terminalWsReconnectTimer = null;
+let terminalWsRetryDelay = 2000;
 let autoScroll = true;
 let terminalFilter = 'all';
 const maxTerminalLines = 500;
@@ -23,38 +25,67 @@ function updateTerminalWsIndicator(state) {
 }
 
 function initTerminalWebSocket() {
+  if (terminalWsReconnectTimer) {
+    clearTimeout(terminalWsReconnectTimer);
+    terminalWsReconnectTimer = null;
+  }
+  if (terminalWs && (terminalWs.readyState === WebSocket.OPEN || terminalWs.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
+
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const wsUrl = `${protocol}//${window.location.host}/ws/terminal`;
 
   updateTerminalWsIndicator('connecting');
-  terminalWs = new WebSocket(wsUrl);
+  const socket = new WebSocket(wsUrl);
+  terminalWs = socket;
 
-  terminalWs.onopen = () => {
+  socket.onopen = () => {
+    terminalWsRetryDelay = 2000;
     updateTerminalWsIndicator('connected');
     appendTerminalLine("[Viddor Terminal] Live WebSocket connected. Ready.");
   };
 
-  terminalWs.onmessage = (event) => {
+  socket.onmessage = (event) => {
     appendTerminalLine(event.data);
   };
 
-  terminalWs.onclose = () => {
+  socket.onclose = () => {
+    if (terminalWs === socket) {
+      terminalWs = null;
+    }
     updateTerminalWsIndicator('reconnecting');
-    appendTerminalLine("[Viddor Terminal] Disconnected. Reconnecting in 3s...");
-    setTimeout(initTerminalWebSocket, 3000);
+    const delaySec = Math.round(terminalWsRetryDelay / 1000);
+    appendTerminalLine(`[Viddor Terminal] Disconnected. Reconnecting in ${delaySec}s...`);
+    if (terminalWsReconnectTimer) {
+      clearTimeout(terminalWsReconnectTimer);
+    }
+    const delay = terminalWsRetryDelay;
+    terminalWsRetryDelay = Math.min(15000, Math.round(terminalWsRetryDelay * 1.5));
+    terminalWsReconnectTimer = setTimeout(initTerminalWebSocket, delay);
   };
 
-  terminalWs.onerror = () => {
-    terminalWs.close();
+  socket.onerror = () => {
+    try {
+      socket.close();
+    } catch (_) {}
   };
 }
 
+function ensureTerminalWebSocket() {
+  if (!terminalWs || (terminalWs.readyState !== WebSocket.OPEN && terminalWs.readyState !== WebSocket.CONNECTING)) {
+    initTerminalWebSocket();
+  }
+}
+window.ensureTerminalWebSocket = ensureTerminalWebSocket;
+
 function classifyTerminalLine(text) {
-  const low = text.toLowerCase();
-  if (text.includes("ERROR") || text.includes("Exception") || low.includes("failed") || text.includes("429") || text.includes("WARNING:")) {
+  const str = String(text ?? '');
+  const low = str.toLowerCase();
+  if (str.includes("ERROR") || str.includes("Exception") || low.includes("failed") || str.includes("429") || str.includes("WARNING:")) {
     return 'error';
   }
-  if (text.includes("[download]") || text.includes("[Merger]") || text.includes("[aria2]") || text.includes("%")) {
+  if (str.includes("[download]") || str.includes("[Merger]") || str.includes("[aria2]") || str.includes("%")) {
     return 'progress';
   }
   return 'info';
@@ -69,22 +100,23 @@ function appendTerminalLine(text) {
   const body = document.getElementById("terminal-body");
   if (!body) return;
 
+  const str = String(text ?? '');
   const cursor = body.querySelector(".term-cursor");
   const lineEl = document.createElement("div");
-  const level = classifyTerminalLine(text);
+  const level = classifyTerminalLine(str);
   lineEl.className = "term-line";
   lineEl.dataset.level = level;
 
   // Color code log patterns
-  if (text.includes("ERROR") || text.includes("Exception") || text.includes("failed") || text.includes("429")) {
+  if (str.includes("ERROR") || str.includes("Exception") || str.includes("failed") || str.includes("429")) {
     lineEl.classList.add("text-rose-400");
-  } else if (text.includes("WARNING:")) {
+  } else if (str.includes("WARNING:")) {
     lineEl.classList.add("text-amber-300");
-  } else if (text.includes("successfully") || text.includes("Done") || text.includes("100%")) {
+  } else if (str.includes("successfully") || str.includes("Done") || str.includes("100%")) {
     lineEl.classList.add("text-emerald-300", "font-semibold");
-  } else if (text.includes("[download]") || text.includes("[Merger]")) {
+  } else if (str.includes("[download]") || str.includes("[Merger]")) {
     lineEl.classList.add("text-cyan-300");
-  } else if (text.includes("[Queue]") || text.includes("[System]")) {
+  } else if (str.includes("[Queue]") || str.includes("[System]")) {
     lineEl.classList.add("text-amber-300");
   }
 
@@ -92,7 +124,7 @@ function appendTerminalLine(text) {
     lineEl.classList.add("hidden");
   }
 
-  lineEl.textContent = text;
+  lineEl.textContent = str;
 
   if (cursor) {
     body.insertBefore(lineEl, cursor);
