@@ -70,6 +70,7 @@ class JobInfo(BaseModel):
     can_preview: bool = False
     thumbnail: Optional[str] = None
     error: Optional[str] = None
+    warning: Optional[str] = None
     created_at: str
     completed_at: Optional[str] = None
     request_params: Optional[dict] = None

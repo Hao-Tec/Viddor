@@ -335,7 +335,7 @@ function renderQueue(jobs) {
   const sig = filtered.map(j => {
     const playPath = resolveJobPlayPath(j);
     const hasPreview = (j.can_preview || (playPath && (j.progress || 0) > 0.5)) ? 1 : 0;
-    return `${j.id}:${j.status}:${hasPreview}:${j.error || ''}:${playPath}`;
+    return `${j.id}:${j.status}:${hasPreview}:${j.error || ''}:${j.warning || ''}:${playPath}`;
   }).join('|');
 
   if (sig === lastQueueSignature && updateQueueDomInPlace(filtered)) {
@@ -462,6 +462,11 @@ function renderQueue(jobs) {
                 Update Cookies
               </button>
             ` : ''}
+          </div>
+        ` : ''}
+        ${job.warning && !job.error ? `
+          <div class="mt-2 text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 p-2 rounded border border-amber-200 dark:border-amber-800/50 font-mono break-words">
+            <span>${esc(job.warning)}</span>
           </div>
         ` : ''}
       </div>

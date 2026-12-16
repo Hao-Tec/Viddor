@@ -24,7 +24,8 @@ from .models import (
 )
 from .downloader import (
     manager, sanitize_media_container, optimize_audio_and_language_priority, extract_embedded_media_url,
-    extract_page_media_streams, extract_clean_error_message, is_valid_media_target, _origin_from_url
+    extract_page_media_streams, extract_clean_error_message, is_valid_media_target, _origin_from_url,
+    inspect_mp4_integrity
 )
 from .storage import (
     get_storage_info, list_downloaded_files, delete_downloaded_file,
@@ -843,7 +844,15 @@ async def repair_file(path: str):
     
     repaired = await asyncio.to_thread(sanitize_media_container, target)
     opt_res = await asyncio.to_thread(optimize_audio_and_language_priority, target)
-    
+    integrity = await asyncio.to_thread(inspect_mp4_integrity, target)
+
+    gap_note = None
+    if integrity.get("has_gaps"):
+        gap_note = (
+            f"Note: {integrity['video_gaps']} missing source segment gaps (~{round(integrity['video_gap_sec'])}s) "
+            "exist in this file from the upstream CDN — re-download from another server/mirror for an intact copy."
+        )
+
     if repaired or opt_res.get("modified"):
         invalidate_files_cache()
         details = []
@@ -856,8 +865,12 @@ async def repair_file(path: str):
         if opt_res.get("video_transcoded"):
             details.append("Transcoded HEVC video to web-compatible H.264")
         msg = "; ".join(details) if details else "Media file optimized"
+        if gap_note:
+            msg = f"{msg}. {gap_note}"
         await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Media] Repaired and optimized '{target.name}': {msg}.")
         return {"success": True, "message": msg}
+    if gap_note:
+        return {"success": False, "message": f"Container is already web-ready, but {gap_note}"}
     return {"success": False, "message": "File is already optimal for web and desktop playback"}
 
 # Direct browser download endpoint

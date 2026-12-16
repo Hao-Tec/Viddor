@@ -6,6 +6,7 @@ and prevents GEM raster decoding errors before invoking yt-dlp CLI.
 import os
 import sys
 import shutil
+from typing import Optional, Tuple
 import yt_dlp.utils._utils
 import yt_dlp.postprocessor.ffmpeg
 
@@ -82,28 +83,48 @@ import yt_dlp
 import yt_dlp.downloader.fragment
 
 
-def _strip_disguised_ts_prefix(frag_content: bytes) -> bytes:
-    """Strips prepended fake image/CDN headers (e.g. 70-byte 1x1 PNG) from MPEG-TS HLS fragments."""
-    if not frag_content or len(frag_content) < 189:
-        return frag_content
-    # Already clean 188-byte MPEG-TS or ISO-BMFF container (MP4/fMP4)
-    if frag_content[0] == 0x47 and frag_content[188] == 0x47:
-        return frag_content
-    if len(frag_content) >= 8 and frag_content[4:8] in (b"ftyp", b"styp", b"moof", b"sidx"):
-        return frag_content
+def _sanitize_hls_fragment(
+    frag_content: bytes,
+    expected_kind: Optional[str] = None,
+) -> Tuple[bytes, Optional[str], Optional[str]]:
+    """Validates an HLS fragment and strips disguised CDN image headers before 188-byte TS or fMP4 data."""
+    if not frag_content:
+        return b"", expected_kind, "empty payload"
 
-    # Fast path: fake PNG header (\x89PNG\r\n\x1a\n ... IEND + 4-byte CRC) before 0x47 TS sync
+    # Valid clean 188-byte MPEG-TS
+    if len(frag_content) >= 188 and frag_content[0] == 0x47 and (
+        len(frag_content) == 188 or frag_content[188] == 0x47 or len(frag_content) % 188 == 0
+    ):
+        return frag_content, "mpegts", None
+
+    # Valid clean ISO-BMFF / fMP4 segment
+    if len(frag_content) >= 8 and frag_content[4:8] in (
+        b"ftyp", b"styp", b"moof", b"sidx", b"mdat", b"emsg", b"free", b"prft"
+    ):
+        return frag_content, "fmp4", None
+
+    # Valid WebVTT subtitle fragment
+    if frag_content.lstrip(b"\xef\xbb\xbf \t\r\n").startswith((b"WEBVTT", b"X-TIMESTAMP-MAP")):
+        return frag_content, "vtt", None
+
+    # PNG-prefixed fragment (\x89PNG\r\n\x1a\n ... IEND + 4-byte CRC)
     if frag_content.startswith(b"\x89PNG\r\n\x1a\n"):
-        iend = frag_content.find(b"IEND", 8, 4096)
+        iend = frag_content.find(b"IEND", 8, min(len(frag_content), 8192))
         if iend != -1:
             ts_off = iend + 8
-            if ts_off < len(frag_content) and frag_content[ts_off] == 0x47 and (
+            if ts_off >= len(frag_content) or (len(frag_content) - ts_off) < 188:
+                return b"", expected_kind, "bare PNG image stub with 0 media bytes"
+            if frag_content[ts_off] == 0x47 and (
                 (len(frag_content) - ts_off) % 188 == 0
                 or (ts_off + 188 < len(frag_content) and frag_content[ts_off + 188] == 0x47)
             ):
-                return frag_content[ts_off:]
+                return frag_content[ts_off:], "mpegts", None
+            if (len(frag_content) - ts_off) >= 8 and frag_content[ts_off + 4:ts_off + 8] in (
+                b"ftyp", b"styp", b"moof", b"sidx"
+            ):
+                return frag_content[ts_off:], "fmp4", None
 
-    # Generic fallback for disguised GIF/JPEG/WebP/BMP prefixes before 188-byte aligned TS packets
+    # Generic disguised-prefix scan for GIF/JPEG/WebP/BMP before 188-byte aligned TS packets
     if len(frag_content) >= 377:
         max_scan = min(4096, len(frag_content) - 377)
         pos = frag_content.find(b"\x47", 1, max_scan)
@@ -113,10 +134,28 @@ def _strip_disguised_ts_prefix(frag_content: bytes) -> bytes:
                 and frag_content[pos + 188] == 0x47
                 and frag_content[pos + 376] == 0x47
             ):
-                return frag_content[pos:]
+                return frag_content[pos:], "mpegts", None
             pos = frag_content.find(b"\x47", pos + 1, max_scan)
 
-    return frag_content
+    # HTML/JSON error body masquerading as a media segment
+    if expected_kind in ("mpegts", "fmp4") and len(frag_content) < 16384:
+        head_l = frag_content[:64].lstrip().lower()
+        if head_l.startswith((b"<!doctype", b"<html")) or (
+            head_l.startswith(b"{") and any(k in head_l for k in (b'"error"', b'"code"', b'"message"'))
+        ):
+            return b"", expected_kind, "upstream error response instead of media"
+
+    # Once stream is confirmed MPEG-TS, reject any remaining non-TS payload to preserve 188-byte packet alignment
+    if expected_kind == "mpegts":
+        return b"", "mpegts", "corrupt non-TS fragment payload"
+
+    return frag_content, expected_kind, None
+
+
+def _strip_disguised_ts_prefix(frag_content: bytes) -> bytes:
+    """Strips prepended fake image/CDN headers (e.g. 70-byte 1x1 PNG) from MPEG-TS HLS fragments."""
+    clean, _, _ = _sanitize_hls_fragment(frag_content)
+    return clean
 
 
 _orig_append_fragment = yt_dlp.downloader.fragment.FragmentFD._append_fragment
@@ -124,7 +163,19 @@ _orig_append_fragment = yt_dlp.downloader.fragment.FragmentFD._append_fragment
 
 def _safe_append_fragment(self, ctx, frag_content):
     if isinstance(frag_content, (bytes, bytearray)):
-        frag_content = _strip_disguised_ts_prefix(bytes(frag_content))
+        clean, detected_kind, corrupt_reason = _sanitize_hls_fragment(
+            bytes(frag_content),
+            ctx.get("_viddor_media_kind"),
+        )
+        if detected_kind:
+            ctx["_viddor_media_kind"] = detected_kind
+        if corrupt_reason:
+            self.to_screen(
+                f"[viddor:corrupt-frag] Skipping fragment {ctx.get('fragment_index', '?')} "
+                f"({len(frag_content)} bytes: {corrupt_reason})"
+            )
+            return _orig_append_fragment(self, ctx, b"")
+        frag_content = clean
     return _orig_append_fragment(self, ctx, frag_content)
 
 

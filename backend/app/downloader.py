@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import ssl
+import struct
 import sys
 import uuid
 import urllib.request
@@ -56,6 +57,8 @@ ANSI_ESCAPE = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
 
 # Regex patterns for parsing yt-dlp output
 PROGRESS_PATTERN = re.compile(r'\[download\]\s+(\d+\.?\d*)%\s+of\s+(?:~?\s*)(\S+)\s+at\s+(\S+)\s+ETA\s+(\S+)')
+FRAG_PROGRESS_PATTERN = re.compile(r'\(frag\s+(\d+)/(\d+)\)')
+TOTAL_FRAGS_PATTERN = re.compile(r'Total fragments:\s*(\d+)')
 ARIA2_PROGRESS_PATTERN = re.compile(r'\[#\w+\s+(\S+?)/(\S+?)\((\d+)%\)\s+CN:\d+\s+DL:(\S+?)(?:\s+ETA:(\S+?))?\]')
 ARIA2_COMPLETE_PATTERN = re.compile(r'\[NOTICE\]\s+Download complete:\s+(.+)')
 DESTINATION_PATTERN = re.compile(r'\[download\] Destination:\s+(.+)')
@@ -124,6 +127,7 @@ def sanitize_media_container(file_path: Path) -> bool:
                     with open(file_path, "rb") as src:
                         proc = subprocess.Popen([
                             "ffmpeg", "-y", "-fflags", "+genpts", "-f", "mpegts", "-i", "-",
+                            "-map", "0:v?", "-map", "0:a?", "-map", "0:s?", "-dn",
                             "-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart",
                             str(temp_out)
                         ], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -171,6 +175,9 @@ def sanitize_media_container(file_path: Path) -> bool:
                                     break
 
                                 next_ts_off = iend_pos + 8
+                                if next_ts_off == len(buf) and eof:
+                                    buf.clear()
+                                    break
                                 if next_ts_off >= len(buf):
                                     if eof:
                                         try:
@@ -180,7 +187,7 @@ def sanitize_media_container(file_path: Path) -> bool:
                                         buf.clear()
                                     break
 
-                                if buf[next_ts_off] == 0x47:
+                                if buf[next_ts_off] == 0x47 or buf[next_ts_off:next_ts_off + len(png_sig)] == png_sig:
                                     del buf[:next_ts_off]
                                 else:
                                     try:
@@ -222,6 +229,7 @@ def sanitize_media_container(file_path: Path) -> bool:
             temp_out = file_path.with_name(file_path.stem + "_fixed.mp4")
             proc = subprocess.run([
                 "ffmpeg", "-y", "-fflags", "+genpts", "-i", str(file_path),
+                "-map", "0:v?", "-map", "0:a?", "-map", "0:s?", "-dn",
                 "-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart",
                 str(temp_out)
             ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600)
@@ -251,6 +259,155 @@ def sanitize_media_container(file_path: Path) -> bool:
             except Exception:
                 pass
     return False
+
+
+def _iter_mp4_boxes(buf: bytes, start: int, end: int):
+    """Yields (box_type, payload_start, payload_end) for top-level or nested ISOBMFF boxes."""
+    pos = start
+    while pos + 8 <= end:
+        size, btype = struct.unpack(">I4s", buf[pos:pos + 8])
+        hlen = 8
+        if size == 1:
+            if pos + 16 > end:
+                break
+            size = struct.unpack(">Q", buf[pos + 8:pos + 16])[0]
+            hlen = 16
+        elif size == 0:
+            size = end - pos
+        if size < hlen or pos + size > end:
+            break
+        yield btype.decode("latin1", errors="ignore"), pos + hlen, pos + size
+        pos += size
+
+
+def inspect_mp4_integrity(file_path: Path) -> dict:
+    """
+    Inspects MP4 moov/stts sample-duration tables in O(atoms) to detect large timestamp gaps
+    caused by skipped or missing upstream HLS segments.
+    """
+    unchecked = {
+        "checked": False,
+        "video_gaps": 0,
+        "video_gap_sec": 0.0,
+        "audio_gaps": 0,
+        "audio_gap_sec": 0.0,
+        "has_gaps": False,
+    }
+    if (
+        not file_path
+        or not file_path.exists()
+        or not file_path.is_file()
+        or file_path.suffix.lower() not in (".mp4", ".m4v", ".mov")
+    ):
+        return unchecked
+
+    try:
+        fsize = file_path.stat().st_size
+        pos = 0
+        moov_data: Optional[bytes] = None
+        with open(file_path, "rb") as f:
+            while pos + 8 <= fsize:
+                f.seek(pos)
+                hdr = f.read(8)
+                if len(hdr) < 8:
+                    break
+                size, btype = struct.unpack(">I4s", hdr)
+                hlen = 8
+                if size == 1:
+                    ext = f.read(8)
+                    if len(ext) < 8:
+                        break
+                    size = struct.unpack(">Q", ext)[0]
+                    hlen = 16
+                elif size == 0:
+                    size = fsize - pos
+                if size < hlen or pos + size > fsize:
+                    break
+                if btype == b"moov":
+                    payload_size = size - hlen
+                    if payload_size <= 0 or payload_size > 64 * 1024 * 1024:
+                        return unchecked
+                    moov_data = f.read(payload_size)
+                    break
+                pos += size
+
+        if not moov_data:
+            return unchecked
+
+        video_gaps = 0
+        video_gap_sec = 0.0
+        video_samples = 0
+        audio_gaps = 0
+        audio_gap_sec = 0.0
+        audio_samples = 0
+
+        for btype, s, e in _iter_mp4_boxes(moov_data, 0, len(moov_data)):
+            if btype != "trak":
+                continue
+            hdlr = ""
+            timescale = 0
+            stts_entries = []
+            for t2, s2, e2 in _iter_mp4_boxes(moov_data, s, e):
+                if t2 != "mdia":
+                    continue
+                for t3, s3, e3 in _iter_mp4_boxes(moov_data, s2, e2):
+                    if t3 == "mdhd":
+                        if s3 + 4 <= e3:
+                            ver = moov_data[s3]
+                            if ver == 0 and s3 + 16 <= e3:
+                                timescale = struct.unpack(">I", moov_data[s3 + 12:s3 + 16])[0]
+                            elif ver == 1 and s3 + 24 <= e3:
+                                timescale = struct.unpack(">I", moov_data[s3 + 20:s3 + 24])[0]
+                    elif t3 == "hdlr":
+                        if s3 + 12 <= e3:
+                            hdlr = moov_data[s3 + 8:s3 + 12].decode("latin1", errors="ignore")
+                    elif t3 == "minf":
+                        for t4, s4, e4 in _iter_mp4_boxes(moov_data, s3, e3):
+                            if t4 != "stbl":
+                                continue
+                            for t5, s5, e5 in _iter_mp4_boxes(moov_data, s4, e4):
+                                if t5 == "stts" and s5 + 8 <= e5:
+                                    cnt = struct.unpack(">I", moov_data[s5 + 4:s5 + 8])[0]
+                                    off = s5 + 8
+                                    parsed_cnt = 0
+                                    while parsed_cnt < cnt and off + 8 <= e5:
+                                        sc, sd = struct.unpack(">II", moov_data[off:off + 8])
+                                        stts_entries.append((sc, sd))
+                                        off += 8
+                                        parsed_cnt += 1
+
+            if timescale <= 0 or not stts_entries:
+                continue
+
+            if hdlr == "vide":
+                for sc, sd in stts_entries:
+                    video_samples += sc
+                    dt = sd / timescale
+                    if dt > 0.5:
+                        video_gaps += sc
+                        video_gap_sec += sc * dt
+            elif hdlr == "soun":
+                for sc, sd in stts_entries:
+                    audio_samples += sc
+                    dt = sd / timescale
+                    if dt > 0.5:
+                        audio_gaps += sc
+                        audio_gap_sec += sc * dt
+
+        if video_samples == 0:
+            return unchecked
+
+        has_gaps = bool((video_gaps >= 2 or video_gap_sec >= 3.0) and video_samples > 0)
+        return {
+            "checked": True,
+            "video_gaps": video_gaps,
+            "video_gap_sec": round(video_gap_sec, 2),
+            "audio_gaps": audio_gaps,
+            "audio_gap_sec": round(audio_gap_sec, 2),
+            "has_gaps": has_gaps,
+        }
+    except Exception:
+        return unchecked
 
 def optimize_audio_and_language_priority(file_path: Path) -> dict:
     """
@@ -1087,6 +1244,7 @@ class DownloadManager:
             job.speed = "0 KiB/s"
             job.eta = "--:--"
             job.error = None
+            job.warning = None
             self._save_queue()
             await self.queue.put(job_id)
             await self.broadcast_status()
@@ -1102,6 +1260,7 @@ class DownloadManager:
             job.speed = "0 KiB/s"
             job.eta = "--:--"
             job.error = None
+            job.warning = None
             self._save_queue()
             await self.queue.put(job_id)
             await self.broadcast_status()
@@ -1346,12 +1505,19 @@ class DownloadManager:
                 req = DownloadRequest(urls=[job.url])
 
             job.status = "downloading"
+            job.warning = None
             self._save_queue()
             await self.broadcast_status()
             await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [{worker_name}] Starting download for Job #{job_id}: {job.url}")
 
             unsupported_url_detected = False
             expired_cdn_detected = False
+            damaged_stream_detected = False
+            damaged_stream_msg = ""
+            skipped_frags = 0
+            corrupt_frags = 0
+            seen_frag_idx = 0
+            total_frags = 0
             captured_output_lines: List[str] = []
             return_code = 1
 
@@ -1372,6 +1538,10 @@ class DownloadManager:
                         break
 
                     unsupported_url_detected = False
+                    skipped_frags = 0
+                    corrupt_frags = 0
+                    seen_frag_idx = 0
+                    total_frags = 0
                     captured_output_lines = []
                     cmd = self._build_command(
                         job,
@@ -1430,6 +1600,46 @@ class DownloadManager:
                             if consec_frag_auth_errors >= 12:
                                 expired_cdn_detected = True
                                 await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] CDN link expired mid-download (repeated 403/410 on fragments) — stopping stuck retries.")
+                                await self._terminate_job_process(proc)
+                                break
+
+                        total_m = TOTAL_FRAGS_PATTERN.search(line)
+                        if total_m:
+                            try:
+                                total_frags = max(total_frags, int(total_m.group(1)))
+                            except ValueError:
+                                pass
+
+                        frag_m = FRAG_PROGRESS_PATTERN.search(line)
+                        if frag_m:
+                            try:
+                                cur_f, tot_f = int(frag_m.group(1)), int(frag_m.group(2))
+                                seen_frag_idx = max(seen_frag_idx, cur_f)
+                                total_frags = max(total_frags, tot_f)
+                            except ValueError:
+                                pass
+
+                        if "[viddor:corrupt-frag]" in line:
+                            corrupt_frags += 1
+                        elif "Skipping fragment " in line:
+                            skipped_frags += 1
+
+                        if "[viddor:corrupt-frag]" in line or "Skipping fragment " in line:
+                            total_missing = skipped_frags + corrupt_frags
+                            processed_frags = max(seen_frag_idx, total_missing, 1)
+                            if total_missing >= 10 and (total_missing / processed_frags >= 0.03 or total_missing >= 20):
+                                damaged_stream_detected = True
+                                detail_parts = []
+                                if corrupt_frags:
+                                    detail_parts.append(f"{corrupt_frags} empty/corrupt")
+                                if skipped_frags:
+                                    detail_parts.append(f"{skipped_frags} unavailable/404")
+                                detail_str = ", ".join(detail_parts)
+                                damaged_stream_msg = (
+                                    f"Damaged Source Stream: {total_missing} of {processed_frags} video segments failed on the upstream CDN "
+                                    f"({detail_str}), which causes skipped scenes and fast-forwarding. Switch to a different server/mirror on the site and re-grab the link."
+                                )
+                                await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] {damaged_stream_msg}")
                                 await self._terminate_job_process(proc)
                                 break
 
@@ -1518,7 +1728,14 @@ class DownloadManager:
                     if job_id in self.active_processes:
                         del self.active_processes[job_id]
 
-                    if return_code == 0 or job.status in ("cancelled", "paused") or unsupported_url_detected or expired_cdn_detected or attempt + 1 >= max_attempts:
+                    if (
+                        return_code == 0
+                        or job.status in ("cancelled", "paused")
+                        or unsupported_url_detected
+                        or expired_cdn_detected
+                        or damaged_stream_detected
+                        or attempt + 1 >= max_attempts
+                    ):
                         break
 
                     err_blob = "\n".join(captured_output_lines).lower()
@@ -1692,6 +1909,25 @@ class DownloadManager:
                                     summary = "; ".join(reasons) if reasons else "Optimized audio streams"
                                     await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] {summary}.")
 
+                                # 3b. Inspect MP4 timeline integrity & surface any missing/corrupt upstream fragment warning
+                                integrity = await asyncio.to_thread(inspect_mp4_integrity, fp)
+                                total_missing = skipped_frags + corrupt_frags
+                                if total_missing > 0 or integrity.get("has_gaps"):
+                                    warn_parts = []
+                                    if total_missing > 0:
+                                        warn_parts.append(f"{total_missing} missing/corrupt upstream segment(s)")
+                                    if integrity.get("has_gaps"):
+                                        warn_parts.append(
+                                            f"{integrity['video_gaps']} timeline gap(s) totaling ~{round(integrity['video_gap_sec'])}s"
+                                        )
+                                    job.warning = (
+                                        f"Partial upstream source ({'; '.join(warn_parts)}). "
+                                        "If playback skips frames or fast-forwards, switch to a different server/mirror on the site and re-download."
+                                    )
+                                    await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Warning: {job.warning}")
+                                else:
+                                    job.warning = None
+
                                 # 4. Normalize platform thumbnails and extract browser WebVTT subtitles off the event loop
                                 job.eta = "Generating preview..."
                                 await self.broadcast_status()
@@ -1751,6 +1987,29 @@ class DownloadManager:
                     job.error = "CDN Stream Link Expired (403 Forbidden) mid-download. Re-grab a fresh stream link from the site and start again."
                     self._save_queue()
                     await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Download stopped: {job.error}")
+                elif damaged_stream_detected:
+                    if job.filepath:
+                        base_fp = Path(re.sub(r'\.part(?:-Frag\d+)?(?:\.part)?$', '', job.filepath, flags=re.IGNORECASE))
+                        if not (base_fp.exists() and base_fp.is_file()):
+                            for ext_s in (".part", ".ytdl"):
+                                stale = Path(str(base_fp) + ext_s)
+                                if stale.exists():
+                                    try:
+                                        stale.unlink()
+                                    except Exception:
+                                        pass
+                            if base_fp.parent.exists():
+                                frag_prefix = base_fp.name + ".part-Frag"
+                                for item in base_fp.parent.iterdir():
+                                    if item.is_file() and item.name.startswith(frag_prefix):
+                                        try:
+                                            item.unlink()
+                                        except Exception:
+                                            pass
+                    job.status = "failed"
+                    job.error = damaged_stream_msg
+                    self._save_queue()
+                    await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Download aborted: {job.error}")
                 else:
                     clean_err = extract_clean_error_message(captured_output_lines, return_code, target_url=job.url)
                     job.status = "failed"
