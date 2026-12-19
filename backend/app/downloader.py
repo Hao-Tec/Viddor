@@ -59,7 +59,6 @@ ANSI_ESCAPE = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
 PROGRESS_PATTERN = re.compile(r'\[download\]\s+(\d+\.?\d*)%\s+of\s+(?:~?\s*)(\S+)\s+at\s+(\S+)\s+ETA\s+(\S+)')
 FRAG_PROGRESS_PATTERN = re.compile(r'\(frag\s+(\d+)/(\d+)\)')
 TOTAL_FRAGS_PATTERN = re.compile(r'Total fragments:\s*(\d+)')
-SKIPPED_FRAG_NUM_PATTERN = re.compile(r'Skipping fragment\s+(\d+)')
 ARIA2_PROGRESS_PATTERN = re.compile(r'\[#\w+\s+(\S+?)/(\S+?)\((\d+)%\)\s+CN:\d+\s+DL:(\S+?)(?:\s+ETA:(\S+?))?\]')
 ARIA2_COMPLETE_PATTERN = re.compile(r'\[NOTICE\]\s+Download complete:\s+(.+)')
 DESTINATION_PATTERN = re.compile(r'\[download\] Destination:\s+(.+)')
@@ -1581,14 +1580,7 @@ class DownloadManager:
 
             unsupported_url_detected = False
             expired_cdn_detected = False
-            damaged_stream_detected = False
-            damaged_stream_msg = ""
             skipped_frags = 0
-            corrupt_frags = 0
-            consec_missing_frags = 0
-            last_missing_frag_num = -1
-            seen_frag_idx = 0
-            total_frags = 0
             captured_output_lines: List[str] = []
             return_code = 1
 
@@ -1610,11 +1602,6 @@ class DownloadManager:
 
                     unsupported_url_detected = False
                     skipped_frags = 0
-                    corrupt_frags = 0
-                    consec_missing_frags = 0
-                    last_missing_frag_num = -1
-                    seen_frag_idx = 0
-                    total_frags = 0
                     captured_output_lines = []
                     cmd = self._build_command(
                         job,
@@ -1676,74 +1663,8 @@ class DownloadManager:
                                 await self._terminate_job_process(proc)
                                 break
 
-                        total_m = TOTAL_FRAGS_PATTERN.search(line)
-                        if total_m:
-                            try:
-                                total_frags = max(total_frags, int(total_m.group(1)))
-                            except ValueError:
-                                pass
-
-                        frag_m = FRAG_PROGRESS_PATTERN.search(line)
-                        if frag_m:
-                            try:
-                                cur_f, tot_f = int(frag_m.group(1)), int(frag_m.group(2))
-                                seen_frag_idx = max(seen_frag_idx, cur_f)
-                                total_frags = max(total_frags, tot_f)
-                            except ValueError:
-                                pass
-
-                        if "[viddor:corrupt-frag]" in line:
-                            corrupt_frags += 1
-                        elif "Skipping fragment " in line:
+                        if "Skipping fragment " in line:
                             skipped_frags += 1
-
-                        if "[viddor:corrupt-frag]" in line or "Skipping fragment " in line:
-                            skip_m = SKIPPED_FRAG_NUM_PATTERN.search(line)
-                            if skip_m:
-                                frag_num = int(skip_m.group(1))
-                                if last_missing_frag_num >= 0 and frag_num == last_missing_frag_num + 1:
-                                    consec_missing_frags += 1
-                                else:
-                                    consec_missing_frags = 1
-                                last_missing_frag_num = frag_num
-                            else:
-                                consec_missing_frags += 1
-
-                            total_missing = skipped_frags + corrupt_frags
-                            processed_frags = max(
-                                seen_frag_idx,
-                                last_missing_frag_num if last_missing_frag_num > 0 else 0,
-                                total_missing,
-                                1,
-                            )
-                            is_dead_streak = consec_missing_frags >= 15
-                            is_catastrophic_loss = (
-                                total_missing >= 40
-                                and processed_frags >= 100
-                                and (total_missing / processed_frags) >= 0.25
-                            )
-                            if is_dead_streak or is_catastrophic_loss:
-                                damaged_stream_detected = True
-                                detail_parts = []
-                                if corrupt_frags:
-                                    detail_parts.append(f"{corrupt_frags} empty/placeholder")
-                                if skipped_frags:
-                                    detail_parts.append(f"{skipped_frags} unavailable/404")
-                                detail_str = ", ".join(detail_parts) or f"{total_missing} failed"
-                                if is_dead_streak:
-                                    damaged_stream_msg = (
-                                        f"Upstream CDN Stream Dead: {consec_missing_frags} consecutive video segments failed "
-                                        f"on the source server ({detail_str}). Switch to a different server/mirror on the site and re-grab the link."
-                                    )
-                                else:
-                                    loss_pct = int(round(100 * total_missing / processed_frags))
-                                    damaged_stream_msg = (
-                                        f"Severely Damaged Source Stream: {total_missing} of {processed_frags} video segments ({loss_pct}%) "
-                                        f"failed on the upstream CDN ({detail_str}), which causes heavy skipping. Switch to a different server/mirror on the site and re-grab the link."
-                                    )
-                                await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] {damaged_stream_msg}")
-                                await self._terminate_job_process(proc)
-                                break
 
                         prog_match = PROGRESS_PATTERN.search(line)
                         if prog_match:
@@ -1836,7 +1757,6 @@ class DownloadManager:
                         or job.status in ("cancelled", "paused")
                         or unsupported_url_detected
                         or expired_cdn_detected
-                        or damaged_stream_detected
                         or attempt + 1 >= max_attempts
                     ):
                         break
@@ -1996,7 +1916,7 @@ class DownloadManager:
                                 was_sanitized = await asyncio.to_thread(
                                     sanitize_media_container,
                                     fp,
-                                    (skipped_frags + corrupt_frags) > 0,
+                                    skipped_frags > 0,
                                 )
                                 if was_sanitized:
                                     await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Sanitized disguised streaming headers & applied FastStart for instant browser playback.")
@@ -2016,22 +1936,12 @@ class DownloadManager:
                                     summary = "; ".join(reasons) if reasons else "Optimized audio streams"
                                     await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] {summary}.")
 
-                                # 3b. Inspect MP4 timeline integrity & surface any missing/corrupt upstream fragment warning
+                                # 3b. Inspect MP4 timeline integrity & surface informational warning if upstream segments were skipped
                                 integrity = await asyncio.to_thread(inspect_mp4_integrity, fp)
-                                total_missing = skipped_frags + corrupt_frags
-                                if total_missing > 0 or integrity.get("has_gaps"):
+                                if skipped_frags > 0 or integrity.get("has_gaps"):
                                     warn_parts = []
-                                    if total_missing > 0:
-                                        missing_details = []
-                                        if corrupt_frags:
-                                            missing_details.append(f"{corrupt_frags} empty/placeholder")
-                                        if skipped_frags:
-                                            missing_details.append(f"{skipped_frags} unavailable/404")
-                                        detail_str = ", ".join(missing_details)
-                                        warn_parts.append(
-                                            f"{total_missing} missing upstream CDN segment(s)"
-                                            + (f" ({detail_str})" if detail_str else "")
-                                        )
+                                    if skipped_frags > 0:
+                                        warn_parts.append(f"{skipped_frags} unavailable/404 upstream CDN segment(s)")
                                     if integrity.get("has_gaps"):
                                         warn_parts.append(
                                             f"{integrity['video_gaps']} timeline gap(s) totaling ~{round(integrity['video_gap_sec'])}s"
@@ -2104,29 +2014,6 @@ class DownloadManager:
                     job.error = "CDN Stream Link Expired (403 Forbidden) mid-download. Re-grab a fresh stream link from the site and start again."
                     self._save_queue()
                     await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Download stopped: {job.error}")
-                elif damaged_stream_detected:
-                    if job.filepath:
-                        base_fp = Path(re.sub(r'\.part(?:-Frag\d+)?(?:\.part)?$', '', job.filepath, flags=re.IGNORECASE))
-                        if not (base_fp.exists() and base_fp.is_file()):
-                            for ext_s in (".part", ".ytdl"):
-                                stale = Path(str(base_fp) + ext_s)
-                                if stale.exists():
-                                    try:
-                                        stale.unlink()
-                                    except Exception:
-                                        pass
-                            if base_fp.parent.exists():
-                                frag_prefix = base_fp.name + ".part-Frag"
-                                for item in base_fp.parent.iterdir():
-                                    if item.is_file() and item.name.startswith(frag_prefix):
-                                        try:
-                                            item.unlink()
-                                        except Exception:
-                                            pass
-                    job.status = "failed"
-                    job.error = damaged_stream_msg
-                    self._save_queue()
-                    await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Download aborted: {job.error}")
                 else:
                     clean_err = extract_clean_error_message(captured_output_lines, return_code, target_url=job.url)
                     job.status = "failed"
