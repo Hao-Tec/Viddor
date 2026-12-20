@@ -1,0 +1,49 @@
+name: Bug Report
+description: Report a bug, crash, playback issue, or broken download
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for taking the time to report a bug! Please include logs where possible.
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: Deployment Method
+      options:
+        - Docker Compose (prebuilt GHCR image)
+        - Docker Compose (built from source)
+        - Bare-metal Python / uvicorn
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: OS & Browser
+      placeholder: e.g. Windows 11 + Chrome 136 / Ubuntu 24.04 + Firefox
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear summary of the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Paste URL / action...
+        2. Click ...
+        3. See error
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Viddor Terminal / Container Logs
+      description: Paste relevant output from the Viddor Terminal tab or `docker logs viddor`. Please redact any personal cookies or tokens.
+      render: shell

@@ -11,6 +11,8 @@ downloads/*
 data/*
 !data/.gitkeep
 .git
+.github
 .gitignore
+docs
 .vscode
 .idea

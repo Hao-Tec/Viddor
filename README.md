@@ -1,6 +1,65 @@
 # Viddor
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](LICENSE)
+[![CI](https://github.com/Hao-Tec/Viddor/actions/workflows/ci.yml/badge.svg)](https://github.com/Hao-Tec/Viddor/actions/workflows/ci.yml)
+[![Docker Publish](https://github.com/Hao-Tec/Viddor/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/Hao-Tec/Viddor/actions/workflows/docker-publish.yml)
+[![Release](https://img.shields.io/github/v/release/Hao-Tec/Viddor?color=10b981)](https://github.com/Hao-Tec/Viddor/releases)
+[![Stars](https://img.shields.io/github/stars/Hao-Tec/Viddor?style=flat&color=10b981)](https://github.com/Hao-Tec/Viddor/stargazers)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11+-3776ab.svg)](https://www.python.org/)
+[![Docker](https://img.shields.io/badge/Docker-amd64%20%7C%20arm64-2496ed.svg)](https://github.com/Hao-Tec/Viddor/pkgs/container/viddor)
+
 Autonomous personal media acquisition, stream sanitization, and playback engine built on **FastAPI**, **yt-dlp**, **aria2**, and **FFmpeg**.
+
+![Viddor Universal Downloader](docs/screenshots/downloader.png)
+
+## Quick Start (Prebuilt Docker Image)
+
+Run Viddor in seconds using the prebuilt multi-arch image (`linux/amd64` and `linux/arm64`) from GitHub Container Registry — no cloning or building required:
+
+```bash
+docker run -d \
+  --name viddor \
+  --restart unless-stopped \
+  -p 8080:8080 \
+  -v $(pwd)/downloads:/downloads \
+  -v $(pwd)/data:/app/data \
+  ghcr.io/hao-tec/viddor:latest
+```
+
+Or drop this into a `docker-compose.yml` file and run `docker compose up -d`:
+
+```yaml
+services:
+  viddor:
+    image: ghcr.io/hao-tec/viddor:latest
+    container_name: viddor
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./downloads:/downloads
+      - ./data:/app/data
+```
+
+Open **[http://localhost:8080](http://localhost:8080)** in your browser.
+
+---
+
+## Screenshots
+
+| Downloaded Media Library | In-Browser HTML5 Player |
+| :---: | :---: |
+| ![Downloaded Media Library](docs/screenshots/library.png) | ![In-Browser HTML5 Player](docs/screenshots/player.png) |
+
+| Queue & Live Transfers | Browser Stream Sniffer & Bookmarklet |
+| :---: | :---: |
+| ![Queue & Live Transfers](docs/screenshots/queue.png) | ![Browser Stream Sniffer & Bookmarklet](docs/screenshots/sniffer.png) |
+
+| Storage Analytics |
+| :---: |
+| ![Storage Analytics](docs/screenshots/storage.png) |
+
+---
 
 > *"I don't wait for third-party cloud tools to get fixed, and I don't pay subscription fees for fragile web wrappers that harvest data and choke on the first encrypted manifest. I build what I need, engineered for my own convenience, maximum performance, and complete self-reliance."*  
 > — **THE TECHMASTER**
@@ -195,10 +254,19 @@ Viddor/
 │   │   ├── storage.js       # Volume telemetry rendering and trash sweeper controls
 │   │   └── terminal.js      # Real-time WebSocket terminal console
 │   └── vendor/              # Bundled Tailwind & Lucide icon engines (100% offline)
+├── .github/
+│   ├── ISSUE_TEMPLATE/      # Bug report & feature request forms
+│   ├── PULL_REQUEST_TEMPLATE.md
+│   └── workflows/           # CI syntax/build checks & GHCR multi-arch publishing
+├── docs/
+│   └── screenshots/         # README UI showcase screenshots
 ├── Dockerfile               # Python 3.11 Bookworm image with FFmpeg, aria2, and healthcheck
 ├── docker-compose.yml       # Production service configuration and persistent volume mounts
 ├── start.bat                # Windows launcher with Docker daemon preflight check
-└── start.sh                 # Linux / macOS launcher script
+├── start.sh                 # Linux / macOS launcher script
+├── CONTRIBUTING.md          # Contributor setup, conventions, and PR checklist
+├── SECURITY.md              # Vulnerability reporting & self-hosting security guide
+└── LICENSE                  # MIT License
 ```
 
 ---
@@ -285,6 +353,15 @@ Viddor provides a comprehensive REST and WebSocket interface for programmatic au
 | `WS` | `/ws/terminal` | Real-time raw worker console and `yt-dlp` log stream |
 
 ---
+
+## Contributing & Security
+
+- Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, coding conventions, and PR checks.
+- Found a security issue or need guidance on exposing Viddor safely? See [SECURITY.md](SECURITY.md).
+
+## License
+
+Viddor is open-source software licensed under the [MIT License](LICENSE).
 
 ## Author
 

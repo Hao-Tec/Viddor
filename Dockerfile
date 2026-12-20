@@ -1,5 +1,10 @@
 FROM python:3.11-slim-bookworm
 
+LABEL org.opencontainers.image.title="Viddor" \
+      org.opencontainers.image.description="Self-hosted Docker video & audio downloader with yt-dlp, aria2c, FFmpeg, HLS/m3u8 support, built-in web player, cookie vault, and browser sniffer userscript." \
+      org.opencontainers.image.source="https://github.com/Hao-Tec/Viddor" \
+      org.opencontainers.image.licenses="MIT"
+
 # Set environment variables
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
