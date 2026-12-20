@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Viddor">
+  <rect width="256" height="256" rx="56" fill="#059669"/>
+  <path d="M128 54v96m0 0l-38-38m38 38l38-38M62 184h132"
+        stroke="#ffffff"
+        stroke-width="22"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        fill="none"/>
+</svg>

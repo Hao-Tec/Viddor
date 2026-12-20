@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>Viddor</Name>
+  <Repository>ghcr.io/hao-tec/viddor:latest</Repository>
+  <Registry>https://github.com/Hao-Tec/Viddor/pkgs/container/viddor</Registry>
+  <Network>bridge</Network>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/Hao-Tec/Viddor/issues</Support>
+  <Project>https://github.com/Hao-Tec/Viddor</Project>
+  <Overview>Download videos, movies, online courses, and audio from 1,000+ sites—even embedded players with no download button. Zero pop-up ads or shady redirects. Includes a built-in web player, subtitles, 1-click playback repair, and browser grabber userscript.</Overview>
+  <Category>Downloaders: MediaApp:Video</Category>
+  <WebUI>http://[IP]:[PORT:8080]</WebUI>
+  <Icon>https://raw.githubusercontent.com/Hao-Tec/Viddor/master/docs/icon.png</Icon>
+  <ExtraParams>--restart unless-stopped</ExtraParams>
+  <Description>Self-hosted video and audio downloader powered by yt-dlp, aria2c, and FFmpeg with a built-in HTML5 web player, smart cookie vault, and 1-click browser grabber.</Description>
+  <Config Name="Web UI Port" Target="8080" Default="8080" Mode="tcp" Description="HTTP port for the Viddor web dashboard and built-in player" Type="Port" Display="always" Required="true" Mask="false">8080</Config>
+  <Config Name="Downloads Folder" Target="/downloads" Default="/mnt/user/downloads/viddor" Mode="rw" Description="Where downloaded videos, courses, and audio files are saved" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/downloads/viddor</Config>
+  <Config Name="App Data Folder" Target="/app/data" Default="/mnt/user/appdata/viddor" Mode="rw" Description="Persistent storage for the download queue and saved cookies" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/viddor</Config>
+  <Config Name="Max Concurrent Downloads" Target="MAX_CONCURRENT" Default="3" Mode="" Description="Number of downloads allowed to run at the same time" Type="Variable" Display="advanced" Required="false" Mask="false">3</Config>
+  <Config Name="Running In Docker" Target="RUNNING_IN_DOCKER" Default="true" Mode="" Description="Keeps container paths locked to /downloads and /app/data" Type="Variable" Display="advanced" Required="true" Mask="false">true</Config>
+</Container>

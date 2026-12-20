@@ -5,37 +5,24 @@
 [![Docker Publish](https://github.com/Hao-Tec/Viddor/actions/workflows/docker-publish.yml/badge.svg?style=flat-square)](https://github.com/Hao-Tec/Viddor/actions/workflows/docker-publish.yml)
 [![Release](https://img.shields.io/github/v/release/Hao-Tec/Viddor?style=flat-square&color=10b981)](https://github.com/Hao-Tec/Viddor/releases)
 [![Stars](https://img.shields.io/github/stars/Hao-Tec/Viddor?style=flat-square&color=10b981)](https://github.com/Hao-Tec/Viddor/stargazers)
-[![Python 3.11+](https://img.shields.io/badge/Python-3.11+-3776ab?style=flat-square)](https://www.python.org/)
 [![Docker](https://img.shields.io/badge/Docker-amd64%20%7C%20arm64-2496ed?style=flat-square)](https://github.com/Hao-Tec/Viddor/pkgs/container/viddor)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11+-3776ab?style=flat-square)](https://www.python.org/)
 
-Self-hosted video & audio downloader, HLS/m3u8 stream fixer, and built-in web media player in one Docker container — powered by **FastAPI**, **yt-dlp**, **aria2c**, and **FFmpeg**.
+**Save videos, movies, online courses, and music from 1,000+ sites — with zero pop-up ads, fake download buttons, or shady redirects.**
 
-Paste a link (YouTube, TikTok, Instagram, course platforms, raw `.m3u8`/`.mp4`, or `magnet:` torrent), get a browser-playable file with subtitles and clean English audio — no cloud apps, no ads, no external CDNs.
+Tired of clicking a "Download" button only to get thrown onto spam or adult sites? Viddor runs privately on your own computer or home server. Paste a link from **YouTube, Bilibili, TikTok, Instagram, Vimeo, online course platforms, or magnet/torrent links** — and even on streaming pages with **no download button**, the built-in 1-click Browser Grabber catches the video and subtitles straight from the player.
+
+Everything downloads cleanly with **subtitles included**, **English audio set first**, and a **built-in player** so you can watch on your laptop or phone — even while a file is still downloading.
 
 ![Viddor Universal Downloader](docs/screenshots/downloader.png)
 
 ---
 
-## Why Viddor?
+## How to Install (Pick Your Setup)
 
-Most `yt-dlp` web UIs are thin subprocess wrappers that fail the moment a real stream gets messy. Viddor fixes the problems people actually run into:
+> **Direct Prebuilt Package:** [`ghcr.io/hao-tec/viddor:latest`](https://github.com/Hao-Tec/Viddor/pkgs/container/viddor) (public, multi-arch `linux/amd64` and `linux/arm64` — no account or login needed).
 
-| Real-World Problem | Ordinary `yt-dlp` Wrapper | Viddor |
-| :--- | :--- | :--- |
-| **Slow single-stream downloads** | 1 HTTP connection | 16-connection `aria2c` Turbo Mode + live speed/ETA parsing |
-| **Embedded iframe players & HLS `.m3u8` + `.vtt`** | "Unsupported URL" | Cross-origin userscript sniffer (`v1.3.6`) captures master playlists & real subtitles in 1 click (ignores `thumbs.vtt`) |
-| **Disguised PNG-prefixed MPEG-TS / fragmented MP4s** | Won't play or seek in browsers | Automatic container sanitization, fMP4 detection, and MP4 `+faststart` remuxing |
-| **Wrong default audio / silent AC3/DTS in Chrome** | Manual FFmpeg commands | Auto-promotes English to Track 0 Default and transcodes non-web audio to AAC (`-c:v copy`) |
-| **HEVC / H.265 black screen on desktop browsers** | Broken playback | Prefers H.264 on download + 1-click **Repair for Web** transcoder in the player |
-| **Uploading new cookies wipes old logins** | Overwrites `cookies.txt` | Smart RFC 6265 `(domain, path, name)` Cookie Vault merger for 20+ platforms |
-| **Container restart mid-download** | Lost queue & corrupt files | Atomic `queue.json` persistence with `.part` resume and live HTTP 206 preview playback |
-| **External CDN scripts / tracking** | Breaks offline / phones home | 100% self-contained UI (`frontend/vendor/`), zero external requests |
-
----
-
-## Quick Start (60 Seconds)
-
-Run Viddor using the prebuilt multi-arch image (`linux/amd64` and `linux/arm64`) — no cloning or building required:
+### 1. Fastest — 1-Command Docker Run
 
 ```bash
 docker run -d \
@@ -47,7 +34,11 @@ docker run -d \
   ghcr.io/hao-tec/viddor:latest
 ```
 
-Or use `docker-compose.yml`:
+Then open **[http://localhost:8080](http://localhost:8080)** in your browser.
+
+### 2. Docker Compose (Copy & Paste)
+
+Save this as `docker-compose.yml` and run `docker compose up -d`:
 
 ```yaml
 services:
@@ -62,11 +53,36 @@ services:
       - ./data:/app/data
 ```
 
-```bash
-docker compose up -d
-```
+### 3. One-Click Homelab Templates
 
-Open **[http://localhost:8080](http://localhost:8080)**.
+Ready-made templates for popular home servers using `ghcr.io/hao-tec/viddor:latest` and the official [app icon](docs/icon.png):
+
+| Platform | Template | How to Install |
+| :--- | :--- | :--- |
+| **CasaOS** | [deploy/casaos/docker-compose.yml](deploy/casaos/docker-compose.yml) | App Store → **Custom Install** → **Import** → paste the raw YAML |
+| **Dockge / Portainer** | [deploy/dockge/compose.yaml](deploy/dockge/compose.yaml) | Create new stack → paste the compose file → click **Deploy** |
+| **Unraid** | [deploy/unraid/viddor.xml](deploy/unraid/viddor.xml) | Drop XML into `/boot/config/plugins/dockerMan/templates-user/` → **Docker → Add Container** |
+| **TrueNAS SCALE** | [deploy/truenas/docker-compose.yml](deploy/truenas/docker-compose.yml) | **Apps → Discover Apps → Install via YAML** (update pool paths) |
+
+### 4. Windows / Mac / Linux Launcher (No Command Line)
+
+Download or clone this repository, make sure Docker Desktop is running, and double-click:
+- **Windows:** `start.bat`
+- **Mac / Linux:** `chmod +x start.sh && ./start.sh`
+
+---
+
+## Why People Switch to Viddor
+
+| Frustration on Normal Sites & Tools | How Viddor Handles It |
+| :--- | :--- |
+| **Pop-up ads, fake buttons & redirects to adult sites** | Zero ads, zero trackers, zero third-party download websites — runs 100% locally |
+| **No download button on embedded video players** | 1-click **Browser Grabber** userscript (`v1.3.6`) finds the real video and subtitle links inside embedded players automatically |
+| **Downloads stop, fail, or crawl at slow speeds** | Multi-connection **Turbo Mode** (`aria2c`), automatic retries, and resume support if your PC or Docker restarts |
+| **File downloads, but plays with no sound or a black screen** | Automatically fixes tricky formats, picks **English audio first**, converts audio/video for browsers, and includes a 1-click **Repair for Web** button |
+| **Subtitles missing or hard to find** | Automatically grabs real `.vtt`/`.srt` subtitles (and skips fake thumbnail files like `thumbs.vtt`) |
+| **Logging into one site wipes your other logins** | Built-in **Cookie Vault** merges logins safely across 20+ sites (YouTube, Bilibili, Instagram, course portals, and more) |
+| **Having to wait for a huge movie to finish** | Built-in web player lets you **watch while downloading**, on desktop or your phone over home Wi-Fi |
 
 ---
 
@@ -86,44 +102,39 @@ Open **[http://localhost:8080](http://localhost:8080)**.
 
 ---
 
-## Core Features
+## What You Can Do With Viddor
 
-### Downloading & Extraction
-- **1,000+ supported sites** via `yt-dlp` (with Deno EJS challenge solver and `curl_cffi` TLS impersonation).
-- **16-connection Turbo Mode** via `aria2c` for direct HTTP/HTTPS downloads and BitTorrent/magnet links (`magnet:?xt=urn:btih:...`).
-- **Pre-download Stream Inspector (`POST /api/inspect`)**: Preview title, duration, thumbnail, and available formats before queueing.
-- **Batch Mode & Playlist Control**: Paste multiple URLs at once; playlist downloads are opt-in so `&list=` parameters don't accidentally grab 200 videos.
-- **Timestamp Clip Slicer**: Download exact segments (`HH:MM:SS`–`HH:MM:SS`) without pulling the entire file.
-- **SponsorBlock & Chapters**: Optional sponsor/intro removal and embedded chapter markers.
-- **Companion Subtitles**: Auto-fetch external `.vtt`/`.srt` tracks alongside direct HLS/MP4 streams.
-- **Browser Sniffer Userscript (`viddor-sniffer.user.js` v1.3.6)**: Detects master `.m3u8`/`.mpd`/`.mkv`/`.mp4` streams and real subtitles inside nested cross-origin iframes (Tampermonkey / Violentmonkey). Also includes a zero-extension bookmarklet.
-- **Smart Cookie Vault**: Import or paste Netscape cookies; merges by `(domain, path, name)` so updating one site never wipes another.
+### Downloading & Saving
+- **1,000+ sites supported** (YouTube, Bilibili, TikTok, Instagram, Vimeo, educational course sites, and direct `.m3u8`/`.mp4`/`.mkv` links).
+- **1-Click Browser Grabber (`viddor-sniffer.user.js` v1.3.6)**: Install via Tampermonkey or Violentmonkey (or use the zero-extension bookmarklet) to grab videos and subtitles right off pages that hide their video links inside embedded players.
+- **Fast Turbo Downloads & Torrents**: 16-connection acceleration for direct files plus built-in support for `magnet:` torrent links.
+- **Preview Before Downloading**: Click **Inspect** to check the title, duration, and available quality options before starting.
+- **Batch Mode & Playlist Control**: Paste multiple links at once; full playlists only download when you explicitly check the box.
+- **Clip Trimmer**: Save only a specific moment (`HH:MM:SS`–`HH:MM:SS`) without downloading a whole multi-hour video.
+- **Clean Subtitles & Audio**: Optional SponsorBlock ad/intro skipping, embedded chapters, companion `.vtt`/`.srt` captions, and automatic English audio priority.
+- **Multi-Site Cookie Vault**: Paste or upload exported cookies to download from your logged-in accounts without wiping older site sessions.
 
-### Queue, Playback & Storage
-- **Real-time WebSocket UI**: Live progress bars, speeds, ETAs (`/ws/status`), and raw worker console output (`/ws/terminal`).
-- **Fast Pause / Cancel**: Process-group termination (`killpg`) frees bandwidth immediately while preserving `.part` files for resume.
-- **In-Browser HTML5 Player**: HTTP 206 byte-range seeking (works on live `.part` files while downloading), WebVTT/SRT CC toggle, speed controls, PiP, theater mode, keyboard shortcuts, and audio-only detection.
-- **Auto-Repair for Web**: 1-click container sanitization, `+faststart`, English audio prioritization, and HEVC→H.264/AAC conversion.
-- **Action-Frame Thumbnail Regenerator**: Click the camera icon to cycle to crisp video frames (golden-ratio Weyl sequence with fast keyframe seeking).
-- **Collections & Disk Telemetry**: Route downloads into folders, move files cleanly, and sweep orphaned `.part`/`.ytdl`/thumbnail artifacts in one click.
-- **In-App `yt-dlp` Updater**: Upgrade `yt-dlp` from the navbar button with live terminal output.
+### Watching, Organizing & Repairing
+- **Built-In Player**: Watch in any desktop or mobile browser with captions, speed control, picture-in-picture, theater mode, keyboard shortcuts, and live playback of in-progress downloads.
+- **1-Click Repair for Web**: Fixes disguised streaming headers, adds instant seeking (`+faststart`), puts English audio first, and converts stubborn H.265/HEVC or AC3 files so they actually play.
+- **Instant Pause & Cancel**: Frees up your internet immediately and saves progress so you can resume later.
+- **Action-Frame Thumbnail Picker**: Click the camera button to jump past black intros to a crisp preview frame.
+- **Folders & Storage Cleanup**: Sort downloads into folders (`Movies`, `Courses`, `Music`, etc.) and clean up leftover temporary files in one click.
+- **Built-In Engine Updater**: Keep `yt-dlp` up to date straight from the top navbar button.
+- **100% Offline UI**: Zero external CDNs or tracking scripts — works even on an isolated home network.
 
 ---
 
 ## Build from Source & Bare-Metal Setup
 
-### Docker Compose (Build Locally)
-
-**Windows:** `start.bat` · **Linux / macOS:** `chmod +x start.sh && ./start.sh`
-
-Or manually:
+### Build Locally with Docker Compose
 ```bash
 git clone https://github.com/Hao-Tec/Viddor.git
 cd Viddor
 docker compose up -d --build
 ```
 
-### Bare-Metal (Python 3.11+, FFmpeg, optional `aria2c`)
+### Run Without Docker (Python 3.11+, FFmpeg, optional `aria2c`)
 ```bash
 pip install -r backend/requirements.txt
 uvicorn backend.app.main:app --host 0.0.0.0 --port 8080 --reload
@@ -135,15 +146,15 @@ uvicorn backend.app.main:app --host 0.0.0.0 --port 8080 --reload
 
 | Variable | Docker Default | Local Default | Description |
 | :--- | :--- | :--- | :--- |
-| `PORT` | `8080` | `8080` | HTTP and WebSocket bind port |
+| `PORT` | `8080` | `8080` | Web dashboard and API port |
 | `HOST` | `0.0.0.0` | `0.0.0.0` | Network interface address |
-| `MAX_CONCURRENT` | `3` | `3` | Maximum simultaneous download workers |
-| `DOWNLOAD_DIR` | `/downloads` | `./downloads` | Storage path for downloaded media |
-| `DATA_DIR` | `/app/data` | `./data` | Persistent path for `queue.json` and `cookies.txt` |
+| `MAX_CONCURRENT` | `3` | `3` | Maximum simultaneous downloads |
+| `DOWNLOAD_DIR` | `/downloads` | `./downloads` | Where downloaded media is saved |
+| `DATA_DIR` | `/app/data` | `./data` | Where `queue.json` and `cookies.txt` live |
 
 ---
 
-## Architecture
+## Under the Hood (For Developers)
 
 ```mermaid
 flowchart LR
@@ -165,8 +176,6 @@ flowchart LR
     API -->|"Chunked Read"| STORE
 ```
 
-### Project Layout
-
 ```text
 Viddor/
 ├── backend/
@@ -185,11 +194,14 @@ Viddor/
 │   ├── js/                  # app.js, queue.js, library.js, storage.js, terminal.js
 │   ├── vendor/              # Bundled Tailwind & Lucide icons (100% offline)
 │   └── viddor-sniffer.user.js
+├── deploy/                  # CasaOS, Dockge/Portainer, Unraid & TrueNAS SCALE templates
 ├── .github/
 │   ├── ISSUE_TEMPLATE/
 │   ├── PULL_REQUEST_TEMPLATE.md
 │   └── workflows/           # CI syntax/build checks & GHCR multi-arch publishing
-├── docs/screenshots/
+├── docs/
+│   ├── icon.svg / icon.png  # Official app icon for homelab templates
+│   └── screenshots/
 ├── Dockerfile
 ├── docker-compose.yml
 ├── start.bat / start.sh

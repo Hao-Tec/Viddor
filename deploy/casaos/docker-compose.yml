@@ -1,0 +1,58 @@
+name: viddor
+services:
+  viddor:
+    image: ghcr.io/hao-tec/viddor:latest
+    container_name: viddor
+    restart: unless-stopped
+    ports:
+      - target: 8080
+        published: "8080"
+        protocol: tcp
+    environment:
+      - RUNNING_IN_DOCKER=true
+      - DOWNLOAD_DIR=/downloads
+      - DATA_DIR=/app/data
+      - PORT=8080
+      - MAX_CONCURRENT=3
+    volumes:
+      - type: bind
+        source: /DATA/Downloads/viddor
+        target: /downloads
+      - type: bind
+        source: /DATA/AppData/viddor/data
+        target: /app/data
+    x-casaos:
+      envs:
+        - container: MAX_CONCURRENT
+          description:
+            en_us: Maximum simultaneous downloads
+      ports:
+        - container: "8080"
+          description:
+            en_us: Viddor Web Dashboard Port
+      volumes:
+        - container: /downloads
+          description:
+            en_us: Downloaded videos, courses, and audio
+        - container: /app/data
+          description:
+            en_us: Queue state and saved site cookies
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: viddor
+  category: Media
+  author: Hao-Tec
+  developer: Hao-Tec
+  icon: https://raw.githubusercontent.com/Hao-Tec/Viddor/master/docs/icon.png
+  tagline:
+    en_us: Save videos, courses & audio without pop-up ads or redirects
+  title:
+    en_us: Viddor
+  description:
+    en_us: Self-hosted video & audio downloader with built-in web player, subtitles, playback repair, and 1-click browser grabber for embedded players.
+  port_map: "8080"
+  index: /
+  scheme: http
+  store_app_id: viddor

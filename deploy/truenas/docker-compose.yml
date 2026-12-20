@@ -1,0 +1,18 @@
+# TrueNAS SCALE Custom App (Docker Compose — Electric Eel 24.10+ / Fangtooth)
+# Replace /mnt/tank/media/viddor and /mnt/tank/apps/viddor/data with your pool datasets.
+services:
+  viddor:
+    image: ghcr.io/hao-tec/viddor:latest
+    container_name: viddor
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - RUNNING_IN_DOCKER=true
+      - DOWNLOAD_DIR=/downloads
+      - DATA_DIR=/app/data
+      - PORT=8080
+      - MAX_CONCURRENT=3
+    volumes:
+      - /mnt/tank/media/viddor:/downloads
+      - /mnt/tank/apps/viddor/data:/app/data
