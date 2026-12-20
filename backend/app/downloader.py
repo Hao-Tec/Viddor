@@ -1878,6 +1878,12 @@ class DownloadManager:
                                             if not sub_url:
                                                 continue
                                             sub_parsed = urlparse(sub_url)
+                                            sub_path_low = sub_parsed.path.lower()
+                                            if re.search(r'/(thumbs?|thumbnails?|sprites?|storyboards?|previews?)/', sub_path_low) or re.search(
+                                                r'(^|/)(thumbs?|thumbnails?|sprites?|storyboards?|bif|seek|preview)(?:[-_.]\w*)?\.(vtt|srt)$',
+                                                sub_path_low,
+                                            ):
+                                                continue
                                             safe_path = quote(unquote(sub_parsed.path), safe="/:@!$&'()*+,;=-._~")
                                             encoded_sub_url = urlunparse(sub_parsed._replace(path=safe_path))
 

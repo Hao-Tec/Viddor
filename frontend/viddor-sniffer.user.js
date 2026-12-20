@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Viddor Universal Media Sniffer
 // @namespace    https://github.com/Hao-Tec/Viddor
-// @version      1.3.5
+// @version      1.3.6
 // @description  Automatically detects video streams (.m3u8, .mp4, .mkv) and subtitles (.vtt, .srt) across all streaming sites and nested iframes, sending them to Viddor with 1 click.
 // @author       Viddor
 // @match        *://*/*
@@ -52,8 +52,14 @@
       const fullUrl = parsed.href;
       const pathname = parsed.pathname.toLowerCase();
 
-      // Check for subtitles
+      // Check for subtitles (exclude seek-preview / sprite thumbnail VTTs like thumbs.vtt)
       if (pathname.endsWith('.vtt') || pathname.endsWith('.srt') || fullUrl.includes('.vtt?') || fullUrl.includes('.srt?')) {
+        if (
+          /\/(thumbs?|thumbnails?|sprites?|storyboards?|previews?)\//i.test(pathname) ||
+          /(^|\/)(thumbs?|thumbnails?|sprites?|storyboards?|bif|seek|preview)(?:[-_.]\w*)?\.(vtt|srt)$/i.test(pathname)
+        ) {
+          return;
+        }
         const isEnglish = pathname.includes('en') || pathname.includes('eng') || fullUrl.toLowerCase().includes('english');
         const subData = {
           url: fullUrl,

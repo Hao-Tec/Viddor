@@ -50,7 +50,7 @@ Most web frontends for `yt-dlp` spawn a subprocess and hope the resulting file p
   - **AVC/H.264 Preference**: During format selection, Viddor prioritizes web-standard H.264 streams (`bestvideo[vcodec^=avc1]+bestaudio`) whenever MP4 container format is requested, ensuring universally compatible playback across all desktop and mobile browsers.
   - **On-Demand HEVC Transcoding (`POST /api/files/repair`)**: The **Auto-Repair for Web** engine detects raw HEVC/H.265 video streams inside media files and transcodes them directly into universal H.264 (`-c:v libx264 -preset veryfast -crf 21 -pix_fmt yuv420p`) with `+faststart` metadata relocation, giving files 100% smooth browser playback with instant seeking.
 
-- **Universal Stream Sniffer & Cross-Origin Frame Grabber (`viddor-sniffer.user.js` v1.3.2)**  
+- **Universal Stream Sniffer & Cross-Origin Frame Grabber (`viddor-sniffer.user.js` v1.3.6)**  
   Modern streaming portals (Cineby, Vidnest, Fmovies, Lookmovie, etc.) isolate their video players inside deeply nested, cross-origin iframes that standard bookmarklets cannot inspect due to browser Same-Origin Policy. Viddor includes a dedicated, zero-config Userscript for Tampermonkey and Violentmonkey (`@allFrames true`).
   - **Multi-Variant HLS Filtering**: Automatically ignores child audio manifests (`/a1.m3u8`, `/a2.m3u8`, `/a3.m3u8`) requested by player instances and prioritizes multivariant master playlists (`master.m3u8`, `playlist.m3u8`) and direct `.mkv`/`.mp4` media, guaranteeing you always download the full 1080p video with audio instead of an isolated audio track.
   - **Companion Subtitle Auto-Relay**: Automatically sniffs external `.vtt` and `.srt` caption tracks in real-time, synchronizing them across iframe boundaries to the top-level HUD via asynchronous `postMessage` relays.
@@ -179,6 +179,7 @@ Viddor/
 │   ├── app/
 │   │   ├── main.py          # FastAPI routes, HTTP 206 streamer, inspection, WebSocket hub
 │   │   ├── downloader.py    # Async worker pool, aria2 integration, queue persistence, sanitizer
+│   │   ├── ytdlp_runner.py  # yt-dlp wrapper for CDN extensions, TTML safety, disguised TS prefix stripping
 │   │   ├── cookies.py       # Netscape parser, platform detector, RFC (domain, path, name) merger
 │   │   ├── storage.py       # Disk telemetry, category subfolder discovery, stem-aware deletion
 │   │   ├── models.py        # Pydantic v2 schemas for requests, inspection, queue, and storage
@@ -279,6 +280,7 @@ Viddor provides a comprehensive REST and WebSocket interface for programmatic au
 | `GET` | `/api/storage` | Disk capacity, system used space, and Viddor media usage metrics |
 | `POST` | `/api/storage/cleanup` | Purge incomplete `.part` fragments, leftover subtitles, and orphaned thumbnails |
 | `POST` | `/api/system/update-ytdlp` | Upgrade `yt-dlp` in place and stream upgrade output to the terminal |
+| `GET` | `/api/health` | Lightweight container health check endpoint |
 | `WS` | `/ws/status` | Real-time queue telemetry and transfer progress stream |
 | `WS` | `/ws/terminal` | Real-time raw worker console and `yt-dlp` log stream |
 
