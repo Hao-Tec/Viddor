@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Viddor Universal Media Sniffer
 // @namespace    https://github.com/Hao-Tec/Viddor
-// @version      1.3.6
+// @version      1.3.7
 // @description  Automatically detects video streams (.m3u8, .mp4, .mkv) and subtitles (.vtt, .srt) across all streaming sites and nested iframes, sending them to Viddor with 1 click.
 // @author       Viddor
 // @match        *://*/*
@@ -37,6 +37,24 @@
       .replace(/'/g, '&#39;');
   }
 
+  function isValidSubtitleUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return false;
+    try {
+      const parsed = new URL(rawUrl.trim(), window.location.href);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+      const p = parsed.pathname.toLowerCase();
+      if (
+        /\/(thumbs?|thumbnails?|sprites?|storyboards?|previews?)\//i.test(p) ||
+        /(^|\/)(thumbs?|thumbnails?|sprites?|storyboards?|bif|seek|preview)(?:[-_.]\w*)?\.(vtt|srt)$/i.test(p)
+      ) {
+        return false;
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   // Stream state: url -> { url, subUrl, title, referer, type, priority }
   let detectedStreams = new Map();
   let detectedSubtitles = new Map(); // subUrl -> { url, label, lang }
@@ -52,12 +70,9 @@
       const fullUrl = parsed.href;
       const pathname = parsed.pathname.toLowerCase();
 
-      // Check for subtitles (exclude seek-preview / sprite thumbnail VTTs like thumbs.vtt)
+      // Check for subtitles (exclude data:/blob: placeholders and seek-preview thumbnail VTTs like thumbs.vtt)
       if (pathname.endsWith('.vtt') || pathname.endsWith('.srt') || fullUrl.includes('.vtt?') || fullUrl.includes('.srt?')) {
-        if (
-          /\/(thumbs?|thumbnails?|sprites?|storyboards?|previews?)\//i.test(pathname) ||
-          /(^|\/)(thumbs?|thumbnails?|sprites?|storyboards?|bif|seek|preview)(?:[-_.]\w*)?\.(vtt|srt)$/i.test(pathname)
-        ) {
+        if (!isValidSubtitleUrl(fullUrl)) {
           return;
         }
         const isEnglish = pathname.includes('en') || pathname.includes('eng') || fullUrl.toLowerCase().includes('english');
@@ -162,11 +177,11 @@
   // ----------------------------------------------------
   function scanDOM() {
     try {
-      // Find subtitles <track>
+      // Find subtitles <track> (ignore empty data:text/vtt or blob: placeholders)
       const tracks = document.querySelectorAll('track[src]');
       tracks.forEach(t => {
         const src = t.src || t.getAttribute('src');
-        if (src) {
+        if (src && isValidSubtitleUrl(src)) {
           const abs = new URL(src, window.location.href).href;
           const label = t.label || t.srclang || 'Subtitle';
           const isEng = (t.srclang || '').toLowerCase().startsWith('en') || (t.label || '').toLowerCase().includes('english');
@@ -381,7 +396,7 @@
         }
       } else if (event.data && event.data.type === 'VIDDOR_SUBTITLE_DETECTED') {
         const sub = event.data.payload;
-        if (sub && sub.url) {
+        if (sub && sub.url && isValidSubtitleUrl(sub.url)) {
           detectedSubtitles.set(sub.url, sub);
           const bestSub = getBestSubtitleUrl();
           for (const [u, sItem] of detectedStreams.entries()) {

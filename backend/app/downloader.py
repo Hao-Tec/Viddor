@@ -1875,7 +1875,7 @@ class DownloadManager:
                                     for sub_idx, sub_item in enumerate(req.subtitle_urls):
                                         try:
                                             sub_url = str(sub_item).strip()
-                                            if not sub_url:
+                                            if not sub_url or not (sub_url.lower().startswith("http://") or sub_url.lower().startswith("https://")):
                                                 continue
                                             sub_parsed = urlparse(sub_url)
                                             sub_path_low = sub_parsed.path.lower()
