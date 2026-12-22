@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Viddor Universal Media Sniffer
 // @namespace    https://github.com/Hao-Tec/Viddor
-// @version      1.3.8
+// @version      1.3.9
 // @description  Automatically detects video streams (.m3u8, .mp4, .mkv) and subtitles (.vtt, .srt) across all streaming sites and nested iframes, sending them to Viddor with 1 click.
 // @author       Viddor
 // @match        *://*/*
@@ -71,28 +71,12 @@
       const pathname = parsed.pathname.toLowerCase();
 
       // Check for subtitles (exclude data:/blob: placeholders and seek-preview thumbnail VTTs like thumbs.vtt)
-      if (pathname.endsWith('.vtt') || pathname.endsWith('.srt') || fullUrl.includes('.vtt?') || fullUrl.includes('.srt?')) {
+      const isSubExt = pathname.endsWith('.vtt') || pathname.endsWith('.srt') || /\.(vtt|srt)(\?|&|$)/i.test(fullUrl) || /[?&](format|ext|type)=(vtt|srt)\b/i.test(fullUrl);
+      if (isSubExt) {
         if (!isValidSubtitleUrl(fullUrl)) {
           return;
         }
-        const isEnglish = pathname.includes('en') || pathname.includes('eng') || fullUrl.toLowerCase().includes('english');
-        const subData = {
-          url: fullUrl,
-          label: isEnglish ? 'English' : 'Subtitle',
-          lang: isEnglish ? 'en' : ''
-        };
-        detectedSubtitles.set(fullUrl, subData);
-        broadcastFoundStreams();
-
-        // Broadcast subtitle to top window across cross-origin iframe boundaries
-        if (!isTop) {
-          try {
-            window.top.postMessage({
-              type: 'VIDDOR_SUBTITLE_DETECTED',
-              payload: subData
-            }, '*');
-          } catch (_) {}
-        }
+        registerDetectedSubtitle(fullUrl);
         return;
       }
 
@@ -150,7 +134,31 @@
     } catch (_) {}
   }
 
-  // Intercept XHR
+  function registerDetectedSubtitle(rawUrl, hintLabel = '') {
+    if (!isValidSubtitleUrl(rawUrl)) return;
+    try {
+      const fullUrl = new URL(rawUrl.trim(), window.location.href).href;
+      const lower = fullUrl.toLowerCase();
+      const isEnglish = /(^|\/|[-_?&=])(eng|en|en[-_]us|en[-_]gb|english)(\.|\/|[-_?&=$]|$)/i.test(lower);
+      const subData = {
+        url: fullUrl,
+        label: hintLabel || (isEnglish ? 'English' : 'Subtitle'),
+        lang: isEnglish ? 'en' : ''
+      };
+      detectedSubtitles.set(fullUrl, subData);
+      broadcastFoundStreams();
+      if (!isTop) {
+        try {
+          window.top.postMessage({
+            type: 'VIDDOR_SUBTITLE_DETECTED',
+            payload: subData
+          }, '*');
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
+  // Intercept XHR (also catches extension-less subtitle endpoints by Content-Type)
   const origOpen = XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open = function (method, url) {
     this._viddorUrl = url;
@@ -158,17 +166,37 @@
   };
   const origSend = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.send = function () {
-    if (this._viddorUrl) checkUrlForMedia(this._viddorUrl, window.location.href);
+    const reqUrl = this._viddorUrl;
+    if (reqUrl) checkUrlForMedia(reqUrl, window.location.href);
+    this.addEventListener('load', () => {
+      try {
+        const ct = (this.getResponseHeader('content-type') || '').toLowerCase();
+        if (reqUrl && (ct.includes('text/vtt') || ct.includes('subrip') || ct.includes('text/srt'))) {
+          registerDetectedSubtitle(reqUrl);
+        }
+      } catch (_) {}
+    }, { once: true });
     return origSend.apply(this, arguments);
   };
 
-  // Intercept fetch
+  // Intercept fetch (also catches extension-less subtitle endpoints by Content-Type)
   if (window.fetch) {
     const origFetch = window.fetch;
     window.fetch = function (input) {
       const url = typeof input === 'string' ? input : (input && input.url ? input.url : null);
       if (url) checkUrlForMedia(url, window.location.href);
-      return origFetch.apply(this, arguments);
+      const p = origFetch.apply(this, arguments);
+      if (url && p && typeof p.then === 'function') {
+        p.then(resp => {
+          try {
+            const ct = (resp && resp.headers && resp.headers.get('content-type') || '').toLowerCase();
+            if (ct.includes('text/vtt') || ct.includes('subrip') || ct.includes('text/srt')) {
+              registerDetectedSubtitle(resp.url || url);
+            }
+          } catch (_) {}
+        }).catch(() => {});
+      }
+      return p;
     };
   }
 
@@ -276,15 +304,22 @@
   }
 
   function getBestSubtitleUrl() {
-    // Prefer English
+    // Score subtitles: prefer English (eng/en/english), then prefer .vtt over .srt
+    let bestUrl = '';
+    let bestScore = -1;
     for (const [subUrl, info] of detectedSubtitles.entries()) {
-      if (info.lang === 'en' || (info.label && info.label.toLowerCase().includes('english'))) {
-        return subUrl;
+      const lower = subUrl.toLowerCase();
+      const isEng = info.lang === 'en'
+        || (info.label && info.label.toLowerCase().includes('english'))
+        || /(^|\/|[-_?&=])(eng|en|en[-_]us|en[-_]gb|english)(\.|\/|[-_?&=$]|$)/i.test(lower);
+      const isVtt = /\.vtt(\?|&|$)/i.test(lower) || /[?&](format|ext|type)=vtt\b/i.test(lower);
+      const score = (isEng ? 10 : 0) + (isVtt ? 1 : 0);
+      if (score > bestScore) {
+        bestScore = score;
+        bestUrl = subUrl;
       }
     }
-    // Otherwise first available
-    const first = detectedSubtitles.keys().next().value;
-    return first || '';
+    return bestUrl;
   }
 
   function cleanPageTitle() {
