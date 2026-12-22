@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Viddor Universal Media Sniffer
 // @namespace    https://github.com/Hao-Tec/Viddor
-// @version      1.3.9
+// @version      1.4.0
 // @description  Automatically detects video streams (.m3u8, .mp4, .mkv) and subtitles (.vtt, .srt) across all streaming sites and nested iframes, sending them to Viddor with 1 click.
 // @author       Viddor
 // @match        *://*/*
@@ -134,16 +134,19 @@
     } catch (_) {}
   }
 
-  function registerDetectedSubtitle(rawUrl, hintLabel = '') {
+  function registerDetectedSubtitle(rawUrl, hintLabel = '', hintLang = '') {
     if (!isValidSubtitleUrl(rawUrl)) return;
     try {
       const fullUrl = new URL(rawUrl.trim(), window.location.href).href;
       const lower = fullUrl.toLowerCase();
-      const isEnglish = /(^|\/|[-_?&=])(eng|en|en[-_]us|en[-_]gb|english)(\.|\/|[-_?&=$]|$)/i.test(lower);
+      const langNorm = String(hintLang || '').trim().toLowerCase();
+      const isEnglish = langNorm === 'en' || langNorm === 'eng' || langNorm.startsWith('en-')
+        || (hintLabel && hintLabel.toLowerCase().includes('english'))
+        || /(^|\/|[-_?&=])(eng|en|en[-_]us|en[-_]gb|english)(\.|\/|[-_?&=$]|$)/i.test(lower);
       const subData = {
         url: fullUrl,
         label: hintLabel || (isEnglish ? 'English' : 'Subtitle'),
-        lang: isEnglish ? 'en' : ''
+        lang: isEnglish ? 'en' : langNorm
       };
       detectedSubtitles.set(fullUrl, subData);
       broadcastFoundStreams();
@@ -158,7 +161,45 @@
     } catch (_) {}
   }
 
-  // Intercept XHR (also catches extension-less subtitle endpoints by Content-Type)
+  function isSubtitleContentText(txt) {
+    if (!txt || typeof txt !== 'string' || txt.length < 16) return false;
+    const head = txt.slice(0, 1024).replace(/^\uFEFF/, '').trimStart();
+    if (/^<!doctype|^<html/i.test(head)) return false;
+    return /^WEBVTT\b/i.test(head) || /\d{1,2}:\d{2}:\d{2}[.,]\d{3}\s*-->\s*\d{1,2}:\d{2}:\d{2}[.,]\d{3}/.test(head);
+  }
+
+  function extractSubtitlesFromJsonCatalog(jsonText, baseUrl) {
+    if (!jsonText || typeof jsonText !== 'string') return;
+    const trimmed = jsonText.trim();
+    if (!trimmed || (trimmed[0] !== '[' && trimmed[0] !== '{')) return;
+    try {
+      const parsed = JSON.parse(trimmed);
+      let list = null;
+      if (Array.isArray(parsed)) {
+        list = parsed;
+      } else if (parsed && typeof parsed === 'object') {
+        for (const k of ['subtitles', 'tracks', 'captions', 'data', 'results']) {
+          if (Array.isArray(parsed[k])) {
+            list = parsed[k];
+            break;
+          }
+        }
+      }
+      if (!list || !list.length) return;
+      for (const item of list) {
+        if (!item || typeof item !== 'object') continue;
+        const rawU = item.url || item.file || item.src;
+        if (!rawU || typeof rawU !== 'string') continue;
+        const lang = String(item.language || item.lang || item.srclang || '').trim();
+        const label = String(item.display || item.label || item.name || '').trim();
+        if (!lang && !label && !/\.(vtt|srt)(\?|$)/i.test(rawU) && !/wyzie|sub|caption/i.test(rawU)) continue;
+        const absU = new URL(rawU, baseUrl).href;
+        registerDetectedSubtitle(absU, label, lang);
+      }
+    } catch (_) {}
+  }
+
+  // Intercept XHR (catches .vtt/.srt, extensionless text/plain SRT/VTT like /wyzie/<token>, and JSON subtitle catalogs like /wyzie?id=...)
   const origOpen = XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open = function (method, url) {
     this._viddorUrl = url;
@@ -170,16 +211,27 @@
     if (reqUrl) checkUrlForMedia(reqUrl, window.location.href);
     this.addEventListener('load', () => {
       try {
+        if (!reqUrl) return;
+        const finalUrl = this.responseURL || reqUrl;
         const ct = (this.getResponseHeader('content-type') || '').toLowerCase();
-        if (reqUrl && (ct.includes('text/vtt') || ct.includes('subrip') || ct.includes('text/srt'))) {
-          registerDetectedSubtitle(reqUrl);
+        if (ct.includes('text/vtt') || ct.includes('subrip') || ct.includes('text/srt')) {
+          registerDetectedSubtitle(finalUrl);
+          return;
+        }
+        if (this.responseType === '' || this.responseType === 'text') {
+          const body = this.responseText || '';
+          if ((ct.includes('text/plain') || ct === '' || /wyzie|sub|caption/i.test(finalUrl)) && isSubtitleContentText(body)) {
+            registerDetectedSubtitle(finalUrl);
+          } else if (ct.includes('application/json') && /(wyzie|sub(?:title)?s?|caption|opensubtitle|track)/i.test(finalUrl)) {
+            extractSubtitlesFromJsonCatalog(body, finalUrl);
+          }
         }
       } catch (_) {}
     }, { once: true });
     return origSend.apply(this, arguments);
   };
 
-  // Intercept fetch (also catches extension-less subtitle endpoints by Content-Type)
+  // Intercept fetch (catches .vtt/.srt, extensionless text/plain SRT/VTT like /wyzie/<token>, and JSON subtitle catalogs like /wyzie?id=...)
   if (window.fetch) {
     const origFetch = window.fetch;
     window.fetch = function (input) {
@@ -189,9 +241,22 @@
       if (url && p && typeof p.then === 'function') {
         p.then(resp => {
           try {
-            const ct = (resp && resp.headers && resp.headers.get('content-type') || '').toLowerCase();
+            if (!resp || !resp.ok) return;
+            const finalUrl = resp.url || url;
+            const ct = (resp.headers && resp.headers.get('content-type') || '').toLowerCase();
             if (ct.includes('text/vtt') || ct.includes('subrip') || ct.includes('text/srt')) {
-              registerDetectedSubtitle(resp.url || url);
+              registerDetectedSubtitle(finalUrl);
+              return;
+            }
+            const looksLikeSubApi = /(wyzie|sub(?:title)?s?|caption|opensubtitle|track)/i.test(finalUrl);
+            if (ct.includes('text/plain') || (ct.includes('application/json') && looksLikeSubApi)) {
+              resp.clone().text().then(body => {
+                if (ct.includes('application/json')) {
+                  extractSubtitlesFromJsonCatalog(body, finalUrl);
+                } else if (isSubtitleContentText(body)) {
+                  registerDetectedSubtitle(finalUrl);
+                }
+              }).catch(() => {});
             }
           } catch (_) {}
         }).catch(() => {});
@@ -213,6 +278,8 @@
           if (entryName && /^https?:\/\//i.test(entryName)) {
             if (/\.(vtt|srt)(\?|$)/i.test(entryName) || /\.(m3u8|mpd|mp4|mkv|webm)(\?|$)/i.test(entryName)) {
               checkUrlForMedia(entryName, isTop ? window.location.href : document.referrer || window.location.href);
+            } else if (/\/wyzie(\/[A-Za-z0-9_-]{20,}|\?[^#]*\bid=)/i.test(entryName)) {
+              registerDetectedSubtitle(entryName);
             }
           }
         }

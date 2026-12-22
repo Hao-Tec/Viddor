@@ -1974,13 +1974,77 @@ class DownloadManager:
                                         auto_probed_subs = True
 
                                 if effective_sub_urls:
-                                    def _is_valid_subtitle_bytes(raw: bytes) -> bool:
+                                    _SRT_CUE_RE = re.compile(r'\d{1,2}:\d{2}:\d{2}[.,]\d{3}\s*-->\s*\d{1,2}:\d{2}:\d{2}[.,]\d{3}')
+                                    _SRT_COMMA_RE = re.compile(r'(\d{1,2}:\d{2}:\d{2}),(\d{3})')
+
+                                    def _normalize_to_webvtt(raw: bytes) -> Optional[bytes]:
+                                        """Validates VTT/SRT bytes and normalizes SRT to clean WebVTT for HTML5 playback."""
                                         if not raw or len(raw) <= 20:
-                                            return False
-                                        head_preview = raw[:512].decode("utf-8", errors="ignore").lstrip("\ufeff \t\r\n").lower()
-                                        if head_preview.startswith(("<!doctype", "<html")):
-                                            return False
-                                        return head_preview.startswith("webvtt") or "-->" in head_preview
+                                            return None
+                                        text = raw.decode("utf-8", errors="replace").lstrip("\ufeff")
+                                        head_low = text[:512].lstrip(" \t\r\n").lower()
+                                        if head_low.startswith(("<!doctype", "<html")):
+                                            return None
+                                        if head_low.startswith("webvtt"):
+                                            return text.encode("utf-8")
+                                        if _SRT_CUE_RE.search(text[:4096]):
+                                            converted = _SRT_COMMA_RE.sub(r'\1.\2', text.replace("\r\n", "\n").replace("\r", "\n"))
+                                            return ("WEBVTT\n\n" + converted.lstrip("\n")).encode("utf-8")
+                                        return None
+
+                                    def _resolve_subtitle_catalog_json(raw: bytes, base_url: str) -> Optional[tuple]:
+                                        """
+                                        Handles JSON subtitle catalog endpoints (e.g. vidcore.io/wyzie?id=...)
+                                        returning [{"display":"English","language":"en","url":"..."}, ...]
+                                        and picks the best English (or first valid) track URL + label.
+                                        """
+                                        if not raw:
+                                            return None
+                                        stripped = raw.lstrip(b"\xef\xbb\xbf \t\r\n")
+                                        if not stripped or stripped[:1] not in (b"[", b"{"):
+                                            return None
+                                        try:
+                                            parsed = json.loads(stripped.decode("utf-8", errors="ignore"))
+                                        except Exception:
+                                            return None
+                                        tracks = None
+                                        if isinstance(parsed, list):
+                                            tracks = parsed
+                                        elif isinstance(parsed, dict):
+                                            for k in ("subtitles", "tracks", "captions", "data", "results"):
+                                                if isinstance(parsed.get(k), list):
+                                                    tracks = parsed[k]
+                                                    break
+                                        if not tracks:
+                                            return None
+                                        best_score = -1
+                                        best_item = None
+                                        for item in tracks:
+                                            if not isinstance(item, dict):
+                                                continue
+                                            u = item.get("url") or item.get("file") or item.get("src")
+                                            if not u or not isinstance(u, str):
+                                                continue
+                                            full_u = urljoin(base_url, u.strip())
+                                            if not (full_u.lower().startswith("http://") or full_u.lower().startswith("https://")):
+                                                continue
+                                            lang = str(item.get("language") or item.get("lang") or item.get("srclang") or "").strip().lower()
+                                            disp = str(item.get("display") or item.get("label") or item.get("name") or "").strip()
+                                            disp_low = disp.lower()
+                                            is_eng = lang in ("en", "eng", "en-us", "en-gb") or lang.startswith("en-") or "english" in disp_low
+                                            is_vtt = ".vtt" in full_u.lower()
+                                            score = (20 if is_eng else 0) + (2 if is_vtt else 0) + (1 if disp else 0)
+                                            if score > best_score:
+                                                best_score = score
+                                                best_item = (full_u, disp or (lang.upper() if lang else "English"))
+                                        return best_item
+
+                                    def _clean_subtitle_label(raw_stem: str, fallback: str) -> str:
+                                        """Avoids Errno 36 (File name too long) when subtitle URLs use long opaque tokens."""
+                                        cleaned = re.sub(r'[\\/:*?"<>|]+', '_', (raw_stem or "")).strip(" ._")
+                                        if not cleaned or len(cleaned) > 32 or re.fullmatch(r'[A-Za-z0-9_-]{24,}', cleaned):
+                                            return fallback
+                                        return cleaned
 
                                     def _fetch_sub_bytes(enc_url: str, hdrs: dict, cks: dict, timeout_sec: int = 12) -> Optional[bytes]:
                                         data = None
@@ -2007,7 +2071,7 @@ class DownloadManager:
                                         sp = urlparse(raw_u)
                                         safe_p = quote(unquote(sp.path), safe="/:@!$&'()*+,;=-._~")
                                         enc_u = urlunparse(sp._replace(path=safe_p))
-                                        ref_u = (req.custom_referer.strip() if req.custom_referer and req.custom_referer.strip() else "") or _origin_from_url(job.url) or job.url
+                                        ref_u = (req.custom_referer.strip() if req.custom_referer and req.custom_referer.strip() else "") or _origin_from_url(enc_u) or _origin_from_url(job.url) or job.url
                                         hdrs = {
                                             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
                                             "Referer": ref_u,
@@ -2025,8 +2089,9 @@ class DownloadManager:
                                             try:
                                                 sp, enc_u, hdrs, cks = _build_sub_req(cand_url)
                                                 data = _fetch_sub_bytes(enc_u, hdrs, cks, timeout_sec=5)
-                                                if data and _is_valid_subtitle_bytes(data):
-                                                    return (sp, data)
+                                                vtt_data = _normalize_to_webvtt(data) if data else None
+                                                if vtt_data:
+                                                    return (sp, vtt_data)
                                             except Exception:
                                                 pass
                                             return None
@@ -2038,36 +2103,41 @@ class DownloadManager:
 
                                         found = await asyncio.to_thread(_probe_all)
                                         if found:
-                                            sub_parsed, sub_bytes = found
-                                            sub_ext = Path(sub_parsed.path).suffix.lower()
-                                            if sub_ext not in (".vtt", ".srt"):
-                                                sub_ext = ".vtt"
-                                            raw_stem = unquote(Path(sub_parsed.path).stem)
-                                            stem_label = re.sub(r'[\\/:*?"<>|]+', '_', raw_stem).strip() or "English"
-                                            target_sub_file = fp.parent / f"{fp.stem}.{stem_label}{sub_ext}"
+                                            sub_parsed, vtt_bytes = found
+                                            stem_label = _clean_subtitle_label(unquote(Path(sub_parsed.path).stem), "English")
+                                            target_sub_file = fp.parent / f"{fp.stem}.{stem_label}.vtt"
                                             with open(target_sub_file, "wb") as sf:
-                                                sf.write(sub_bytes)
+                                                sf.write(vtt_bytes)
                                             await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Auto-detected companion subtitle: {target_sub_file.name}")
                                     else:
                                         for sub_idx, sub_item in enumerate(effective_sub_urls):
                                             try:
                                                 sub_url = str(sub_item).strip()
                                                 sub_parsed, encoded_sub_url, sub_headers, sub_cookies = _build_sub_req(sub_url)
-                                                sub_ext = Path(sub_parsed.path).suffix.lower()
-                                                if not sub_ext or sub_ext not in ['.vtt', '.srt']:
-                                                    sub_ext = '.vtt'
-                                                raw_stem = unquote(Path(sub_parsed.path).stem)
-                                                stem_label = re.sub(r'[\\/:*?"<>|]+', '_', raw_stem).strip() or f"track_{sub_idx + 1}"
-                                                target_sub_file = fp.parent / f"{fp.stem}.{stem_label}{sub_ext}"
                                                 sub_bytes = await asyncio.to_thread(_fetch_sub_bytes, encoded_sub_url, sub_headers, sub_cookies)
+                                                catalog_label = None
 
-                                                if sub_bytes and len(sub_bytes) > 20:
-                                                    if not _is_valid_subtitle_bytes(sub_bytes):
-                                                        await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] External subtitle skipped: server did not return valid VTT/SRT content")
-                                                    else:
-                                                        with open(target_sub_file, "wb") as sf:
-                                                            sf.write(sub_bytes)
-                                                        await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Saved companion subtitle: {target_sub_file.name}")
+                                                # If the URL returned a JSON subtitle catalog (e.g. /wyzie?id=...), resolve the English track
+                                                if sub_bytes:
+                                                    resolved_cat = _resolve_subtitle_catalog_json(sub_bytes, encoded_sub_url)
+                                                    if resolved_cat:
+                                                        cat_url, catalog_label = resolved_cat
+                                                        sub_parsed, encoded_sub_url, sub_headers, sub_cookies = _build_sub_req(cat_url)
+                                                        sub_bytes = await asyncio.to_thread(_fetch_sub_bytes, encoded_sub_url, sub_headers, sub_cookies)
+
+                                                vtt_bytes = _normalize_to_webvtt(sub_bytes) if sub_bytes else None
+                                                if not vtt_bytes:
+                                                    await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] External subtitle skipped: server did not return valid VTT/SRT content")
+                                                else:
+                                                    fallback_lbl = catalog_label or ("English" if sub_idx == 0 else f"track_{sub_idx + 1}")
+                                                    stem_label = _clean_subtitle_label(
+                                                        catalog_label or unquote(Path(sub_parsed.path).stem),
+                                                        fallback_lbl,
+                                                    )
+                                                    target_sub_file = fp.parent / f"{fp.stem}.{stem_label}.vtt"
+                                                    with open(target_sub_file, "wb") as sf:
+                                                        sf.write(vtt_bytes)
+                                                    await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Saved companion subtitle: {target_sub_file.name}")
                                             except Exception as sub_err:
                                                 await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] External subtitle download skipped: {sub_err}")
 
