@@ -1049,11 +1049,58 @@ class DownloadManager:
         self.max_recent_logs: int = 400
         self.worker_tasks: List[asyncio.Task] = []
         self._running = False
+        self._startup_notices: List[str] = []
+
+    @staticmethod
+    def _fsync_dir(directory: Path):
+        """Flushes directory metadata on POSIX filesystems so atomic renames survive power loss."""
+        if os.name != "posix":
+            return
+        try:
+            dir_fd = os.open(str(directory), os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            pass
+
+    @classmethod
+    def _atomic_write_json(cls, target: Path, payload_text: str, backup: Optional[Path] = None):
+        """
+        Crash-safe atomic write:
+        1. If target exists and contains valid JSON, preserve it in `backup` with fsync.
+        2. Write new payload to `.tmp`, flush + fsync file data to disk.
+        3. Atomically replace `target` and fsync the parent directory.
+        """
+        target.parent.mkdir(parents=True, exist_ok=True)
+
+        if backup is not None and target.exists() and target.stat().st_size > 0:
+            try:
+                existing_raw = target.read_bytes()
+                if existing_raw and b"\x00" not in existing_raw:
+                    # Only promote existing file to backup if it parses as valid JSON
+                    json.loads(existing_raw.decode("utf-8"))
+                    bak_tmp = backup.with_name(backup.name + ".tmp")
+                    with open(bak_tmp, "wb") as bf:
+                        bf.write(existing_raw)
+                        bf.flush()
+                        os.fsync(bf.fileno())
+                    os.replace(bak_tmp, backup)
+            except Exception:
+                pass
+
+        temp_file = target.with_name(target.name + ".tmp")
+        with open(temp_file, "w", encoding="utf-8") as f:
+            f.write(payload_text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp_file, target)
+        cls._fsync_dir(target.parent)
 
     def _save_queue(self):
-        """Persists all job metadata and request parameters to disk atomically."""
+        """Persists all job metadata and request parameters to disk crash-safely."""
         try:
-            QUEUE_FILE.parent.mkdir(parents=True, exist_ok=True)
             jobs_data = []
             for j in list(self.jobs.values()):
                 req = getattr(j, "_request", None)
@@ -1061,58 +1108,88 @@ class DownloadManager:
                     j.request_params = req.model_dump()
                 jobs_data.append(j.model_dump())
 
-            temp_file = QUEUE_FILE.with_suffix(".tmp")
-            with open(temp_file, "w", encoding="utf-8") as f:
-                json.dump(jobs_data, f, indent=2)
-            os.replace(temp_file, QUEUE_FILE)
+            payload_text = json.dumps(jobs_data, indent=2)
+            backup_file = QUEUE_FILE.with_name(QUEUE_FILE.name + ".bak")
+            self._atomic_write_json(QUEUE_FILE, payload_text, backup=backup_file)
         except Exception:
             pass
 
     def _load_queue(self):
-        """Recovers stored jobs upon startup, gracefully marking unfinished jobs as paused."""
-        if not QUEUE_FILE.exists() or QUEUE_FILE.stat().st_size == 0:
+        """Recovers stored jobs upon startup, falling back to queue.json.bak if power loss corrupted queue.json."""
+        backup_file = QUEUE_FILE.with_name(QUEUE_FILE.name + ".bak")
+        candidates = [QUEUE_FILE, backup_file]
+
+        data = None
+        loaded_from: Optional[Path] = None
+        primary_corrupted = False
+
+        for idx, candidate in enumerate(candidates):
+            if not candidate.exists() or candidate.stat().st_size == 0:
+                continue
+            try:
+                raw_bytes = candidate.read_bytes()
+                if not raw_bytes or raw_bytes.strip(b"\x00 \t\r\n") == b"":
+                    raise ValueError("File is empty or NUL-filled (likely sudden power loss)")
+                parsed = json.loads(raw_bytes.decode("utf-8"))
+                if not isinstance(parsed, list):
+                    raise ValueError("Queue file root is not a JSON list")
+                data = parsed
+                loaded_from = candidate
+                break
+            except Exception as exc:
+                if idx == 0:
+                    primary_corrupted = True
+                    self._startup_notices.append(
+                        f"[System] Warning: {candidate.name} was corrupted ({exc}); checking backup..."
+                    )
+
+        if data is None:
+            if primary_corrupted:
+                self._startup_notices.append(
+                    "[System] No valid queue backup found. Any unfinished .part files in your downloads folder can still be resumed by re-adding the stream with the same Custom Title and Subfolder."
+                )
             return
-        try:
-            with open(QUEUE_FILE, "r", encoding="utf-8", errors="ignore") as f:
-                data = json.load(f)
 
-            recovered_count = 0
-            for item in data:
-                try:
-                    job = JobInfo(**item)
-                    if job.request_params:
-                        try:
-                            req = DownloadRequest(**job.request_params)
-                            setattr(job, "_request", req)
-                        except Exception:
-                            setattr(job, "_request", DownloadRequest(urls=[job.url]))
-                    else:
+        if loaded_from == backup_file:
+            self._startup_notices.append(
+                f"[System] Recovered {len(data)} job(s) from {backup_file.name} after power-loss corruption of {QUEUE_FILE.name}."
+            )
+
+        recovered_count = 0
+        for item in data:
+            try:
+                job = JobInfo(**item)
+                if job.request_params:
+                    try:
+                        req = DownloadRequest(**job.request_params)
+                        setattr(job, "_request", req)
+                    except Exception:
                         setattr(job, "_request", DownloadRequest(urls=[job.url]))
+                else:
+                    setattr(job, "_request", DownloadRequest(urls=[job.url]))
 
-                    if not job.relative_path and job.filepath:
-                        job.relative_path = _compute_relative_path(job.filepath)
+                if not job.relative_path and job.filepath:
+                    job.relative_path = _compute_relative_path(job.filepath)
 
-                    # If server stopped mid-download or queued, preserve state as paused
-                    if job.status in ("downloading", "merging", "queued"):
-                        job.status = "paused"
-                        job.speed = "--"
-                        job.eta = "Paused (Recovered)"
-                        recovered_count += 1
+                # If server stopped mid-download or queued, preserve state as paused
+                if job.status in ("downloading", "merging", "queued"):
+                    job.status = "paused"
+                    job.speed = "--"
+                    job.eta = "Paused (Recovered)"
+                    recovered_count += 1
 
-                        if job.filepath:
-                            p_file = Path(job.filepath + ".part")
-                            if p_file.exists() and p_file.stat().st_size > 1024 * 512:
-                                job.can_preview = True
-                                job.part_filepath = job.relative_path or p_file.name
+                    if job.filepath:
+                        p_file = Path(job.filepath + ".part")
+                        if p_file.exists() and p_file.stat().st_size > 1024 * 512:
+                            job.can_preview = True
+                            job.part_filepath = job.relative_path or p_file.name
 
-                    self.jobs[job.id] = job
-                except Exception:
-                    continue
+                self.jobs[job.id] = job
+            except Exception:
+                continue
 
-            if recovered_count > 0:
-                self._save_queue()
-        except Exception:
-            pass
+        if recovered_count > 0 or loaded_from == backup_file:
+            self._save_queue()
 
     async def start(self):
         if self._running:
@@ -1122,6 +1199,9 @@ class DownloadManager:
         for i in range(MAX_CONCURRENT):
             task = asyncio.create_task(self._worker(f"worker-{i+1}"))
             self.worker_tasks.append(task)
+        for notice in self._startup_notices:
+            await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] {notice}")
+        self._startup_notices.clear()
         await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [System] Viddor core engine initialized. {len(self.jobs)} jobs loaded from persistent queue.")
         await self.broadcast_status()
 
@@ -1625,6 +1705,9 @@ class DownloadManager:
                     self.active_processes[job_id] = proc
 
                     last_broadcast_time = datetime.now().timestamp()
+                    last_persist_time = last_broadcast_time
+                    last_persisted_progress = job.progress
+                    last_persisted_filepath = job.filepath
                     consec_frag_auth_errors = 0
                     last_prog_seen = job.progress
 
@@ -1745,6 +1828,16 @@ class DownloadManager:
                         if now - last_broadcast_time > 0.4:
                             last_broadcast_time = now
                             await self.broadcast_status()
+
+                        # Periodically persist queue progress to disk (crash-safe) during long downloads
+                        if now - last_persist_time >= 15.0 and (
+                            job.progress != last_persisted_progress
+                            or job.filepath != last_persisted_filepath
+                        ):
+                            last_persist_time = now
+                            last_persisted_progress = job.progress
+                            last_persisted_filepath = job.filepath
+                            self._save_queue()
 
                     await proc.wait()
                     return_code = proc.returncode

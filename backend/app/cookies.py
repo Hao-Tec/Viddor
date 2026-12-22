@@ -178,7 +178,18 @@ def save_cookies_text(text: str, merge: bool = True) -> CookieStatus:
     temp_cookies = COOKIES_FILE.with_suffix(".tmp")
     with open(temp_cookies, "w", encoding="utf-8") as f:
         f.write(final_text)
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(temp_cookies, COOKIES_FILE)
+    if os.name == "posix":
+        try:
+            dir_fd = os.open(str(COOKIES_FILE.parent), os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            pass
     return get_cookies_status()
 
 def delete_cookies() -> bool:
