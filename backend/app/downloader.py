@@ -1850,7 +1850,29 @@ class DownloadManager:
                             fp = Path(job.filepath)
                             if fp.exists():
                                 # 1. Download any provided external companion subtitles (.vtt/.srt) off the event loop
-                                if req.subtitle_urls:
+                                effective_sub_urls: List[str] = []
+                                for s_raw in (req.subtitle_urls or []):
+                                    s_clean = str(s_raw).strip()
+                                    if not s_clean or not (s_clean.lower().startswith("http://") or s_clean.lower().startswith("https://")):
+                                        continue
+                                    s_path_low = urlparse(s_clean).path.lower()
+                                    if re.search(r'/(thumbs?|thumbnails?|sprites?|storyboards?|previews?)/', s_path_low) or re.search(
+                                        r'(^|/)(thumbs?|thumbnails?|sprites?|storyboards?|bif|seek|preview)(?:[-_.]\w*)?\.(vtt|srt)$',
+                                        s_path_low,
+                                    ):
+                                        continue
+                                    effective_sub_urls.append(s_clean)
+
+                                # Auto-probe companion English subtitle on Goldenkite /vd/<id>/... streams when none was supplied
+                                auto_probed_subs = False
+                                if not effective_sub_urls:
+                                    vd_match = re.match(r'^(https?://[^/]+/vd/[^/]+)/', job.url.strip(), flags=re.IGNORECASE)
+                                    if vd_match:
+                                        vd_base = vd_match.group(1)
+                                        effective_sub_urls = [f"{vd_base}/subs/eng.vtt", f"{vd_base}/subs/en.vtt"]
+                                        auto_probed_subs = True
+
+                                if effective_sub_urls:
                                     def _fetch_sub_bytes(enc_url: str, hdrs: dict, cks: dict) -> Optional[bytes]:
                                         data = None
                                         try:
@@ -1872,18 +1894,10 @@ class DownloadManager:
                                                 data = s_resp.read(5 * 1024 * 1024)
                                         return data
 
-                                    for sub_idx, sub_item in enumerate(req.subtitle_urls):
+                                    for sub_idx, sub_item in enumerate(effective_sub_urls):
                                         try:
                                             sub_url = str(sub_item).strip()
-                                            if not sub_url or not (sub_url.lower().startswith("http://") or sub_url.lower().startswith("https://")):
-                                                continue
                                             sub_parsed = urlparse(sub_url)
-                                            sub_path_low = sub_parsed.path.lower()
-                                            if re.search(r'/(thumbs?|thumbnails?|sprites?|storyboards?|previews?)/', sub_path_low) or re.search(
-                                                r'(^|/)(thumbs?|thumbnails?|sprites?|storyboards?|bif|seek|preview)(?:[-_.]\w*)?\.(vtt|srt)$',
-                                                sub_path_low,
-                                            ):
-                                                continue
                                             safe_path = quote(unquote(sub_parsed.path), safe="/:@!$&'()*+,;=-._~")
                                             encoded_sub_url = urlunparse(sub_parsed._replace(path=safe_path))
 
@@ -1913,6 +1927,9 @@ class DownloadManager:
                                                     with open(target_sub_file, "wb") as sf:
                                                         sf.write(sub_bytes)
                                                     await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Saved companion subtitle: {target_sub_file.name}")
+                                                    # If we auto-probed candidates and found eng.vtt, don't duplicate with en.vtt
+                                                    if auto_probed_subs:
+                                                        break
                                         except Exception as sub_err:
                                             await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] External subtitle download skipped: {sub_err}")
 

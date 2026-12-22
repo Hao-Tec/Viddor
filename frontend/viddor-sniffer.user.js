@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Viddor Universal Media Sniffer
 // @namespace    https://github.com/Hao-Tec/Viddor
-// @version      1.3.7
+// @version      1.3.8
 // @description  Automatically detects video streams (.m3u8, .mp4, .mkv) and subtitles (.vtt, .srt) across all streaming sites and nested iframes, sending them to Viddor with 1 click.
 // @author       Viddor
 // @match        *://*/*
@@ -177,6 +177,19 @@
   // ----------------------------------------------------
   function scanDOM() {
     try {
+      // Catch media and subtitle URLs from Resource Timing API (even if fetched before hook ran)
+      if (window.performance && typeof performance.getEntriesByType === 'function') {
+        const resEntries = performance.getEntriesByType('resource');
+        for (let i = 0; i < resEntries.length; i++) {
+          const entryName = resEntries[i] && resEntries[i].name;
+          if (entryName && /^https?:\/\//i.test(entryName)) {
+            if (/\.(vtt|srt)(\?|$)/i.test(entryName) || /\.(m3u8|mpd|mp4|mkv|webm)(\?|$)/i.test(entryName)) {
+              checkUrlForMedia(entryName, isTop ? window.location.href : document.referrer || window.location.href);
+            }
+          }
+        }
+      }
+
       // Find subtitles <track> (ignore empty data:text/vtt or blob: placeholders)
       const tracks = document.querySelectorAll('track[src]');
       tracks.forEach(t => {
