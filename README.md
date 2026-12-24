@@ -77,10 +77,10 @@ Download or clone this repository, make sure Docker Desktop is running, and doub
 | Frustration on Normal Sites & Tools | How Viddor Handles It |
 | :--- | :--- |
 | **Pop-up ads, fake buttons & redirects to adult sites** | Zero ads, zero trackers, zero third-party download websites — runs 100% locally |
-| **No download button on embedded video players** | 1-click **Browser Grabber** userscript (`v1.3.6`) finds the real video and subtitle links inside embedded players automatically |
-| **Downloads stop, fail, or crawl at slow speeds** | Multi-connection **Turbo Mode** (`aria2c`), automatic retries, and resume support if your PC or Docker restarts |
+| **No download button on embedded video players** | 1-click **Browser Grabber** userscript (`v1.4.0`) and bookmarklet (`v3.1`) find hidden video and subtitle links inside embedded players automatically |
+| **Downloads stop, fail, or power cuts wipe your queue** | Multi-connection **Turbo Mode** (`aria2c`), automatic retries, 15s progress checkpoints, and crash-safe `fsync` + `queue.json.bak` auto-recovery |
 | **File downloads, but plays with no sound or a black screen** | Automatically fixes tricky formats, picks **English audio first**, converts audio/video for browsers, and includes a 1-click **Repair for Web** button |
-| **Subtitles missing or hard to find** | Automatically grabs real `.vtt`/`.srt` subtitles (and skips fake thumbnail files like `thumbs.vtt`) |
+| **Subtitles missing, wrong format, or out of sync** | Auto-detects `.vtt`/`.srt`, extensionless `text/plain` streams, and JSON subtitle catalogs (Wyzie/Vidcore/Vidfast), converts SRT → WebVTT, skips fake `thumbs.vtt`, and includes a live **Subtitle Sync** bar (`Line Starts Now`, `Auto-Sync`, and permanent **Save to File**) |
 | **Logging into one site wipes your other logins** | Built-in **Cookie Vault** merges logins safely across 20+ sites (YouTube, Bilibili, Instagram, course portals, and more) |
 | **Having to wait for a huge movie to finish** | Built-in web player lets you **watch while downloading**, on desktop or your phone over home Wi-Fi |
 
@@ -106,16 +106,18 @@ Download or clone this repository, make sure Docker Desktop is running, and doub
 
 ### Downloading & Saving
 - **1,000+ sites supported** (YouTube, Bilibili, TikTok, Instagram, Vimeo, educational course sites, and direct `.m3u8`/`.mp4`/`.mkv` links).
-- **1-Click Browser Grabber (`viddor-sniffer.user.js` v1.3.6)**: Install via Tampermonkey or Violentmonkey (or use the zero-extension bookmarklet) to grab videos and subtitles right off pages that hide their video links inside embedded players.
+- **1-Click Browser Grabber (`viddor-sniffer.user.js` v1.4.0)**: Install via Tampermonkey or Violentmonkey (or use the zero-extension bookmarklet) to grab videos, `.vtt`/`.srt` files, extensionless `text/plain` subtitles, and JSON subtitle catalogs (`/wyzie?id=...`) right off pages that hide their links inside embedded players.
 - **Fast Turbo Downloads & Torrents**: 16-connection acceleration for direct files plus built-in support for `magnet:` torrent links.
 - **Preview Before Downloading**: Click **Inspect** to check the title, duration, and available quality options before starting.
 - **Batch Mode & Playlist Control**: Paste multiple links at once; full playlists only download when you explicitly check the box.
 - **Clip Trimmer**: Save only a specific moment (`HH:MM:SS`–`HH:MM:SS`) without downloading a whole multi-hour video.
-- **Clean Subtitles & Audio**: Optional SponsorBlock ad/intro skipping, embedded chapters, companion `.vtt`/`.srt` captions, and automatic English audio priority.
-- **Multi-Site Cookie Vault**: Paste or upload exported cookies to download from your logged-in accounts without wiping older site sessions.
+- **Clean Subtitles & Audio**: Optional SponsorBlock ad/intro skipping, embedded chapters, smart companion subtitle detection (`.vtt`/`.srt`, extensionless `text/plain`, Wyzie/JSON catalogs, automatic SRT → WebVTT conversion, parallel `/vd/<id>/subs/` probing), and automatic English audio priority.
+- **Multi-Site Cookie Vault**: Paste or upload exported cookies to download from your logged-in accounts without wiping older site sessions (stored with crash-safe `fsync` writes).
 
 ### Watching, Organizing & Repairing
 - **Built-In Player**: Watch in any desktop or mobile browser with captions, speed control, picture-in-picture, theater mode, keyboard shortcuts, and live playback of in-progress downloads.
+- **Smart Subtitle Sync Engine**: Fix early or late captions live inside the player using **`-2s` / `-0.5s` / `+0.5s` / `+2s`** (or **`G` / `H`**, **`[` / `]`**), 1-click **`Line Starts Now`** anchoring, FFmpeg **`Auto-Sync`** audio-onset scanning, and **`Save to File`** to permanently rewrite the `.vtt` file on disk.
+- **Crash-Safe Queue Recovery**: Active transfers checkpoint every 15 seconds using `fsync` writes and a rolling `queue.json.bak` backup so sudden power loss never wipes your queue.
 - **1-Click Repair for Web**: Fixes disguised streaming headers, adds instant seeking (`+faststart`), puts English audio first, and converts stubborn H.265/HEVC or AC3 files so they actually play.
 - **Instant Pause & Cancel**: Frees up your internet immediately and saves progress so you can resume later.
 - **Action-Frame Thumbnail Picker**: Click the camera button to jump past black intros to a crisp preview frame.
@@ -150,7 +152,7 @@ uvicorn backend.app.main:app --host 0.0.0.0 --port 8080 --reload
 | `HOST` | `0.0.0.0` | `0.0.0.0` | Network interface address |
 | `MAX_CONCURRENT` | `3` | `3` | Maximum simultaneous downloads |
 | `DOWNLOAD_DIR` | `/downloads` | `./downloads` | Where downloaded media is saved |
-| `DATA_DIR` | `/app/data` | `./data` | Where `queue.json` and `cookies.txt` live |
+| `DATA_DIR` | `/app/data` | `./data` | Where `queue.json`, `queue.json.bak`, and `cookies.txt` live |
 
 ---
 
@@ -227,6 +229,9 @@ Viddor/
 | `GET` | `/api/categories` | List collection categories discovered across subfolders |
 | `GET` / `HEAD` | `/api/files/stream/{path}` | HTTP 206 byte-range stream (supports live `.part` files) |
 | `GET` | `/api/files/download/{path}` | Direct file download |
+| `GET` | `/api/files/subtitle` | Locate companion `.vtt` subtitle URL (with cache-busting timestamp) |
+| `POST` | `/api/files/subtitle/shift` | Permanently shift all WebVTT cue timestamps atomically by `offset_seconds` |
+| `POST` | `/api/files/subtitle/autosync` | Analyze audio speech onsets with FFmpeg to suggest a subtitle timing offset |
 | `POST` | `/api/files/repair` | Strip disguised headers, fix codecs/audio priority, and apply `+faststart` |
 | `DELETE` | `/api/files` | Delete a file with stem-matched companion thumbnails and subtitles |
 | `GET` | `/api/cookies` | Inspect cookie vault status, domain counts, and detected platforms |

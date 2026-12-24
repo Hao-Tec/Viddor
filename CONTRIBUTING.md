@@ -23,7 +23,7 @@ uvicorn backend.app.main:app --host 0.0.0.0 --port 8080 --reload
 
 - **Offline / Zero-CDN UI**: Do not add external CDN scripts, stylesheets, or font requests to `frontend/`. Keep frontend dependencies bundled inside `frontend/vendor/`.
 - **Minimal, targeted changes**: Keep PRs focused on one logical fix or feature.
-- **No sensitive data**: Never commit `data/cookies.txt`, `data/queue.json`, or files from `downloads/`.
+- **No sensitive data**: Never commit `data/cookies.txt`, `data/queue.json`, `data/queue.json.bak`, or files from `downloads/`.
 - **Userscript updates**: When modifying `frontend/viddor-sniffer.user.js`, bump the `@version` header so Tampermonkey/Violentmonkey detects the update.
 - **Cache busting**: When modifying `frontend/css/styles.css` or `frontend/js/*.js`, bump the corresponding `?v=` query parameter in `frontend/index.html`.
 
