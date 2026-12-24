@@ -116,7 +116,7 @@ Download or clone this repository, make sure Docker Desktop is running, and doub
 
 ### Watching, Organizing & Repairing
 - **Built-In Player**: Watch in any desktop or mobile browser with captions, speed control, picture-in-picture, theater mode, keyboard shortcuts, and live playback of in-progress downloads.
-- **Smart Subtitle Sync Engine**: Fix early or late captions live inside the player using **`-2s` / `-0.5s` / `+0.5s` / `+2s`** (or **`G` / `H`**, **`[` / `]`**), 1-click **`Start Sub Here`** (starts the entire subtitle file from Line #1 at the current playback time), FFmpeg **`Auto-Sync`** audio-onset scanning, and **`Save to File`** to permanently rewrite the `.vtt` file on disk.
+- **Smart Subtitle Sync Engine**: Fix early, late, or drifting captions live inside the player using **`-2s` / `-0.5s` / `+0.5s` / `+2s`** (or **`G` / `H`**, **`[` / `]`**), 1-click **`Start Sub Here`** (starts the entire subtitle file from Line #1 at the current playback time), **FPS Speed Sync** (`25 ↔ 23.976 fps`, `24 ↔ 23.976 fps`), FFmpeg **`Auto-Sync`** audio-onset scanning, and **`Save to File`** to permanently rewrite the `.vtt` file on disk.
 - **Crash-Safe Queue Recovery**: Active transfers checkpoint every 15 seconds using `fsync` writes and a rolling `queue.json.bak` backup so sudden power loss never wipes your queue.
 - **1-Click Repair for Web**: Fixes disguised streaming headers, adds instant seeking (`+faststart`), puts English audio first, and converts stubborn H.265/HEVC or AC3 files so they actually play.
 - **Instant Pause & Cancel**: Frees up your internet immediately and saves progress so you can resume later.
@@ -230,7 +230,7 @@ Viddor/
 | `GET` / `HEAD` | `/api/files/stream/{path}` | HTTP 206 byte-range stream (supports live `.part` files) |
 | `GET` | `/api/files/download/{path}` | Direct file download |
 | `GET` | `/api/files/subtitle` | Locate companion `.vtt` subtitle URL (with cache-busting timestamp) |
-| `POST` | `/api/files/subtitle/shift` | Permanently shift all WebVTT cue timestamps atomically by `offset_seconds` |
+| `POST` | `/api/files/subtitle/shift` | Permanently shift and/or FPS-scale WebVTT cue timestamps atomically |
 | `POST` | `/api/files/subtitle/autosync` | Analyze audio speech onsets with FFmpeg to suggest a subtitle timing offset |
 | `POST` | `/api/files/repair` | Strip disguised headers, fix codecs/audio priority, and apply `+faststart` |
 | `DELETE` | `/api/files` | Delete a file with stem-matched companion thumbnails and subtitles |

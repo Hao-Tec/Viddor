@@ -250,10 +250,16 @@ def _seconds_to_vtt_ts(sec: float) -> str:
     s, ms = divmod(rem, 1000)
     return f"{h:02d}:{m:02d}:{s:02d}.{ms:03d}"
 
-def shift_webvtt_subtitles(sub_path: Path, offset_seconds: float) -> dict:
+def shift_webvtt_subtitles(
+    sub_path: Path,
+    offset_seconds: float = 0.0,
+    speed_factor: float = 1.0,
+    anchor_seconds: float = 0.0,
+) -> dict:
     """
-    Permanently shifts every WebVTT cue timestamp by `offset_seconds`
-    (positive delays subtitles later; negative pulls them earlier).
+    Permanently shifts and/or speed-scales every WebVTT cue timestamp:
+      new_t = anchor_seconds + (t - anchor_seconds) * speed_factor + offset_seconds
+    (e.g., speed_factor=1.04270833 converts 25fps PAL subtitles to 23.976fps).
     Writes atomically with fsync so sudden power loss cannot corrupt the file.
     """
     raw_text = sub_path.read_text(encoding="utf-8", errors="replace").lstrip("\ufeff")
@@ -268,9 +274,9 @@ def shift_webvtt_subtitles(sub_path: Path, offset_seconds: float) -> dict:
         if m:
             start_s = _vtt_ts_to_seconds(m.group(1))
             end_s = _vtt_ts_to_seconds(m.group(3))
-            dur = max(0.05, end_s - start_s)
-            new_start = max(0.0, start_s + offset_seconds)
-            new_end = max(new_start + min(dur, 0.25), end_s + offset_seconds)
+            dur = max(0.05, (end_s - start_s) * speed_factor)
+            new_start = max(0.0, anchor_seconds + (start_s - anchor_seconds) * speed_factor + offset_seconds)
+            new_end = max(new_start + min(dur, 0.25), anchor_seconds + (end_s - anchor_seconds) * speed_factor + offset_seconds)
             if first_before is None:
                 first_before = round(start_s, 3)
                 first_after = round(new_start, 3)
@@ -305,6 +311,8 @@ def shift_webvtt_subtitles(sub_path: Path, offset_seconds: float) -> dict:
     return {
         "shifted_cues": shifted_cues,
         "offset_seconds": round(float(offset_seconds), 3),
+        "speed_factor": round(float(speed_factor), 6),
+        "anchor_seconds": round(float(anchor_seconds), 3),
         "first_cue_before": first_before,
         "first_cue_after": first_after,
     }

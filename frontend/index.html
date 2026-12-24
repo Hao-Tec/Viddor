@@ -730,7 +730,14 @@
           <span id="player-sub-offset-readout" class="min-w-[3.4rem] text-center font-mono font-semibold text-slate-800 dark:text-white px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800">0.0s</span>
           <button type="button" onclick="nudgeSubtitleOffset(0.5)" class="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 font-mono text-slate-700 dark:text-slate-200 transition" title="Delay subtitles 0.5s later (H or ])">+0.5s</button>
           <button type="button" onclick="nudgeSubtitleOffset(2)" class="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 font-mono text-slate-700 dark:text-slate-200 transition" title="Delay subtitles 2s later">+2s</button>
-          <button type="button" onclick="resetSubtitleOffset()" class="px-1.5 py-0.5 rounded text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white transition" title="Reset live offset to 0.0s">Reset</button>
+          <button type="button" onclick="resetSubtitleOffset()" class="px-1.5 py-0.5 rounded text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white transition" title="Reset live offset and FPS speed">Reset</button>
+          <select id="player-sub-speed-select" onchange="setSubtitleSpeedFactor(this.value)" class="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-mono text-[10px] focus:outline-none focus:border-emerald-500" title="Fix subtitle drift caused by PAL (25fps) vs Film (23.976fps / 24fps) mismatch">
+            <option value="1">FPS: Normal (1.0x)</option>
+            <option value="1.04270833">25 → 23.976 fps (Slower)</option>
+            <option value="0.95904096">23.976 → 25 fps (Faster)</option>
+            <option value="1.001">24 → 23.976 fps (+0.1%)</option>
+            <option value="0.999001">23.976 → 24 fps (-0.1%)</option>
+          </select>
         </div>
         <div class="flex flex-wrap items-center gap-1.5 ml-auto">
           <button type="button" onclick="anchorSubtitleLineNow()" class="px-2 py-1 rounded bg-white dark:bg-slate-800 border border-emerald-400/70 dark:border-emerald-700 hover:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-medium flex items-center gap-1 transition whitespace-nowrap" title="Start the entire subtitle file (Line #1) at the current playback time, shifting all remaining lines accordingly">
@@ -1105,7 +1112,7 @@
   <script src="/js/app.js?v=3.1"></script>
   <script src="/js/terminal.js?v=2.7"></script>
   <script src="/js/queue.js?v=2.12"></script>
-  <script src="/js/library.js?v=2.13"></script>
+  <script src="/js/library.js?v=2.14"></script>
   <script src="/js/storage.js?v=2.7"></script>
   <script>
     if (window.lucide) lucide.createIcons();

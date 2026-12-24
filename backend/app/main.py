@@ -947,11 +947,20 @@ async def get_file_subtitle(path: str):
 
 
 @app.post("/api/files/subtitle/shift")
-async def shift_file_subtitle(path: str, offset_seconds: float):
+async def shift_file_subtitle(
+    path: str,
+    offset_seconds: float = 0.0,
+    speed_factor: float = 1.0,
+    anchor_seconds: float = 0.0,
+):
     if not (-600.0 <= offset_seconds <= 600.0):
         raise HTTPException(status_code=400, detail="Offset must be between -600 and +600 seconds.")
-    if abs(offset_seconds) < 0.01:
-        raise HTTPException(status_code=400, detail="Offset is already zero.")
+    if not (0.8 <= speed_factor <= 1.25):
+        raise HTTPException(status_code=400, detail="Speed factor must be between 0.8 and 1.25.")
+    if not (0.0 <= anchor_seconds <= 86400.0):
+        raise HTTPException(status_code=400, detail="Anchor must be between 0 and 86400 seconds.")
+    if abs(offset_seconds) < 0.01 and abs(speed_factor - 1.0) < 0.0001:
+        raise HTTPException(status_code=400, detail="No timing or speed change specified.")
 
     target = _resolve_download_target(path, allow_part_fallback=False)
     sub_path = await asyncio.to_thread(find_existing_web_subtitles, target)
@@ -959,7 +968,9 @@ async def shift_file_subtitle(path: str, offset_seconds: float):
         raise HTTPException(status_code=404, detail="No companion WebVTT subtitle file found for this video.")
 
     try:
-        result = await asyncio.to_thread(shift_webvtt_subtitles, sub_path, offset_seconds)
+        result = await asyncio.to_thread(
+            shift_webvtt_subtitles, sub_path, offset_seconds, speed_factor, anchor_seconds
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 

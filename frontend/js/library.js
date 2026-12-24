@@ -469,6 +469,7 @@ let currentPlayerTitle = null;
 let currentPlayerSubUrl = null;
 let playerSubtitlesActive = true;
 let playerSubOffsetSec = 0;
+let playerSubSpeedFactor = 1.0;
 let playerSubBaseCues = []; // [{ start, end }] captured once when the track loads
 
 const PLAYER_SPEED_STEPS = [1, 1.25, 1.5, 2, 0.75];
@@ -642,8 +643,10 @@ function _updateSubSyncUI() {
   const readout = document.getElementById("player-sub-offset-readout");
   const badge = document.getElementById("player-sub-sync-badge");
   const saveBtn = document.getElementById("player-sub-save-btn");
+  const speedSelect = document.getElementById("player-sub-speed-select");
   const txt = _formatSubOffset(playerSubOffsetSec);
-  const changed = Math.abs(playerSubOffsetSec) >= 0.05;
+  const speedChanged = Math.abs(playerSubSpeedFactor - 1.0) >= 0.0005;
+  const changed = Math.abs(playerSubOffsetSec) >= 0.05 || speedChanged;
 
   if (readout) {
     readout.textContent = txt;
@@ -653,7 +656,7 @@ function _updateSubSyncUI() {
   }
   if (badge) {
     if (changed) {
-      badge.textContent = txt;
+      badge.textContent = speedChanged && Math.abs(playerSubOffsetSec) < 0.05 ? `${playerSubSpeedFactor.toFixed(3)}x` : txt;
       badge.classList.remove("hidden");
     } else {
       badge.textContent = "";
@@ -662,6 +665,9 @@ function _updateSubSyncUI() {
   }
   if (saveBtn) {
     saveBtn.disabled = !changed;
+  }
+  if (speedSelect && !speedChanged) {
+    speedSelect.value = "1";
   }
 }
 
@@ -681,21 +687,34 @@ function _captureBaseCuesIfReady(video) {
   return true;
 }
 
-function _applyLiveSubOffset(offsetSec) {
+function _applyLiveSubOffset(offsetSec, speedFactor = playerSubSpeedFactor) {
   const video = document.getElementById("player-video");
   playerSubOffsetSec = Math.round(offsetSec * 10) / 10;
+  playerSubSpeedFactor = Number(speedFactor) || 1.0;
   _updateSubSyncUI();
   if (!video || !video.textTracks || !video.textTracks[0]) return;
   const tt = video.textTracks[0];
   if (!_captureBaseCuesIfReady(video)) return;
 
+  const anchor = playerSubBaseCues.length ? playerSubBaseCues[0].start : 0;
   for (let i = 0; i < tt.cues.length; i++) {
     const base = playerSubBaseCues[i];
-    const dur = Math.max(0.1, base.end - base.start);
-    const ns = Math.max(0, base.start + playerSubOffsetSec);
-    const ne = Math.max(ns + Math.min(dur, 0.25), base.end + playerSubOffsetSec);
+    const dur = Math.max(0.1, (base.end - base.start) * playerSubSpeedFactor);
+    const ns = Math.max(0, anchor + (base.start - anchor) * playerSubSpeedFactor + playerSubOffsetSec);
+    const ne = Math.max(ns + Math.min(dur, 0.25), anchor + (base.end - anchor) * playerSubSpeedFactor + playerSubOffsetSec);
     tt.cues[i].startTime = ns;
     tt.cues[i].endTime = ne;
+  }
+}
+
+function setSubtitleSpeedFactor(val) {
+  const parsed = parseFloat(val);
+  const factor = isFinite(parsed) && parsed >= 0.8 && parsed <= 1.25 ? parsed : 1.0;
+  _applyLiveSubOffset(playerSubOffsetSec, factor);
+  if (Math.abs(factor - 1.0) >= 0.0005) {
+    showToast(`Subtitle FPS speed set to ${factor.toFixed(4)}x (anchored at Line #1 — click Save to File to keep)`, "info");
+  } else {
+    showToast("Subtitle FPS speed reset to Normal (1.0x)", "info");
   }
 }
 
@@ -722,8 +741,8 @@ function nudgeSubtitleOffset(deltaSec, quiet = false) {
 }
 
 function resetSubtitleOffset() {
-  _applyLiveSubOffset(0);
-  showToast("Subtitle sync reset to 0.0s", "info");
+  _applyLiveSubOffset(0, 1.0);
+  showToast("Subtitle sync and FPS speed reset to 0.0s / 1.0x", "info");
 }
 
 function anchorSubtitleLineNow() {
@@ -795,9 +814,12 @@ async function autoSyncPlayerSubtitles() {
 }
 
 async function saveSubtitleOffsetToFile() {
-  if (!currentPlayerPath || Math.abs(playerSubOffsetSec) < 0.05) return;
+  const speedChanged = Math.abs(playerSubSpeedFactor - 1.0) >= 0.0005;
+  if (!currentPlayerPath || (Math.abs(playerSubOffsetSec) < 0.05 && !speedChanged)) return;
   const decodedPath = _decodeSafe(currentPlayerPath);
   const offsetToSave = playerSubOffsetSec;
+  const speedToSave = playerSubSpeedFactor;
+  const anchorToSave = playerSubBaseCues.length ? playerSubBaseCues[0].start : 0;
   const btn = document.getElementById("player-sub-save-btn");
   const origHtml = btn ? btn.innerHTML : "";
   if (btn) {
@@ -806,7 +828,8 @@ async function saveSubtitleOffsetToFile() {
     if (window.lucide) lucide.createIcons({ root: btn });
   }
   try {
-    const res = await fetch(`/api/files/subtitle/shift?path=${encodeURIComponent(decodedPath)}&offset_seconds=${encodeURIComponent(offsetToSave)}`, {
+    const qs = `path=${encodeURIComponent(decodedPath)}&offset_seconds=${encodeURIComponent(offsetToSave)}&speed_factor=${encodeURIComponent(speedToSave)}&anchor_seconds=${encodeURIComponent(anchorToSave)}`;
+    const res = await fetch(`/api/files/subtitle/shift?${qs}`, {
       method: "POST",
     });
     const data = await _readJsonSafe(res, {});
@@ -814,11 +837,13 @@ async function saveSubtitleOffsetToFile() {
       const video = document.getElementById("player-video");
       playerSubBaseCues = [];
       playerSubOffsetSec = 0;
+      playerSubSpeedFactor = 1.0;
       _updateSubSyncUI();
       if (video && data.subtitle_url) {
         attachSubtitleTrackToPlayer(video, data.subtitle_url);
       }
-      showToast(`Saved ${_formatSubOffset(offsetToSave)} shift to subtitle file (${data.shifted_cues} lines updated)!`, "success");
+      const speedNote = Math.abs(speedToSave - 1.0) >= 0.0005 ? ` @ ${speedToSave.toFixed(4)}x` : "";
+      showToast(`Saved ${_formatSubOffset(offsetToSave)}${speedNote} to subtitle file (${data.shifted_cues} lines updated)!`, "success");
       await loadLibrary(false, true);
     } else {
       showToast(_readApiErr(data, "Could not save subtitle timing."), "error");
@@ -828,7 +853,7 @@ async function saveSubtitleOffsetToFile() {
   } finally {
     if (btn) {
       btn.innerHTML = origHtml;
-      btn.disabled = Math.abs(playerSubOffsetSec) < 0.05;
+      btn.disabled = Math.abs(playerSubOffsetSec) < 0.05 && Math.abs(playerSubSpeedFactor - 1.0) < 0.0005;
       if (window.lucide) lucide.createIcons({ root: btn });
     }
   }
@@ -844,6 +869,7 @@ function attachSubtitleTrackToPlayer(video, subUrl) {
   currentPlayerSubUrl = subUrl;
   playerSubBaseCues = [];
   playerSubOffsetSec = 0;
+  playerSubSpeedFactor = 1.0;
   _updateSubSyncUI();
 
   const track = document.createElement("track");
@@ -1069,6 +1095,7 @@ function cleanupPlayerState() {
   currentPlayerSubUrl = null;
   playerSubBaseCues = [];
   playerSubOffsetSec = 0;
+  playerSubSpeedFactor = 1.0;
   _updateSubSyncUI();
 
   if (video) {
