@@ -1042,7 +1042,10 @@ def _parse_byte_range(range_header: str, file_size: int):
     start = int(start_s)
 
     if not end_s:
-        end = file_size - 1
+        # Cap open-ended byte ranges (e.g. `bytes=0-` on a 7 GB fragmented MP4) to 16 MB per
+        # response so browsers start playing immediately and never stall waiting on a huge pipe.
+        max_window = 16 * 1024 * 1024
+        end = min(file_size - 1, start + max_window - 1)
     else:
         if not end_s.isdigit():
             return None
@@ -1128,7 +1131,7 @@ async def stream_file(file_path: str, request: Request):
                 with open(target, mode="rb") as f:
                     f.seek(start)
                     remaining = content_length
-                    chunk_size = 1024 * 512  # 512 KB chunk
+                    chunk_size = 1024 * 1024  # 1 MB chunk for high-throughput LAN/bind-mount streaming
                     while remaining > 0:
                         read_bytes = min(remaining, chunk_size)
                         data = f.read(read_bytes)

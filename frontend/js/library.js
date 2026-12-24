@@ -1390,7 +1390,7 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // Player keyboard shortcuts when video player dialog is open
+  // Player keyboard shortcuts when video player dialog is open (capture phase prevents native <video> double-toggling Space/Arrows!)
   document.addEventListener("keydown", (e) => {
     if (!playerModal || !playerModal.open) return;
     const tag = (document.activeElement?.tagName || "").toUpperCase();
@@ -1400,27 +1400,38 @@ document.addEventListener("DOMContentLoaded", () => {
 
     if (e.code === "Space" && tag !== "BUTTON" && tag !== "A") {
       e.preventDefault();
+      e.stopPropagation();
+      if (e.repeat) return;
       if (video.paused) video.play().catch(() => {});
       else video.pause();
     } else if (e.code === "ArrowLeft") {
       e.preventDefault();
+      e.stopPropagation();
       video.currentTime = Math.max(0, (video.currentTime || 0) - 5);
     } else if (e.code === "ArrowRight") {
       e.preventDefault();
+      e.stopPropagation();
       const maxDur = (isFinite(video.duration) && video.duration > 0) ? video.duration : Infinity;
       video.currentTime = Math.min(maxDur, (video.currentTime || 0) + 5);
     } else if (e.code === "KeyM") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.repeat) return;
       video.muted = !video.muted;
       showToast(video.muted ? "Muted" : "Unmuted", "info");
     } else if (e.code === "KeyC") {
       const subBtn = document.getElementById("player-sub-toggle-btn");
       if (subBtn && !subBtn.classList.contains("hidden")) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.repeat) return;
         togglePlayerSubtitles();
       }
     } else if (e.code === "KeyG" || e.key === "[") {
       const syncBtn = document.getElementById("player-sub-sync-toggle-btn");
       if (syncBtn && !syncBtn.classList.contains("hidden")) {
         e.preventDefault();
+        e.stopPropagation();
         togglePlayerSubSyncBar(true);
         nudgeSubtitleOffset(-0.5);
       }
@@ -1428,24 +1439,32 @@ document.addEventListener("DOMContentLoaded", () => {
       const syncBtn = document.getElementById("player-sub-sync-toggle-btn");
       if (syncBtn && !syncBtn.classList.contains("hidden")) {
         e.preventDefault();
+        e.stopPropagation();
         togglePlayerSubSyncBar(true);
         nudgeSubtitleOffset(0.5);
       }
     } else if (e.code === "KeyJ") {
       e.preventDefault();
+      e.stopPropagation();
       seekPlayerBy(-10);
     } else if (e.code === "KeyL") {
       e.preventDefault();
+      e.stopPropagation();
       seekPlayerBy(10);
     } else if (e.code === "KeyT") {
       e.preventDefault();
+      e.stopPropagation();
+      if (e.repeat) return;
       togglePlayerTheaterMode();
     } else if (e.code === "KeyF") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.repeat) return;
       if (document.fullscreenElement) {
         document.exitFullscreen().catch(() => {});
       } else if (video.requestFullscreen) {
         video.requestFullscreen().catch(() => {});
       }
     }
-  });
+  }, true);
 });

@@ -693,7 +693,7 @@
         </div>
       </div>
       <div class="relative bg-black flex items-center justify-center aspect-video">
-        <video id="player-video" controls controlsList="nodownload" playsinline class="w-full h-full max-h-[72dvh] focus:outline-none" preload="metadata"></video>
+        <video id="player-video" controls controlsList="nodownload" playsinline class="w-full h-full max-h-[72dvh] focus:outline-none" preload="auto"></video>
         <div id="player-loading-overlay" class="hidden pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-black/55 backdrop-blur-[1px] text-white z-[5]">
           <i data-lucide="loader-2" aria-hidden="true" class="w-8 h-8 animate-spin text-emerald-400"></i>
           <span class="mt-2 text-xs font-medium tracking-wide text-slate-200">Buffering stream...</span>
@@ -1105,7 +1105,7 @@
   <script src="/js/app.js?v=3.1"></script>
   <script src="/js/terminal.js?v=2.7"></script>
   <script src="/js/queue.js?v=2.12"></script>
-  <script src="/js/library.js?v=2.11"></script>
+  <script src="/js/library.js?v=2.12"></script>
   <script src="/js/storage.js?v=2.7"></script>
   <script>
     if (window.lucide) lucide.createIcons();
