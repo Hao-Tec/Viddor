@@ -227,6 +227,218 @@ def find_or_extract_web_subtitles(filepath: Path) -> Optional[Path]:
 
     return None
 
+_VTT_TS_RE = re.compile(r'(?:(\d+):)?(\d{2}):(\d{2})\.(\d{3})')
+_VTT_CUE_LINE_RE = re.compile(
+    r'^((?:\d+:)?\d{2}:\d{2}\.\d{3})(\s*-->\s*)((?:\d+:)?\d{2}:\d{2}\.\d{3})(.*)$'
+)
+
+def _vtt_ts_to_seconds(ts: str) -> float:
+    m = _VTT_TS_RE.fullmatch(ts.strip())
+    if not m:
+        return 0.0
+    h = int(m.group(1) or 0)
+    mi = int(m.group(2))
+    s = int(m.group(3))
+    ms = int(m.group(4))
+    return h * 3600 + mi * 60 + s + (ms / 1000.0)
+
+def _seconds_to_vtt_ts(sec: float) -> str:
+    sec = max(0.0, float(sec))
+    total_ms = int(round(sec * 1000))
+    h, rem = divmod(total_ms, 3600000)
+    m, rem = divmod(rem, 60000)
+    s, ms = divmod(rem, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d}.{ms:03d}"
+
+def shift_webvtt_subtitles(sub_path: Path, offset_seconds: float) -> dict:
+    """
+    Permanently shifts every WebVTT cue timestamp by `offset_seconds`
+    (positive delays subtitles later; negative pulls them earlier).
+    Writes atomically with fsync so sudden power loss cannot corrupt the file.
+    """
+    raw_text = sub_path.read_text(encoding="utf-8", errors="replace").lstrip("\ufeff")
+    lines = raw_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    out_lines: List[str] = []
+    shifted_cues = 0
+    first_before: Optional[float] = None
+    first_after: Optional[float] = None
+
+    for line in lines:
+        m = _VTT_CUE_LINE_RE.match(line.strip())
+        if m:
+            start_s = _vtt_ts_to_seconds(m.group(1))
+            end_s = _vtt_ts_to_seconds(m.group(3))
+            dur = max(0.05, end_s - start_s)
+            new_start = max(0.0, start_s + offset_seconds)
+            new_end = max(new_start + min(dur, 0.25), end_s + offset_seconds)
+            if first_before is None:
+                first_before = round(start_s, 3)
+                first_after = round(new_start, 3)
+            out_lines.append(f"{_seconds_to_vtt_ts(new_start)}{m.group(2)}{_seconds_to_vtt_ts(new_end)}{m.group(4)}")
+            shifted_cues += 1
+        else:
+            out_lines.append(line)
+
+    if shifted_cues == 0:
+        raise ValueError("No valid WebVTT subtitle cues found to shift.")
+
+    if not out_lines or not out_lines[0].strip().upper().startswith("WEBVTT"):
+        out_lines.insert(0, "")
+        out_lines.insert(0, "WEBVTT")
+
+    tmp_path = sub_path.with_name(sub_path.name + ".tmp")
+    with open(tmp_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(out_lines))
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp_path, sub_path)
+    if os.name == "posix":
+        try:
+            dir_fd = os.open(str(sub_path.parent), os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            pass
+
+    return {
+        "shifted_cues": shifted_cues,
+        "offset_seconds": round(float(offset_seconds), 3),
+        "first_cue_before": first_before,
+        "first_cue_after": first_after,
+    }
+
+def _extract_first_dialogue_cues(sub_path: Path, limit: int = 8) -> List[tuple]:
+    """Extracts the first spoken dialogue cues (skipping pure [SFX]/♪/music annotations)."""
+    raw_text = sub_path.read_text(encoding="utf-8", errors="replace").lstrip("\ufeff")
+    blocks = re.split(r'\r?\n\s*\r?\n', raw_text.replace("\r\n", "\n"))
+    cues: List[tuple] = []
+    for block in blocks:
+        lines = [ln.strip() for ln in block.split("\n") if ln.strip()]
+        if not lines:
+            continue
+        ts_idx = next((i for i, ln in enumerate(lines) if _VTT_CUE_LINE_RE.match(ln)), -1)
+        if ts_idx == -1:
+            continue
+        m = _VTT_CUE_LINE_RE.match(lines[ts_idx])
+        text_body = " ".join(lines[ts_idx + 1:])
+        plain = re.sub(r'<[^>]+>', '', text_body).strip()
+        # Skip pure sound-effect / music cues
+        cleaned_dialogue = re.sub(r'[\[\(][^\]\)]*[\]\)]', '', plain).replace('♪', '').replace('♫', '').strip(" -_.,:;")
+        if len(cleaned_dialogue) < 3:
+            continue
+        start_s = _vtt_ts_to_seconds(m.group(1))
+        end_s = _vtt_ts_to_seconds(m.group(3))
+        cues.append((start_s, end_s, plain[:60]))
+        if len(cues) >= limit:
+            break
+    return cues
+
+def detect_subtitle_audio_offset(video_path: Path, sub_path: Path) -> dict:
+    """
+    Smart Auto-Sync analyzer:
+    Compares the first spoken dialogue cue in the WebVTT file against real
+    audio speech/activity onsets detected with FFmpeg `silencedetect` in a
+    focused window around that cue (fast: runs in ~1-2 seconds).
+    """
+    cues = _extract_first_dialogue_cues(sub_path, limit=6)
+    if not cues:
+        return {
+            "suggested_offset": 0.0,
+            "confidence": "low",
+            "first_cue_time": None,
+            "detected_speech_time": None,
+            "reason": "No spoken dialogue cues found in subtitle file.",
+        }
+
+    first_cue_start, _, first_cue_text = cues[0]
+    win_start = max(0.0, first_cue_start - 15.0)
+    win_dur = 45.0
+
+    # Use fast input seeking (-ss before -i) + audio-only decode so even 7 GB movies scan quickly
+    cmd = [
+        "ffmpeg", "-hide_banner", "-nostats",
+        "-probesize", "1M", "-analyzeduration", "1M",
+        "-ss", f"{win_start:.2f}",
+        "-t", f"{win_dur:.2f}",
+        "-i", str(video_path),
+        "-vn", "-sn",
+        "-af", "silencedetect=noise=-32dB:d=0.30",
+        "-f", "null", "-"
+    ]
+    proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=45)
+    stderr_out = proc.stderr or ""
+
+    # Collect silence_end timestamps (each marks a transition from silence into sound/speech)
+    onsets: List[float] = []
+    for m in re.finditer(r'silence_end:\s*([0-9.]+)', stderr_out):
+        try:
+            onsets.append(win_start + float(m.group(1)))
+        except ValueError:
+            pass
+
+    if not onsets:
+        return {
+            "suggested_offset": 0.0,
+            "confidence": "low",
+            "first_cue_time": round(first_cue_start, 2),
+            "detected_speech_time": None,
+            "reason": "Continuous audio detected near the first line (music/background score); use 'Line Starts Now' while playing for exact sync.",
+        }
+
+    # Score candidate onsets against the first several dialogue cues
+    # Prefer the onset closest to first_cue_start within [-12s, +15s] that aligns best with subsequent cues
+    candidates = [t for t in onsets if -12.0 <= (t - first_cue_start) <= 15.0]
+    if not candidates:
+        candidates = onsets
+
+    def _score_offset(delta: float) -> float:
+        # Reward onsets that align multiple dialogue cues with nearby silence_end transitions
+        score = 0.0
+        for cue_s, _, _ in cues:
+            shifted = cue_s + delta
+            nearest = min(abs(shifted - on) for on in onsets)
+            if nearest <= 0.6:
+                score += 3.0
+            elif nearest <= 1.2:
+                score += 1.5
+            elif nearest <= 2.0:
+                score += 0.5
+        # Slight penalty for very large jumps when tie-breaking
+        score -= abs(delta) * 0.08
+        return score
+
+    best_onset = max(candidates, key=lambda t: _score_offset(t - first_cue_start))
+    raw_offset = best_onset - first_cue_start
+    suggested = round(raw_offset * 10.0) / 10.0  # nearest 0.1s
+
+    # Compute match confidence
+    aligned_hits = sum(
+        1 for cue_s, _, _ in cues
+        if min(abs((cue_s + raw_offset) - on) for on in onsets) <= 1.0
+    )
+    if aligned_hits >= 3 and abs(suggested) <= 12.0:
+        confidence = "high"
+    elif aligned_hits >= 2 and abs(suggested) <= 15.0:
+        confidence = "medium"
+    else:
+        confidence = "low"
+
+    sign = "+" if suggested >= 0 else ""
+    reason = (
+        f"First line (\"{first_cue_text}\") is at {format_seconds(first_cue_start)}, "
+        f"nearest audio onset at {format_seconds(best_onset)} ({sign}{suggested:.1f}s)."
+    )
+    return {
+        "suggested_offset": suggested,
+        "confidence": confidence,
+        "first_cue_time": round(first_cue_start, 2),
+        "detected_speech_time": round(best_onset, 2),
+        "aligned_cues": aligned_hits,
+        "reason": reason,
+    }
+
 def format_bytes(size: float) -> str:
     for unit in ['B', 'KB', 'MB', 'GB', 'TB']:
         if abs(size) < 1024.0:

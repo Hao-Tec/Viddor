@@ -466,7 +466,10 @@ function renderLibrary(files) {
 
 let currentPlayerPath = null;
 let currentPlayerTitle = null;
+let currentPlayerSubUrl = null;
 let playerSubtitlesActive = true;
+let playerSubOffsetSec = 0;
+let playerSubBaseCues = []; // [{ start, end }] captured once when the track loads
 
 const PLAYER_SPEED_STEPS = [1, 1.25, 1.5, 2, 0.75];
 
@@ -629,11 +632,220 @@ function dismissNativeVideoMenu() {
   });
 }
 
+function _formatSubOffset(sec) {
+  const rounded = Math.round(sec * 10) / 10;
+  if (Math.abs(rounded) < 0.05) return "0.0s";
+  return `${rounded > 0 ? "+" : ""}${rounded.toFixed(1)}s`;
+}
+
+function _updateSubSyncUI() {
+  const readout = document.getElementById("player-sub-offset-readout");
+  const badge = document.getElementById("player-sub-sync-badge");
+  const saveBtn = document.getElementById("player-sub-save-btn");
+  const txt = _formatSubOffset(playerSubOffsetSec);
+  const changed = Math.abs(playerSubOffsetSec) >= 0.05;
+
+  if (readout) {
+    readout.textContent = txt;
+    readout.className = changed
+      ? "min-w-[3.4rem] text-center font-mono font-semibold text-emerald-700 dark:text-emerald-300 px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30"
+      : "min-w-[3.4rem] text-center font-mono font-semibold text-slate-800 dark:text-white px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800";
+  }
+  if (badge) {
+    if (changed) {
+      badge.textContent = txt;
+      badge.classList.remove("hidden");
+    } else {
+      badge.textContent = "";
+      badge.classList.add("hidden");
+    }
+  }
+  if (saveBtn) {
+    saveBtn.disabled = !changed;
+  }
+}
+
+function _captureBaseCuesIfReady(video) {
+  if (!video || !video.textTracks || !video.textTracks[0]) return false;
+  const track = video.textTracks[0];
+  if (!track.cues || track.cues.length === 0) return false;
+  if (playerSubBaseCues.length !== track.cues.length) {
+    playerSubBaseCues = [];
+    for (let i = 0; i < track.cues.length; i++) {
+      playerSubBaseCues.push({
+        start: track.cues[i].startTime,
+        end: track.cues[i].endTime,
+      });
+    }
+  }
+  return true;
+}
+
+function _applyLiveSubOffset(offsetSec) {
+  const video = document.getElementById("player-video");
+  playerSubOffsetSec = Math.round(offsetSec * 10) / 10;
+  _updateSubSyncUI();
+  if (!video || !video.textTracks || !video.textTracks[0]) return;
+  const tt = video.textTracks[0];
+  if (!_captureBaseCuesIfReady(video)) return;
+
+  for (let i = 0; i < tt.cues.length; i++) {
+    const base = playerSubBaseCues[i];
+    const dur = Math.max(0.1, base.end - base.start);
+    const ns = Math.max(0, base.start + playerSubOffsetSec);
+    const ne = Math.max(ns + Math.min(dur, 0.25), base.end + playerSubOffsetSec);
+    tt.cues[i].startTime = ns;
+    tt.cues[i].endTime = ne;
+  }
+}
+
+function togglePlayerSubSyncBar(forceState = null) {
+  const bar = document.getElementById("player-sub-sync-bar");
+  const btn = document.getElementById("player-sub-sync-toggle-btn");
+  if (!bar) return;
+  const show = forceState !== null ? Boolean(forceState) : bar.classList.contains("hidden");
+  bar.classList.toggle("hidden", !show);
+  if (btn) {
+    btn.classList.toggle("border-emerald-500", show);
+    btn.classList.toggle("bg-emerald-500/10", show);
+  }
+  if (show && window.lucide) lucide.createIcons({ root: bar });
+}
+
+function nudgeSubtitleOffset(deltaSec, quiet = false) {
+  const next = Math.max(-600, Math.min(600, (playerSubOffsetSec || 0) + deltaSec));
+  _applyLiveSubOffset(next);
+  if (!quiet) {
+    const hint = Math.abs(playerSubOffsetSec) >= 0.05 ? " (click Save to File to keep)" : "";
+    showToast(`Subtitle sync: ${_formatSubOffset(playerSubOffsetSec)}${hint}`, "info");
+  }
+}
+
+function resetSubtitleOffset() {
+  _applyLiveSubOffset(0);
+  showToast("Subtitle sync reset to 0.0s", "info");
+}
+
+function anchorSubtitleLineNow() {
+  const video = document.getElementById("player-video");
+  if (!video || !video.textTracks || !video.textTracks[0]) {
+    showToast("Subtitles are still loading — try again in a second.", "info");
+    return;
+  }
+  if (!_captureBaseCuesIfReady(video) || playerSubBaseCues.length === 0) {
+    showToast("No subtitle cues loaded yet.", "info");
+    return;
+  }
+  const nowT = video.currentTime || 0;
+  // Find the base cue whose current shifted startTime is closest to `nowT` (prefer active or just-started cue)
+  let bestIdx = 0;
+  let bestDist = Infinity;
+  for (let i = 0; i < playerSubBaseCues.length; i++) {
+    const curStart = playerSubBaseCues[i].start + playerSubOffsetSec;
+    const dist = Math.abs(curStart - nowT);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestIdx = i;
+    }
+  }
+  const targetOffset = nowT - playerSubBaseCues[bestIdx].start;
+  if (Math.abs(targetOffset) > 600) {
+    showToast("Nearest subtitle line is over 10 minutes away.", "error");
+    return;
+  }
+  _applyLiveSubOffset(targetOffset);
+  togglePlayerSubSyncBar(true);
+  showToast(`Anchored line to ${formatPlayerClock(nowT)} → ${_formatSubOffset(playerSubOffsetSec)}`, "success");
+}
+
+async function autoSyncPlayerSubtitles() {
+  if (!currentPlayerPath) return;
+  const decodedPath = _decodeSafe(currentPlayerPath);
+  const btn = document.getElementById("player-sub-autosync-btn");
+  const origHtml = btn ? btn.innerHTML : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = `<i data-lucide="loader-2" aria-hidden="true" class="w-3 h-3 animate-spin"></i><span>Scanning...</span>`;
+    if (window.lucide) lucide.createIcons({ root: btn });
+  }
+  try {
+    const res = await fetch(`/api/files/subtitle/autosync?path=${encodeURIComponent(decodedPath)}`, {
+      method: "POST",
+    });
+    const data = await _readJsonSafe(res, {});
+    if (res.ok && data.success) {
+      const off = Number(data.suggested_offset || 0);
+      if (Math.abs(off) >= 0.1) {
+        _applyLiveSubOffset(off);
+        showToast(`Auto-Sync (${data.confidence}): ${_formatSubOffset(off)} — ${data.reason}`, data.confidence === "high" ? "success" : "info");
+      } else {
+        showToast(`Subtitles already look aligned (${data.reason})`, "info");
+      }
+    } else {
+      showToast(_readApiErr(data, "Auto-Sync could not analyze this video."), "error");
+    }
+  } catch (err) {
+    showToast("Auto-Sync error: " + err.message, "error");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = origHtml;
+      if (window.lucide) lucide.createIcons({ root: btn });
+    }
+  }
+}
+
+async function saveSubtitleOffsetToFile() {
+  if (!currentPlayerPath || Math.abs(playerSubOffsetSec) < 0.05) return;
+  const decodedPath = _decodeSafe(currentPlayerPath);
+  const offsetToSave = playerSubOffsetSec;
+  const btn = document.getElementById("player-sub-save-btn");
+  const origHtml = btn ? btn.innerHTML : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = `<i data-lucide="loader-2" aria-hidden="true" class="w-3 h-3 animate-spin"></i><span>Saving...</span>`;
+    if (window.lucide) lucide.createIcons({ root: btn });
+  }
+  try {
+    const res = await fetch(`/api/files/subtitle/shift?path=${encodeURIComponent(decodedPath)}&offset_seconds=${encodeURIComponent(offsetToSave)}`, {
+      method: "POST",
+    });
+    const data = await _readJsonSafe(res, {});
+    if (res.ok && data.success) {
+      const video = document.getElementById("player-video");
+      playerSubBaseCues = [];
+      playerSubOffsetSec = 0;
+      _updateSubSyncUI();
+      if (video && data.subtitle_url) {
+        attachSubtitleTrackToPlayer(video, data.subtitle_url);
+      }
+      showToast(`Saved ${_formatSubOffset(offsetToSave)} shift to subtitle file (${data.shifted_cues} lines updated)!`, "success");
+      await loadLibrary(false, true);
+    } else {
+      showToast(_readApiErr(data, "Could not save subtitle timing."), "error");
+    }
+  } catch (err) {
+    showToast("Save subtitle error: " + err.message, "error");
+  } finally {
+    if (btn) {
+      btn.innerHTML = origHtml;
+      btn.disabled = Math.abs(playerSubOffsetSec) < 0.05;
+      if (window.lucide) lucide.createIcons({ root: btn });
+    }
+  }
+}
+
 function attachSubtitleTrackToPlayer(video, subUrl) {
   if (!video || !subUrl) return;
   const subBtn = document.getElementById("player-sub-toggle-btn");
+  const syncToggleBtn = document.getElementById("player-sub-sync-toggle-btn");
   const existingTracks = video.querySelectorAll("track");
   existingTracks.forEach(t => t.remove());
+
+  currentPlayerSubUrl = subUrl;
+  playerSubBaseCues = [];
+  playerSubOffsetSec = 0;
+  _updateSubSyncUI();
 
   const track = document.createElement("track");
   track.kind = "subtitles";
@@ -641,6 +853,12 @@ function attachSubtitleTrackToPlayer(video, subUrl) {
   track.srclang = "en";
   track.src = subUrl;
   track.default = true;
+  track.addEventListener("load", () => {
+    _captureBaseCuesIfReady(video);
+    if (Math.abs(playerSubOffsetSec) >= 0.05) {
+      _applyLiveSubOffset(playerSubOffsetSec);
+    }
+  });
   video.appendChild(track);
 
   playerSubtitlesActive = true;
@@ -648,10 +866,15 @@ function attachSubtitleTrackToPlayer(video, subUrl) {
     subBtn.classList.remove("hidden");
     _updatePlayerSubButtonUI(true);
   }
+  if (syncToggleBtn) {
+    syncToggleBtn.classList.remove("hidden");
+    if (window.lucide) lucide.createIcons({ root: syncToggleBtn });
+  }
 
   setTimeout(() => {
     if (video.textTracks && video.textTracks[0]) {
       video.textTracks[0].mode = playerSubtitlesActive ? "showing" : "disabled";
+      _captureBaseCuesIfReady(video);
     }
   }, 150);
 }
@@ -828,6 +1051,7 @@ function cleanupPlayerState() {
   const video = document.getElementById("player-video");
   const errBanner = document.getElementById("player-error-banner");
   const subBtn = document.getElementById("player-sub-toggle-btn");
+  const syncToggleBtn = document.getElementById("player-sub-sync-toggle-btn");
   const speedBtn = document.getElementById("player-speed-btn");
   const pipBtn = document.getElementById("player-pip-btn");
   const audioNotice = document.getElementById("player-audio-only-notice");
@@ -835,12 +1059,18 @@ function cleanupPlayerState() {
   if (errBanner) errBanner.classList.add("hidden");
   setPlayerBuffering(false);
   togglePlayerTheaterMode(false);
+  togglePlayerSubSyncBar(false);
   if (subBtn) subBtn.classList.add("hidden");
+  if (syncToggleBtn) syncToggleBtn.classList.add("hidden");
   if (pipBtn) pipBtn.classList.add("hidden");
   if (speedBtn) speedBtn.textContent = "1x";
   if (audioNotice) audioNotice.classList.add("hidden");
   currentPlayerPath = null;
   currentPlayerTitle = null;
+  currentPlayerSubUrl = null;
+  playerSubBaseCues = [];
+  playerSubOffsetSec = 0;
+  _updateSubSyncUI();
 
   if (video) {
     if (document.pictureInPictureElement === video) {
@@ -1186,6 +1416,20 @@ document.addEventListener("DOMContentLoaded", () => {
       const subBtn = document.getElementById("player-sub-toggle-btn");
       if (subBtn && !subBtn.classList.contains("hidden")) {
         togglePlayerSubtitles();
+      }
+    } else if (e.code === "KeyG" || e.key === "[") {
+      const syncBtn = document.getElementById("player-sub-sync-toggle-btn");
+      if (syncBtn && !syncBtn.classList.contains("hidden")) {
+        e.preventDefault();
+        togglePlayerSubSyncBar(true);
+        nudgeSubtitleOffset(-0.5);
+      }
+    } else if (e.code === "KeyH" || e.key === "]") {
+      const syncBtn = document.getElementById("player-sub-sync-toggle-btn");
+      if (syncBtn && !syncBtn.classList.contains("hidden")) {
+        e.preventDefault();
+        togglePlayerSubSyncBar(true);
+        nudgeSubtitleOffset(0.5);
       }
     } else if (e.code === "KeyJ") {
       e.preventDefault();

@@ -3,6 +3,7 @@ import json
 import math
 import os
 import re
+import subprocess
 import sys
 import shutil
 import mimetypes
@@ -36,7 +37,8 @@ from .storage import (
     get_storage_info, list_downloaded_files, delete_downloaded_file,
     move_downloaded_file, cleanup_trash_files, format_bytes,
     ensure_video_thumbnail, regenerate_video_thumbnail_frame, format_seconds,
-    invalidate_files_cache, find_existing_web_subtitles, VIDEO_EXTENSIONS
+    invalidate_files_cache, find_existing_web_subtitles, VIDEO_EXTENSIONS,
+    shift_webvtt_subtitles, detect_subtitle_audio_offset
 )
 from .cookies import get_cookies_status, save_cookies_text, delete_cookies
 
@@ -937,10 +939,54 @@ async def get_file_subtitle(path: str):
     if sub_path and sub_path.exists():
         try:
             rel_sub = sub_path.resolve().relative_to(DOWNLOAD_DIR.resolve()).as_posix()
-            return {"subtitle_url": f"/api/files/raw/{quote(rel_sub, safe='/')}"}
+            mtime = int(sub_path.stat().st_mtime)
+            return {"subtitle_url": f"/api/files/raw/{quote(rel_sub, safe='/')}?v={mtime}"}
         except Exception:
             pass
     return {"subtitle_url": None}
+
+
+@app.post("/api/files/subtitle/shift")
+async def shift_file_subtitle(path: str, offset_seconds: float):
+    if not (-600.0 <= offset_seconds <= 600.0):
+        raise HTTPException(status_code=400, detail="Offset must be between -600 and +600 seconds.")
+    if abs(offset_seconds) < 0.01:
+        raise HTTPException(status_code=400, detail="Offset is already zero.")
+
+    target = _resolve_download_target(path, allow_part_fallback=False)
+    sub_path = await asyncio.to_thread(find_existing_web_subtitles, target)
+    if not sub_path or not sub_path.exists():
+        raise HTTPException(status_code=404, detail="No companion WebVTT subtitle file found for this video.")
+
+    try:
+        result = await asyncio.to_thread(shift_webvtt_subtitles, sub_path, offset_seconds)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    invalidate_files_cache()
+    rel_sub = sub_path.resolve().relative_to(DOWNLOAD_DIR.resolve()).as_posix()
+    mtime = int(sub_path.stat().st_mtime)
+    return {
+        "success": True,
+        "subtitle_url": f"/api/files/raw/{quote(rel_sub, safe='/')}?v={mtime}",
+        **result,
+    }
+
+
+@app.post("/api/files/subtitle/autosync")
+async def autosync_file_subtitle(path: str):
+    target = _resolve_download_target(path, allow_part_fallback=False)
+    sub_path = await asyncio.to_thread(find_existing_web_subtitles, target)
+    if not sub_path or not sub_path.exists():
+        raise HTTPException(status_code=404, detail="No companion WebVTT subtitle file found for this video.")
+
+    try:
+        analysis = await asyncio.to_thread(detect_subtitle_audio_offset, target, sub_path)
+        return {"success": True, **analysis}
+    except subprocess.TimeoutExpired:
+        raise HTTPException(status_code=504, detail="Audio sync scan timed out.")
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Auto-sync analysis failed: {exc}")
 
 
 @app.post("/api/files/thumbnail/regenerate")
