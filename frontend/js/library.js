@@ -737,25 +737,24 @@ function anchorSubtitleLineNow() {
     return;
   }
   const nowT = video.currentTime || 0;
-  // Find the base cue whose current shifted startTime is closest to `nowT` (prefer active or just-started cue)
-  let bestIdx = 0;
-  let bestDist = Infinity;
-  for (let i = 0; i < playerSubBaseCues.length; i++) {
-    const curStart = playerSubBaseCues[i].start + playerSubOffsetSec;
-    const dist = Math.abs(curStart - nowT);
-    if (dist < bestDist) {
-      bestDist = dist;
-      bestIdx = i;
-    }
-  }
-  const targetOffset = nowT - playerSubBaseCues[bestIdx].start;
+  // Anchor the very first subtitle cue (Line #1) to `nowT`, shifting the entire file uniformly
+  // so every subsequent line keeps its exact relative timing from the subtitle file.
+  const firstCue = playerSubBaseCues[0];
+  const targetOffset = nowT - firstCue.start;
   if (Math.abs(targetOffset) > 600) {
-    showToast("Nearest subtitle line is over 10 minutes away.", "error");
+    showToast("Playback position is more than 10 minutes away from Line #1 — seek near the first spoken line first.", "error");
     return;
   }
   _applyLiveSubOffset(targetOffset);
   togglePlayerSubSyncBar(true);
-  showToast(`Anchored line to ${formatPlayerClock(nowT)} → ${_formatSubOffset(playerSubOffsetSec)}`, "success");
+
+  let preview = "";
+  try {
+    const rawText = (video.textTracks[0].cues[0]?.text || "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+    if (rawText) preview = ` ("${rawText.length > 34 ? rawText.slice(0, 34) + "…" : rawText}")`;
+  } catch (_) {}
+
+  showToast(`Started subtitle${preview} at ${formatPlayerClock(nowT)} → ${_formatSubOffset(playerSubOffsetSec)} (click Save to File to keep)`, "success");
 }
 
 async function autoSyncPlayerSubtitles() {

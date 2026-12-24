@@ -80,7 +80,7 @@ Download or clone this repository, make sure Docker Desktop is running, and doub
 | **No download button on embedded video players** | 1-click **Browser Grabber** userscript (`v1.4.0`) and bookmarklet (`v3.1`) find hidden video and subtitle links inside embedded players automatically |
 | **Downloads stop, fail, or power cuts wipe your queue** | Multi-connection **Turbo Mode** (`aria2c`), automatic retries, 15s progress checkpoints, and crash-safe `fsync` + `queue.json.bak` auto-recovery |
 | **File downloads, but plays with no sound or a black screen** | Automatically fixes tricky formats, picks **English audio first**, converts audio/video for browsers, and includes a 1-click **Repair for Web** button |
-| **Subtitles missing, wrong format, or out of sync** | Auto-detects `.vtt`/`.srt`, extensionless `text/plain` streams, and JSON subtitle catalogs (Wyzie/Vidcore/Vidfast), converts SRT → WebVTT, skips fake `thumbs.vtt`, and includes a live **Subtitle Sync** bar (`Line Starts Now`, `Auto-Sync`, and permanent **Save to File**) |
+| **Subtitles missing, wrong format, or out of sync** | Auto-detects `.vtt`/`.srt`, extensionless `text/plain` streams, and JSON subtitle catalogs (Wyzie/Vidcore/Vidfast), converts SRT → WebVTT, skips fake `thumbs.vtt`, and includes a live **Subtitle Sync** bar (`Start Sub Here`, `Auto-Sync`, and permanent **Save to File**) |
 | **Logging into one site wipes your other logins** | Built-in **Cookie Vault** merges logins safely across 20+ sites (YouTube, Bilibili, Instagram, course portals, and more) |
 | **Having to wait for a huge movie to finish** | Built-in web player lets you **watch while downloading**, on desktop or your phone over home Wi-Fi |
 
@@ -116,7 +116,7 @@ Download or clone this repository, make sure Docker Desktop is running, and doub
 
 ### Watching, Organizing & Repairing
 - **Built-In Player**: Watch in any desktop or mobile browser with captions, speed control, picture-in-picture, theater mode, keyboard shortcuts, and live playback of in-progress downloads.
-- **Smart Subtitle Sync Engine**: Fix early or late captions live inside the player using **`-2s` / `-0.5s` / `+0.5s` / `+2s`** (or **`G` / `H`**, **`[` / `]`**), 1-click **`Line Starts Now`** anchoring, FFmpeg **`Auto-Sync`** audio-onset scanning, and **`Save to File`** to permanently rewrite the `.vtt` file on disk.
+- **Smart Subtitle Sync Engine**: Fix early or late captions live inside the player using **`-2s` / `-0.5s` / `+0.5s` / `+2s`** (or **`G` / `H`**, **`[` / `]`**), 1-click **`Start Sub Here`** (starts the entire subtitle file from Line #1 at the current playback time), FFmpeg **`Auto-Sync`** audio-onset scanning, and **`Save to File`** to permanently rewrite the `.vtt` file on disk.
 - **Crash-Safe Queue Recovery**: Active transfers checkpoint every 15 seconds using `fsync` writes and a rolling `queue.json.bak` backup so sudden power loss never wipes your queue.
 - **1-Click Repair for Web**: Fixes disguised streaming headers, adds instant seeking (`+faststart`), puts English audio first, and converts stubborn H.265/HEVC or AC3 files so they actually play.
 - **Instant Pause & Cancel**: Frees up your internet immediately and saves progress so you can resume later.
