@@ -1069,7 +1069,8 @@ def _parse_byte_range(range_header: str, file_size: int):
     return ("206", start, end)
 
 
-# Range-supporting video streaming endpoint for instant HTML5 scrubbing & live preview
+# Range-supporting video streaming endpoint (uses Starlette's native async FileResponse
+# with RFC 9110 Range/If-Range/ETag handling and no artificial 16 MB open-ended cap).
 @app.api_route("/api/files/stream/{file_path:path}", methods=["GET", "HEAD"])
 async def stream_file(file_path: str, request: Request):
     target = _resolve_download_target(file_path, allow_part_fallback=True)
@@ -1080,98 +1081,24 @@ async def stream_file(file_path: str, request: Request):
         mtime_int = int(st.st_mtime)
     except OSError:
         raise HTTPException(status_code=404, detail="Media file not found")
-    range_header = request.headers.get("range")
+
     is_part_file = target.name.endswith(".part")
-    cache_headers = {
-        "Cache-Control": "no-store" if is_part_file else "private, max-age=3600",
-        "ETag": f'"{file_size}-{mtime_int}"',
-    }
-    
-    # Guess mime type based on actual extension or base video format
     base_name = target.name[:-5] if is_part_file else target.name
     content_type, _ = mimetypes.guess_type(base_name)
     if not content_type:
         content_type = "video/mp4"
 
-    if request.method == "HEAD":
-        headers = {
-            "Accept-Ranges": "bytes",
-            "Content-Length": str(file_size),
-            "Content-Type": content_type,
-            **cache_headers,
-        }
-        return Response(status_code=200, headers=headers)
-
-    if range_header:
-        parsed_range = _parse_byte_range(range_header, file_size)
-        if parsed_range is None:
-            if file_size <= 0:
-                return Response(
-                    status_code=200,
-                    media_type=content_type,
-                    headers={"Accept-Ranges": "bytes", "Content-Length": "0", **cache_headers}
-                )
-
-            def iterfull():
-                try:
-                    with open(target, mode="rb") as f:
-                        chunk_size = 1024 * 1024
-                        while True:
-                            data = f.read(chunk_size)
-                            if not data:
-                                break
-                            yield data
-                except OSError:
-                    return
-
-            return StreamingResponse(
-                iterfull(),
-                status_code=200,
-                headers={
-                    "Accept-Ranges": "bytes",
-                    "Content-Length": str(file_size),
-                    "Content-Type": content_type,
-                    **cache_headers,
-                }
-            )
-
-        status_kind, start, end = parsed_range
-        if status_kind == "416":
-            return Response(
-                status_code=416,
-                headers={
-                    "Content-Range": f"bytes */{file_size}",
-                    "Accept-Ranges": "bytes",
-                }
-            )
-        content_length = end - start + 1
-
-        def iterfile():
-            try:
-                with open(target, mode="rb") as f:
-                    f.seek(start)
-                    remaining = content_length
-                    chunk_size = 1024 * 1024  # 1 MB chunk for high-throughput LAN/bind-mount streaming
-                    while remaining > 0:
-                        read_bytes = min(remaining, chunk_size)
-                        data = f.read(read_bytes)
-                        if not data:
-                            break
-                        remaining -= len(data)
-                        yield data
-            except OSError:
-                return
-
-        headers = {
-            "Content-Range": f"bytes {start}-{end}/{file_size}",
-            "Accept-Ranges": "bytes",
-            "Content-Length": str(content_length),
-            "Content-Type": content_type,
-            **cache_headers,
-        }
-        return StreamingResponse(iterfile(), status_code=206, headers=headers)
-
-    return FileResponse(target, media_type=content_type, headers={"Accept-Ranges": "bytes", **cache_headers})
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "no-store" if is_part_file else "private, max-age=3600",
+        "ETag": f'"{file_size}-{mtime_int}"',
+    }
+    return FileResponse(
+        target,
+        media_type=content_type,
+        headers=headers,
+        stat_result=st,
+    )
 
 # Repair endpoint to strip disguised CDN headers and fix browser playback
 @app.post("/api/files/repair")
