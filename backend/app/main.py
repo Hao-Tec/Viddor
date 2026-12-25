@@ -1075,13 +1075,20 @@ async def stream_file(file_path: str, request: Request):
     target = _resolve_download_target(file_path, allow_part_fallback=True)
 
     try:
-        file_size = target.stat().st_size
+        st = target.stat()
+        file_size = st.st_size
+        mtime_int = int(st.st_mtime)
     except OSError:
         raise HTTPException(status_code=404, detail="Media file not found")
     range_header = request.headers.get("range")
+    is_part_file = target.name.endswith(".part")
+    cache_headers = {
+        "Cache-Control": "no-store" if is_part_file else "private, max-age=3600",
+        "ETag": f'"{file_size}-{mtime_int}"',
+    }
     
     # Guess mime type based on actual extension or base video format
-    base_name = target.name[:-5] if target.name.endswith(".part") else target.name
+    base_name = target.name[:-5] if is_part_file else target.name
     content_type, _ = mimetypes.guess_type(base_name)
     if not content_type:
         content_type = "video/mp4"
@@ -1091,6 +1098,7 @@ async def stream_file(file_path: str, request: Request):
             "Accept-Ranges": "bytes",
             "Content-Length": str(file_size),
             "Content-Type": content_type,
+            **cache_headers,
         }
         return Response(status_code=200, headers=headers)
 
@@ -1101,13 +1109,13 @@ async def stream_file(file_path: str, request: Request):
                 return Response(
                     status_code=200,
                     media_type=content_type,
-                    headers={"Accept-Ranges": "bytes", "Content-Length": "0"}
+                    headers={"Accept-Ranges": "bytes", "Content-Length": "0", **cache_headers}
                 )
 
             def iterfull():
                 try:
                     with open(target, mode="rb") as f:
-                        chunk_size = 1024 * 512
+                        chunk_size = 1024 * 1024
                         while True:
                             data = f.read(chunk_size)
                             if not data:
@@ -1123,6 +1131,7 @@ async def stream_file(file_path: str, request: Request):
                     "Accept-Ranges": "bytes",
                     "Content-Length": str(file_size),
                     "Content-Type": content_type,
+                    **cache_headers,
                 }
             )
 
@@ -1158,10 +1167,11 @@ async def stream_file(file_path: str, request: Request):
             "Accept-Ranges": "bytes",
             "Content-Length": str(content_length),
             "Content-Type": content_type,
+            **cache_headers,
         }
         return StreamingResponse(iterfile(), status_code=206, headers=headers)
 
-    return FileResponse(target, media_type=content_type, headers={"Accept-Ranges": "bytes"})
+    return FileResponse(target, media_type=content_type, headers={"Accept-Ranges": "bytes", **cache_headers})
 
 # Repair endpoint to strip disguised CDN headers and fix browser playback
 @app.post("/api/files/repair")

@@ -325,6 +325,57 @@ def _iter_mp4_boxes(buf: bytes, start: int, end: int):
         pos += size
 
 
+def probe_stream_decode_health(file_path: Path) -> dict:
+    """
+    Fast multi-point decode sanity check (25%, 50%, 75%, 92% of duration, 1s each).
+    Catches mid-file corruption caused by power loss, bad HLS resumes, or zeroed
+    NAL/AAC frames that top-level `moov` gap checks miss.
+    """
+    result = {"ok": True, "corrupt_points": [], "sample_error": ""}
+    if not file_path.exists() or file_path.suffix.lower() not in (".mp4", ".m4v", ".mov", ".mkv", ".webm"):
+        return result
+    try:
+        import subprocess
+        pr = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", str(file_path)],
+            capture_output=True, text=True, timeout=15
+        )
+        dur = float((pr.stdout or "").strip() or 0)
+        if dur < 30.0:
+            return result
+        for frac in (0.25, 0.50, 0.75, 0.92):
+            ts = max(0.0, min(dur - 2.0, dur * frac))
+            chk = subprocess.run(
+                [
+                    "ffmpeg", "-hide_banner", "-v", "error",
+                    "-probesize", "1M", "-analyzeduration", "1M",
+                    "-ss", f"{ts:.1f}", "-t", "1",
+                    "-i", str(file_path), "-f", "null", "-"
+                ],
+                capture_output=True, text=True, timeout=15
+            )
+            err_lines = [ln.strip() for ln in (chk.stderr or "").splitlines() if ln.strip()]
+            severe = [
+                ln for ln in err_lines
+                if any(k in ln.lower() for k in (
+                    "invalid nal unit", "channel element", "error while decoding",
+                    "missing picture", "corrupt", "moov atom not found", "invalid data"
+                ))
+            ]
+            if severe:
+                result["ok"] = False
+                h = int(ts // 3600)
+                m = int((ts % 3600) // 60)
+                s = int(ts % 60)
+                stamp = f"{h}:{m:02d}:{s:02d}" if h > 0 else f"{m}:{s:02d}"
+                result["corrupt_points"].append(stamp)
+                if not result["sample_error"]:
+                    result["sample_error"] = severe[0][:140]
+    except Exception:
+        pass
+    return result
+
+
 def inspect_mp4_integrity(file_path: Path) -> dict:
     """
     Inspects MP4 moov/stts sample-duration tables in O(atoms) to detect large timestamp gaps
@@ -1526,7 +1577,10 @@ class DownloadManager:
             cmd.append("--no-check-certificates")
 
         # Turbo Multi-Connection Accelerator via aria2c (disabled during self-healing native fallback or clips)
-        is_clip = bool((req.start_time and req.start_time.strip()) or (req.end_time and req.end_time.strip()))
+        raw_start = (req.start_time or "").strip()
+        raw_end = (req.end_time or "").strip()
+        is_default_start = raw_start in ("", "0", "00", "0:00", "00:00", "0:00:00", "00:00:00")
+        is_clip = bool((raw_start and not is_default_start) or raw_end)
         if req.turbo_mode and not is_clip and not force_native_downloader:
             cmd.extend([
                 "--downloader", "dash,m3u8:native",
@@ -1534,11 +1588,11 @@ class DownloadManager:
                 "--downloader-args", "aria2c:-x 16 -s 16 -k 1M -j 16 --summary-interval=1"
             ])
 
-        # Timestamp Clip Trimmer (partial segment extraction)
+        # Timestamp Clip Trimmer (fast stream-copy segment extraction — avoids slow full re-encode)
         if is_clip:
-            start_ts = req.start_time.strip() if req.start_time and req.start_time.strip() else "00:00:00"
-            end_ts = req.end_time.strip() if req.end_time and req.end_time.strip() else "inf"
-            cmd.extend(["--download-sections", f"*{start_ts}-{end_ts}", "--force-keyframes-at-cuts"])
+            start_ts = raw_start if raw_start else "00:00:00"
+            end_ts = raw_end if raw_end else "inf"
+            cmd.extend(["--download-sections", f"*{start_ts}-{end_ts}"])
 
         # SponsorBlock & Chapter Processing
         if req.sponsorblock_remove:
@@ -2167,9 +2221,10 @@ class DownloadManager:
                                     summary = "; ".join(reasons) if reasons else "Optimized audio streams"
                                     await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] {summary}.")
 
-                                # 3b. Inspect MP4 timeline integrity & surface informational warning if upstream segments were skipped
+                                # 3b. Inspect MP4 timeline integrity & multi-point decode health
                                 integrity = await asyncio.to_thread(inspect_mp4_integrity, fp)
-                                if skipped_frags > 0 or integrity.get("has_gaps"):
+                                decode_health = await asyncio.to_thread(probe_stream_decode_health, fp)
+                                if skipped_frags > 0 or integrity.get("has_gaps") or not decode_health.get("ok", True):
                                     warn_parts = []
                                     if skipped_frags > 0:
                                         warn_parts.append(f"{skipped_frags} unavailable/404 upstream CDN segment(s)")
@@ -2177,9 +2232,12 @@ class DownloadManager:
                                         warn_parts.append(
                                             f"{integrity['video_gaps']} timeline gap(s) totaling ~{round(integrity['video_gap_sec'])}s"
                                         )
+                                    if not decode_health.get("ok", True):
+                                        pts = ", ".join(decode_health.get("corrupt_points", []))
+                                        warn_parts.append(f"corrupt/unreadable frames detected near {pts}")
                                     job.warning = (
-                                        f"Partial upstream source ({'; '.join(warn_parts)}). "
-                                        "If playback skips frames or fast-forwards, switch to a different server/mirror on the site and re-download."
+                                        f"Partial or damaged video ({'; '.join(warn_parts)}). "
+                                        "If playback stops or skips, re-download cleanly (or use Clip Trimmer for the damaged section)."
                                     )
                                     await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Warning: {job.warning}")
                                 else:
