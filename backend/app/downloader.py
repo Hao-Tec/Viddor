@@ -284,13 +284,14 @@ def sanitize_media_container(file_path: Path, has_missing_frags: bool = False) -
                 return True
 
         # For MP4 files, apply faststart ONLY if moov atom is not already before mdat
+        # (Use a generous 30-min timeout so 6-8 GB fragmented HLS movies don't silently abort mid-copy.)
         if suffix in ['.mp4', '.m4v'] and not _mp4_has_faststart(file_path):
             temp_out = file_path.with_name(file_path.stem + "_faststart.mp4")
             proc = subprocess.run([
                 "ffmpeg", "-y", "-i", str(file_path),
                 "-c", "copy", "-movflags", "+faststart",
                 str(temp_out)
-            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600)
+            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1800)
             if proc.returncode == 0 and temp_out.exists() and temp_out.stat().st_size > file_path.stat().st_size * 0.90:
                 os.replace(temp_out, file_path)
                 temp_out = None
