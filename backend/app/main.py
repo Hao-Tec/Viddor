@@ -898,6 +898,17 @@ async def move_file(req: MoveFileRequest):
     await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Storage] Moved '{Path(req.relative_path).name}' to '{target_name}'.")
     return {"success": True, "target_category": req.target_category}
 
+def _is_existing_file(path: Path) -> bool:
+    """Checks if a path is an existing regular file, raising 503 on transient bind-mount I/O errors."""
+    try:
+        return path.exists() and path.is_file()
+    except OSError:
+        raise HTTPException(
+            status_code=503,
+            detail="Storage is temporarily unavailable (Docker mount busy or waking from sleep). Try again in a moment.",
+        )
+
+
 def _resolve_download_target(file_path: str, allow_part_fallback: bool = False) -> Path:
     """Resolves a relative download path safely and normalizes stale .part-Frag* references."""
     clean_path = unquote(file_path).lstrip("/\\")
@@ -908,7 +919,7 @@ def _resolve_download_target(file_path: str, allow_part_fallback: bool = False) 
     except (ValueError, RuntimeError):
         raise HTTPException(status_code=403, detail="Access denied")
 
-    if target.exists() and target.is_file():
+    if _is_existing_file(target):
         return target
 
     try:
@@ -917,7 +928,7 @@ def _resolve_download_target(file_path: str, allow_part_fallback: bool = False) 
     except (ValueError, RuntimeError):
         raise HTTPException(status_code=403, detail="Access denied")
 
-    if stripped_target.exists() and stripped_target.is_file():
+    if _is_existing_file(stripped_target):
         return stripped_target
 
     if allow_part_fallback:
@@ -926,7 +937,7 @@ def _resolve_download_target(file_path: str, allow_part_fallback: bool = False) 
             part_target.relative_to(root_dir)
         except (ValueError, RuntimeError):
             raise HTTPException(status_code=403, detail="Access denied")
-        if part_target.exists() and part_target.is_file():
+        if _is_existing_file(part_target):
             return part_target
 
     raise HTTPException(status_code=404, detail="Media file not found")
