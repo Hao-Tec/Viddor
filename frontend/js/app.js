@@ -477,15 +477,44 @@ function updateBatchLineCount() {
 
 // ================= DYNAMIC CONTAINER FORMAT ADAPTER =================
 
-function sanitizeTimestampInput(input) {
+function sanitizeTimestampInput(input, hintId = null) {
   if (!input) return;
-  let val = input.value.replace(/[^0-9:]/g, '');
-  const parts = val.split(':');
-  if (parts.length > 3) {
-    val = parts.slice(0, 3).join(':');
+  const raw = input.value;
+  // Auto-insert colons as digits are typed (e.g. "015620" -> "01:56:20")
+  const digits = raw.replace(/\D/g, '').slice(0, 6);
+  let formatted = '';
+  if (digits.length <= 2) {
+    formatted = digits;
+  } else if (digits.length <= 4) {
+    formatted = `${digits.slice(0, 2)}:${digits.slice(2)}`;
+  } else {
+    formatted = `${digits.slice(0, 2)}:${digits.slice(2, 4)}:${digits.slice(4, 6)}`;
   }
-  val = val.replace(/:{2,}/g, ':');
-  input.value = val;
+  input.value = formatted;
+
+  if (hintId) {
+    const hintEl = document.getElementById(hintId);
+    if (hintEl) {
+      if (!digits) {
+        hintEl.textContent = 'HH:MM:SS';
+        hintEl.className = 'text-[10px] font-mono text-slate-400';
+      } else if (digits.length < 6) {
+        hintEl.textContent = `${digits.length}/6 digits`;
+        hintEl.className = 'text-[10px] font-mono text-amber-500';
+      } else {
+        const hh = parseInt(digits.slice(0, 2), 10);
+        const mm = parseInt(digits.slice(2, 4), 10);
+        const ss = parseInt(digits.slice(4, 6), 10);
+        if (mm > 59 || ss > 59) {
+          hintEl.textContent = 'MM/SS ≤ 59';
+          hintEl.className = 'text-[10px] font-mono text-rose-500';
+        } else {
+          hintEl.textContent = `${hh}h ${mm}m ${ss}s`;
+          hintEl.className = 'text-[10px] font-mono text-emerald-600 dark:text-emerald-400';
+        }
+      }
+    }
+  }
 }
 
 function onQualityChanged() {
