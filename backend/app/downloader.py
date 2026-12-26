@@ -1564,6 +1564,11 @@ class DownloadManager:
                 "--user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
             ])
 
+        raw_start = (req.start_time or "").strip()
+        raw_end = (req.end_time or "").strip()
+        is_default_start = raw_start in ("", "0", "00", "0:00", "00:00", "0:00:00", "00:00:00")
+        is_clip = bool((raw_start and not is_default_start) or raw_end)
+
         cmd.extend([
             "--remote-components", "ejs:github",
             "--socket-timeout", "30",
@@ -1571,17 +1576,16 @@ class DownloadManager:
             "--fragment-retries", "8",
             "--retry-sleep", "exp=1:8",
             "--file-access-retries", "10",
-            "--hls-use-mpegts",
             "--concurrent-fragments", str(max(1, concurrent_fragments))
         ])
+        # Only force MPEG-TS on non-clip HLS downloads; for Clip Trimmer (--download-sections),
+        # fMP4 (.m4s) streams fail to write packets into mpegts (0-byte output / Invalid NAL unit size).
+        if not is_clip:
+            cmd.append("--hls-use-mpegts")
         if insecure_ssl:
             cmd.append("--no-check-certificates")
 
         # Turbo Multi-Connection Accelerator via aria2c (disabled during self-healing native fallback or clips)
-        raw_start = (req.start_time or "").strip()
-        raw_end = (req.end_time or "").strip()
-        is_default_start = raw_start in ("", "0", "00", "0:00", "00:00", "0:00:00", "00:00:00")
-        is_clip = bool((raw_start and not is_default_start) or raw_end)
         if req.turbo_mode and not is_clip and not force_native_downloader:
             cmd.extend([
                 "--downloader", "dash,m3u8:native",
