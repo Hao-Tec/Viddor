@@ -1590,10 +1590,14 @@ class DownloadManager:
             ])
 
         # Timestamp Clip Trimmer (fast stream-copy segment extraction — avoids slow full re-encode)
+        # Also allow disguised HLS segment extensions (.xml, .png, etc.) used by Cloudflare worker proxies.
         if is_clip:
             start_ts = raw_start if raw_start else "00:00:00"
             end_ts = raw_end if raw_end else "inf"
-            cmd.extend(["--download-sections", f"*{start_ts}-{end_ts}"])
+            cmd.extend([
+                "--download-sections", f"*{start_ts}-{end_ts}",
+                "--downloader-args", "ffmpeg_i:-allowed_extensions ALL -allowed_segment_extensions ALL -extension_picky 0",
+            ])
 
         # SponsorBlock & Chapter Processing
         if req.sponsorblock_remove:

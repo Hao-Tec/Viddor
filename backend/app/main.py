@@ -541,6 +541,38 @@ async def inspect_url(req: InspectRequest):
                 note=str(note) if note else None
             ))
 
+    # Fallback: decode quality variants embedded inside Cloudflare worker /hls/<base64>/ URLs
+    if not clean_formats and "/hls/" in url:
+        try:
+            import base64
+            m_b64 = re.search(r'/hls/([A-Za-z0-9_-]+)/', url)
+            if m_b64:
+                b64_raw = m_b64.group(1)
+                padded = b64_raw + "=" * (-len(b64_raw) % 4)
+                decoded_cfg = json.loads(base64.urlsafe_b64decode(padded).decode("utf-8", errors="ignore"))
+                variants = decoded_cfg.get("v") if isinstance(decoded_cfg, dict) else None
+                if isinstance(variants, list):
+                    for var in variants:
+                        if not isinstance(var, dict):
+                            continue
+                        q_label = str(var.get("q") or "").strip()
+                        hm = re.search(r'(\d{3,4})', q_label)
+                        h_val = int(hm.group(1)) if hm else None
+                        if not q_label or (h_val, "mp4") in seen_res:
+                            continue
+                        seen_res.add((h_val, "mp4"))
+                        clean_formats.append(MediaFormatInfo(
+                            format_id=f"hls-{h_val}" if h_val else "hls",
+                            ext="mp4",
+                            resolution=q_label,
+                            height=h_val,
+                            vcodec="h264",
+                            acodec="aac",
+                            note="HLS Variant",
+                        ))
+        except Exception:
+            pass
+
     detected_items = []
     if len(detected_page_streams) > 1:
         for idx, s in enumerate(detected_page_streams):
