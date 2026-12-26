@@ -542,14 +542,14 @@ async def inspect_url(req: InspectRequest):
             ))
 
     # Fallback: decode quality variants embedded inside Cloudflare worker /hls/<base64>/ URLs
-    if not clean_formats and "/hls/" in url:
+    if not clean_formats and "/hls/" in target_url:
         try:
-            import base64
-            m_b64 = re.search(r'/hls/([A-Za-z0-9_-]+)/', url)
+            import base64, json as _json
+            m_b64 = re.search(r'/hls/([A-Za-z0-9_-]+)/', target_url)
             if m_b64:
                 b64_raw = m_b64.group(1)
                 padded = b64_raw + "=" * (-len(b64_raw) % 4)
-                decoded_cfg = json.loads(base64.urlsafe_b64decode(padded).decode("utf-8", errors="ignore"))
+                decoded_cfg = _json.loads(base64.urlsafe_b64decode(padded).decode("utf-8", errors="ignore"))
                 variants = decoded_cfg.get("v") if isinstance(decoded_cfg, dict) else None
                 if isinstance(variants, list):
                     for var in variants:
