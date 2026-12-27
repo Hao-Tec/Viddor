@@ -14,5 +14,6 @@ data/*
 .github
 .gitignore
 docs
+tests
 .vscode
 .idea

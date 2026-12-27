@@ -33,7 +33,12 @@ Run the same syntax checks used in CI:
 
 ```bash
 # Backend Python syntax check
-python -m py_compile backend/app/*.py
+python -m py_compile backend/app/*.py tests/*.py
+
+# Backend regression test suite
+python -m unittest discover -s tests -v
+# (without local Python deps, run against the container using:
+#  docker exec viddor mkdir -p /tmp/viddor_tests && docker cp tests/test_viddor_regression.py viddor:/tmp/viddor_tests/ && docker exec -e PYTHONPATH=/app viddor python3 -m unittest discover -s /tmp/viddor_tests -v && docker exec viddor rm -rf /tmp/viddor_tests)
 
 # Frontend JavaScript syntax check
 for f in frontend/js/*.js frontend/viddor-sniffer.user.js; do node --check "$f"; done
@@ -41,7 +46,8 @@ for f in frontend/js/*.js frontend/viddor-sniffer.user.js; do node --check "$f";
 
 On Windows PowerShell:
 ```powershell
-python -m py_compile (Get-ChildItem backend/app/*.py).FullName
+python -m py_compile (Get-ChildItem backend/app/*.py, tests/*.py).FullName
+python -m unittest discover -s tests -v
 foreach ($f in Get-ChildItem frontend/js/*.js, frontend/viddor-sniffer.user.js) { node --check $f.FullName }
 ```
 
