@@ -903,17 +903,21 @@
           <button type="button" onclick="nudgeSubtitleOffset(2)" class="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 font-mono text-slate-700 dark:text-slate-200 transition" title="Delay subtitles 2s later">+2s</button>
           <button type="button" onclick="resetSubtitleOffset()" class="px-1.5 py-0.5 rounded text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white transition" title="Reset live offset and FPS speed">Reset</button>
           <select id="player-sub-speed-select" onchange="setSubtitleSpeedFactor(this.value)" class="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-mono text-[10px] focus:outline-none focus:border-emerald-500" title="Fix subtitle drift caused by PAL (25fps) vs Film (23.976fps / 24fps) mismatch">
-            <option value="1">FPS: Normal (1.0x)</option>
-            <option value="1.04270833">25 → 23.976 fps (Slower)</option>
-            <option value="0.95904096">23.976 → 25 fps (Faster)</option>
-            <option value="1.001">24 → 23.976 fps (+0.1%)</option>
-            <option value="0.999001">23.976 → 24 fps (-0.1%)</option>
+            <option value="1">Speed: Normal (1.0x)</option>
+            <option value="1.04270833">Subs Too Fast (25→23.976 fps)</option>
+            <option value="0.95904096">Subs Too Slow (23.976→25 fps)</option>
+            <option value="1.001">Tiny Drift Slower (24→23.976)</option>
+            <option value="0.999001">Tiny Drift Faster (23.976→24)</option>
           </select>
         </div>
         <div class="flex flex-wrap items-center gap-1.5 ml-auto">
           <button type="button" onclick="anchorSubtitleLineNow()" class="px-2 py-1 rounded bg-white dark:bg-slate-800 border border-emerald-400/70 dark:border-emerald-700 hover:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-medium flex items-center gap-1 transition whitespace-nowrap" title="Start the entire subtitle file (Line #1) at the current playback time, shifting all remaining lines accordingly">
             <i data-lucide="crosshair" aria-hidden="true" class="w-3 h-3"></i>
             <span>Start Sub Here</span>
+          </button>
+          <button type="button" id="player-sub-fix-drift-btn" onclick="applyTwoPointDriftFix()" disabled class="px-2 py-1 rounded bg-amber-600 hover:bg-amber-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-medium flex items-center gap-1 transition whitespace-nowrap" title="Already aligned the start, but subtitles drifted later? Nudge +/- until this scene matches, then click Fix Drift to correct the speed for the whole movie.">
+            <i data-lucide="gauge" aria-hidden="true" class="w-3 h-3"></i>
+            <span>Fix Drift</span>
           </button>
           <button type="button" id="player-sub-autosync-btn" onclick="autoSyncPlayerSubtitles()" class="px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white font-medium flex items-center gap-1 transition whitespace-nowrap" title="Analyze audio speech onset with FFmpeg to suggest subtitle timing offset">
             <i data-lucide="wand-2" aria-hidden="true" class="w-3 h-3"></i>
@@ -1283,7 +1287,7 @@
   <script src="/js/app.js?v=3.2"></script>
   <script src="/js/terminal.js?v=2.7"></script>
   <script src="/js/queue.js?v=2.12"></script>
-  <script src="/js/library.js?v=2.16"></script>
+  <script src="/js/library.js?v=2.17"></script>
   <script src="/js/storage.js?v=2.7"></script>
   <script>
     if (window.lucide) lucide.createIcons();

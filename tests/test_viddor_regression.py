@@ -933,6 +933,8 @@ class TestFrontendAssets(unittest.TestCase):
         self.assertIn("player-sub-overlay", html)
         self.assertIn("player-sub-view-customize", html)
         self.assertIn("player-sub-view-upload", html)
+        self.assertIn("player-sub-fix-drift-btn", html)
+        self.assertIn("applyTwoPointDriftFix", html)
         cdn_refs = re.findall(r'<(?:script|link)\b[^>]+(?:src|href)=["\']https://cdn\.[^"\']+["\']', html, re.I)
         self.assertEqual(cdn_refs, [], f"Unexpected external CDN tags: {cdn_refs}")
 

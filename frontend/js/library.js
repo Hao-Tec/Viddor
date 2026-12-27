@@ -1163,6 +1163,7 @@ function updatePlayerTransportUI() {
     metaBadge.textContent = `${cur} / ${dur}${res}`;
     metaBadge.classList.remove("hidden");
   }
+  _updateFixDriftButtonState(video);
 }
 
 function togglePlayerPlayPause() {
@@ -1231,6 +1232,22 @@ function _formatSubOffset(sec) {
   return `${rounded > 0 ? "+" : ""}${rounded.toFixed(1)}s`;
 }
 
+const SUBTITLE_FPS_PRESETS = [
+  { factor: 1.04270833, value: "1.04270833", label: "Subs Too Fast (25→23.976 fps)" },
+  { factor: 0.95904096, value: "0.95904096", label: "Subs Too Slow (23.976→25 fps)" },
+  { factor: 1.001, value: "1.001", label: "Tiny Drift Slower (24→23.976)" },
+  { factor: 0.999001, value: "0.999001", label: "Tiny Drift Faster (23.976→24)" },
+];
+
+function _updateFixDriftButtonState(video = document.getElementById("player-video")) {
+  const fixBtn = document.getElementById("player-sub-fix-drift-btn");
+  if (!fixBtn) return;
+  const anchor = playerSubBaseCues.length ? playerSubBaseCues[0].start : 0;
+  const curT = video ? (video.currentTime || 0) : 0;
+  const eligible = playerSubBaseCues.length > 0 && Math.abs(playerSubOffsetSec) >= 0.5 && (curT - anchor) >= 120;
+  fixBtn.disabled = !eligible;
+}
+
 function _updateSubSyncUI() {
   const readout = document.getElementById("player-sub-offset-readout");
   const badge = document.getElementById("player-sub-sync-badge");
@@ -1258,9 +1275,68 @@ function _updateSubSyncUI() {
   if (saveBtn) {
     saveBtn.disabled = !changed;
   }
-  if (speedSelect && !speedChanged) {
-    speedSelect.value = "1";
+  if (speedSelect) {
+    let customOpt = document.getElementById("player-sub-speed-custom");
+    if (!speedChanged) {
+      if (customOpt) customOpt.remove();
+      speedSelect.value = "1";
+    } else {
+      const matched = SUBTITLE_FPS_PRESETS.find(p => Math.abs(p.factor - playerSubSpeedFactor) < 0.0002);
+      if (matched) {
+        if (customOpt) customOpt.remove();
+        speedSelect.value = matched.value;
+      } else {
+        if (!customOpt) {
+          customOpt = document.createElement("option");
+          customOpt.id = "player-sub-speed-custom";
+          speedSelect.appendChild(customOpt);
+        }
+        customOpt.value = playerSubSpeedFactor.toFixed(6);
+        customOpt.textContent = `Custom Drift (${playerSubSpeedFactor.toFixed(4)}x)`;
+        speedSelect.value = customOpt.value;
+      }
+    }
   }
+  _updateFixDriftButtonState();
+}
+
+function applyTwoPointDriftFix() {
+  const video = document.getElementById("player-video");
+  if (!video || !playerSubBaseCues.length) {
+    showToast("Load subtitles first before fixing drift.", "info");
+    return;
+  }
+  const anchor = playerSubBaseCues[0].start;
+  const nowT = video.currentTime || 0;
+  const offset = playerSubOffsetSec || 0;
+
+  if ((nowT - anchor) < 120) {
+    showToast("Seek at least 2 minutes past the first line, nudge +/- until dialogue matches, then click Fix Drift.", "info");
+    return;
+  }
+  if (Math.abs(offset) < 0.5) {
+    showToast("Nudge +/- until this scene matches the audio first, then click Fix Drift.", "info");
+    return;
+  }
+
+  const subT = nowT - offset;
+  if (subT <= anchor + 30) {
+    showToast("Subtitle offset is too large for this position — align the start line first with Start Sub Here.", "error");
+    return;
+  }
+
+  const rawRatio = (nowT - anchor) / (subT - anchor);
+  if (rawRatio < 0.85 || rawRatio > 1.20) {
+    showToast(`Computed speed (${rawRatio.toFixed(4)}x) is outside safe range (0.85x–1.20x). Double-check the nudge and timestamp.`, "error");
+    return;
+  }
+
+  const snapped = SUBTITLE_FPS_PRESETS.find(p => Math.abs(rawRatio - p.factor) / p.factor <= 0.008);
+  const finalFactor = snapped ? snapped.factor : Number(rawRatio.toFixed(6));
+
+  _applyLiveSubOffset(0, finalFactor);
+  const label = snapped ? snapped.label : `${finalFactor.toFixed(4)}x`;
+  showToast(`Drift corrected (${label}) with Line #1 pinned — click Save to File to keep!`, "success");
 }
 
 function _captureBaseCuesIfReady(video) {
