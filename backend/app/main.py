@@ -1133,7 +1133,7 @@ async def stream_file(file_path: str, request: Request):
 
     headers = {
         "Accept-Ranges": "bytes",
-        "Cache-Control": "no-store" if is_part_file else "private, max-age=3600",
+        "Cache-Control": "no-store" if is_part_file else "private, no-cache",
         "ETag": f'"{file_size}-{mtime_int}"',
     }
     return FileResponse(

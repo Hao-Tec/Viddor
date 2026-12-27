@@ -936,7 +936,9 @@ function openPlayerModal(encodedPath, encodedTitle, encodedSubUrl = null) {
   currentPlayerPath = encodedPath;
   currentPlayerTitle = title;
 
-  const streamUrl = `/api/files/stream/${encodedPath}`;
+  const matchedFile = Array.isArray(libraryFiles) ? libraryFiles.find(f => f.relative_path === rawPath) : null;
+  const cacheKey = matchedFile && matchedFile.modified_at ? `?v=${encodeURIComponent(matchedFile.modified_at)}` : `?t=${Date.now()}`;
+  const streamUrl = `/api/files/stream/${encodedPath}${cacheKey}`;
   const downloadUrl = `/api/files/download/${encodedPath}`;
 
   if (titleEl) titleEl.textContent = title;
@@ -949,7 +951,6 @@ function openPlayerModal(encodedPath, encodedTitle, encodedSubUrl = null) {
   const existingTracks = video.querySelectorAll("track");
   existingTracks.forEach(t => t.remove());
 
-  const matchedFile = Array.isArray(libraryFiles) ? libraryFiles.find(f => f.relative_path === rawPath) : null;
   const resolvedSubUrl = encodedSubUrl
     ? _decodeSafe(encodedSubUrl)
     : (matchedFile && matchedFile.subtitle_url ? matchedFile.subtitle_url : null);
