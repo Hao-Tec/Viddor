@@ -78,9 +78,9 @@ Download or clone this repository, make sure Docker Desktop is running, and doub
 | :--- | :--- |
 | **Pop-up ads, fake buttons & redirects to adult sites** | Zero ads, zero trackers, zero third-party download websites — runs 100% locally |
 | **No download button on embedded video players** | 1-click **Browser Grabber** userscript (`v1.4.0`) and bookmarklet (`v3.1`) find hidden video and subtitle links inside embedded players automatically |
-| **Downloads stop, fail, or power cuts wipe your queue** | Multi-connection **Turbo Mode** (`aria2c`), automatic retries, 15s progress checkpoints, and crash-safe `fsync` + `queue.json.bak` auto-recovery |
-| **File downloads, but plays with no sound or a black screen** | Automatically fixes tricky formats, picks **English audio first**, converts audio/video for browsers, and includes a 1-click **Repair for Web** button |
-| **Subtitles missing, wrong format, or out of sync** | Auto-detects `.vtt`/`.srt`, extensionless `text/plain` streams, and JSON subtitle catalogs (Wyzie/Vidcore/Vidfast), converts SRT → WebVTT, skips fake `thumbs.vtt`, and includes a live **Subtitle Sync** bar (`Start Sub Here`, `Auto-Sync`, and permanent **Save to File**) |
+| **Downloads stop, fail, or power cuts wipe your queue** | Multi-connection **Turbo Mode** (`aria2c`), automatic retries, resume clock-mismatch protection (no fake "9-hour" files), 15s progress checkpoints, and crash-safe `fsync` + `queue.json.bak` auto-recovery |
+| **File downloads, but plays with no sound, wrong length, or a black screen** | Automatically fixes tricky formats, repairs mid-file timestamp jumps, picks **English audio first**, converts audio/video for browsers, and includes a 1-click **Repair for Web** button |
+| **Subtitles missing, wrong format, hard to read, or drifting out of sync** | Auto-detects `.vtt`/`.srt` and JSON subtitle catalogs (Wyzie/Vidcore/Vidfast), lets you **upload** `.srt`/`.vtt`/`.ass`/`.ssa` straight into the player, **customize** colors/size/position/presets live, and fix drift in 1 click with **Start Sub Here**, **Fix Drift**, **Auto-Sync**, and **Save to File** |
 | **Logging into one site wipes your other logins** | Built-in **Cookie Vault** merges logins safely across 20+ sites (YouTube, Bilibili, Instagram, course portals, and more) |
 | **Having to wait for a huge movie to finish** | Built-in web player lets you **watch while downloading**, on desktop or your phone over home Wi-Fi |
 
@@ -110,15 +110,17 @@ Download or clone this repository, make sure Docker Desktop is running, and doub
 - **Fast Turbo Downloads & Torrents**: 16-connection acceleration for direct files plus built-in support for `magnet:` torrent links.
 - **Preview Before Downloading**: Click **Inspect** to check the title, duration, and available quality options before starting.
 - **Batch Mode & Playlist Control**: Paste multiple links at once; full playlists only download when you explicitly check the box.
-- **Clip Trimmer**: Save only a specific moment (`HH:MM:SS`–`HH:MM:SS`) without downloading a whole multi-hour video.
+- **Clip Trimmer**: Save only a specific moment with auto-formatted `HH:MM:SS` inputs (no need to type colons). For HLS streams, Viddor slices the playlist so it downloads *only* those exact scenes with a real progress bar — never an empty or broken clip.
 - **Clean Subtitles & Audio**: Optional SponsorBlock ad/intro skipping, embedded chapters, smart companion subtitle detection (`.vtt`/`.srt`, extensionless `text/plain`, Wyzie/JSON catalogs, automatic SRT → WebVTT conversion, parallel `/vd/<id>/subs/` probing), and automatic English audio priority.
 - **Multi-Site Cookie Vault**: Paste or upload exported cookies to download from your logged-in accounts without wiping older site sessions (stored with crash-safe `fsync` writes).
 
 ### Watching, Organizing & Repairing
 - **Built-In Player**: Watch in any desktop or mobile browser with captions, speed control, picture-in-picture, theater mode, keyboard shortcuts, and live playback of in-progress downloads.
-- **Smart Subtitle Sync Engine**: Fix early, late, or drifting captions live inside the player using **`-2s` / `-0.5s` / `+0.5s` / `+2s`** (or **`G` / `H`**, **`[` / `]`**), 1-click **`Start Sub Here`** (starts the entire subtitle file from Line #1 at the current playback time), **FPS Speed Sync** (`25 ↔ 23.976 fps`, `24 ↔ 23.976 fps`), FFmpeg **`Auto-Sync`** audio-onset scanning, and **`Save to File`** to permanently rewrite the `.vtt` file on disk.
-- **Crash-Safe Queue Recovery**: Active transfers checkpoint every 15 seconds using `fsync` writes and a rolling `queue.json.bak` backup so sudden power loss never wipes your queue.
-- **1-Click Repair for Web**: Fixes disguised streaming headers, adds instant seeking (`+faststart`), puts English audio first, and converts stubborn H.265/HEVC or AC3 files so they actually play.
+- **In-Player Subtitle Manager (`CC` Menu)**: Upload `.srt`, `.vtt`, `.ass`, or `.ssa` files right inside the player (click to browse or drag-and-drop directly onto the video), switch between multiple tracks, or delete extras. Auto-converts to browser-ready WebVTT.
+- **Live Subtitle Styling**: Open **CC → Customize** to preview and adjust font size, font style, bold, text & background colors/opacity, edge style (*Shadow*, *Outline*, *Raised*, *None*), and vertical position — or pick one of 4 built-in presets (*Default*, *Cinema Yellow*, *High Contrast*, *Clean Outline*). Settings are saved automatically.
+- **Smart Subtitle Sync & 1-Click `Fix Drift`**: Fix early, late, or drifting captions live using **`-2s` / `-0.5s` / `+0.5s` / `+2s`** (or **`G` / `H`**, **`[` / `]`**), **`Start Sub Here`** (pins Line #1 to the current playback time), plain-English speed options (**`Subs Too Fast (25→23.976 fps)`**, **`Subs Too Slow (23.976→25 fps)`**, **`Tiny Drift Slower/Faster`**), 1-click **`Fix Drift`** (jump >2 min ahead, nudge to match, and Viddor fixes the speed for the whole movie while keeping Line #1 pinned), FFmpeg **`Auto-Sync`**, and **`Save to File`** to permanently rewrite the `.vtt` track.
+- **Crash-Safe Queue & Seamless Resume**: Active transfers checkpoint every 15 seconds using `fsync` writes and a rolling `queue.json.bak` backup so sudden power loss never wipes your queue. Resuming HLS streams automatically prevents duplicate headers and rescales mismatched mirror clocks so movies never end up with a wrong duration.
+- **1-Click Repair for Web**: Fixes disguised streaming headers, repairs mid-file timestamp jumps (losslessly, no re-download), adds instant seeking (`+faststart`), puts English audio first, and converts stubborn H.265/HEVC or AC3 files so they actually play.
 - **Instant Pause & Cancel**: Frees up your internet immediately and saves progress so you can resume later.
 - **Action-Frame Thumbnail Picker**: Click the camera button to jump past black intros to a crisp preview frame.
 - **Folders & Storage Cleanup**: Sort downloads into folders (`Movies`, `Courses`, `Music`, etc.) and clean up leftover temporary files in one click.
@@ -197,10 +199,12 @@ Viddor/
 │   ├── vendor/              # Bundled Tailwind & Lucide icons (100% offline)
 │   └── viddor-sniffer.user.js
 ├── deploy/                  # CasaOS, Dockge/Portainer, Unraid & TrueNAS SCALE templates
+├── tests/
+│   └── test_viddor_regression.py  # Automated regression test suite (26 tests, zero extra deps)
 ├── .github/
 │   ├── ISSUE_TEMPLATE/
 │   ├── PULL_REQUEST_TEMPLATE.md
-│   └── workflows/           # CI syntax/build checks & GHCR multi-arch publishing
+│   └── workflows/           # CI syntax/regression/build checks & GHCR multi-arch publishing
 ├── docs/
 │   ├── icon.svg / icon.png  # Official app icon for homelab templates
 │   └── screenshots/
@@ -229,9 +233,11 @@ Viddor/
 | `GET` | `/api/categories` | List collection categories discovered across subfolders |
 | `GET` / `HEAD` | `/api/files/stream/{path}` | HTTP 206 byte-range stream (supports live `.part` files) |
 | `GET` | `/api/files/download/{path}` | Direct file download |
-| `GET` | `/api/files/subtitle` | Locate companion `.vtt` subtitle URL (with cache-busting timestamp) |
-| `POST` | `/api/files/subtitle/shift` | Permanently shift and/or FPS-scale WebVTT cue timestamps atomically |
-| `POST` | `/api/files/subtitle/autosync` | Analyze audio speech onsets with FFmpeg to suggest a subtitle timing offset |
+| `GET` | `/api/files/subtitle` | List all companion `.vtt` subtitle tracks and primary `subtitle_url` |
+| `POST` | `/api/files/subtitle/upload` | Upload `.srt`/`.vtt`/`.ass`/`.ssa` (auto-converted to WebVTT) with optional label |
+| `DELETE` | `/api/files/subtitle` | Delete a specific companion subtitle track (`subtitle_file`) |
+| `POST` | `/api/files/subtitle/shift` | Permanently shift and/or FPS-scale a `.vtt` track atomically (optional `subtitle_file`) |
+| `POST` | `/api/files/subtitle/autosync` | Analyze audio speech onsets with FFmpeg to suggest a subtitle timing offset (optional `subtitle_file`) |
 | `POST` | `/api/files/repair` | Strip disguised headers, fix codecs/audio priority, and apply `+faststart` |
 | `DELETE` | `/api/files` | Delete a file with stem-matched companion thumbnails and subtitles |
 | `GET` | `/api/cookies` | Inspect cookie vault status, domain counts, and detected platforms |
