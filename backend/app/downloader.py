@@ -16,6 +16,148 @@ from .config import DOWNLOAD_DIR, COOKIES_FILE, QUEUE_FILE, MAX_CONCURRENT
 from .models import DownloadRequest, JobInfo
 
 
+def _parse_ts_to_seconds(ts: str) -> Optional[float]:
+    """Parses HH:MM:SS, MM:SS, or plain seconds into float seconds."""
+    if not ts or not isinstance(ts, str):
+        return None
+    s = ts.strip()
+    if not s:
+        return None
+    parts = s.split(":")
+    try:
+        if len(parts) == 1:
+            return max(0.0, float(parts[0]))
+        if len(parts) == 2:
+            return max(0.0, int(parts[0]) * 60 + float(parts[1]))
+        if len(parts) == 3:
+            return max(0.0, int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2]))
+    except ValueError:
+        return None
+    return None
+
+
+def _slice_hls_playlist_for_clip(
+    job_id: str,
+    url: str,
+    start_sec: float,
+    end_sec: Optional[float],
+    quality: str,
+    referer: Optional[str],
+) -> Optional[Path]:
+    """
+    Slices an HLS VOD playlist (master or media) into a tiny local .m3u8 containing ONLY
+    the segments covering [start_sec, end_sec] (plus #EXT-X-MAP / #EXT-X-KEY headers).
+    Lets yt-dlp download the exact segment range natively with real progress, avoiding
+    FFmpeg's fMP4 seek bug (`Invalid NAL unit size` / 262-byte empty output).
+    """
+    ref = (referer or "").strip() or _origin_from_url(url) or url
+    hdrs = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
+        "Referer": ref,
+    }
+    orig = _origin_from_url(ref)
+    if orig:
+        hdrs["Origin"] = orig
+
+    def _fetch_text(target_u: str) -> str:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        req_obj = urllib.request.Request(target_u, headers=hdrs)
+        with urllib.request.urlopen(req_obj, timeout=15, context=ctx) as resp:
+            return resp.read(8 * 1024 * 1024).decode("utf-8", errors="replace")
+
+    try:
+        manifest_text = _fetch_text(url)
+        media_url = url
+
+        # If this is a master playlist, pick the variant matching requested quality
+        if "#EXT-X-STREAM-INF" in manifest_text:
+            variants = []
+            lines = [ln.strip() for ln in manifest_text.splitlines() if ln.strip()]
+            for i, ln in enumerate(lines):
+                if ln.startswith("#EXT-X-STREAM-INF") and i + 1 < len(lines) and not lines[i + 1].startswith("#"):
+                    res_m = re.search(r'RESOLUTION=\d+x(\d+)', ln)
+                    bw_m = re.search(r'BANDWIDTH=(\d+)', ln)
+                    h_val = int(res_m.group(1)) if res_m else 0
+                    bw_val = int(bw_m.group(1)) if bw_m else 0
+                    variants.append((h_val, bw_val, urljoin(url, lines[i + 1])))
+            if not variants:
+                return None
+            target_h = int(quality) if quality and quality.isdigit() else 0
+            if target_h > 0:
+                eligible = [v for v in variants if v[0] and v[0] <= target_h]
+                chosen = max(eligible, key=lambda v: (v[0], v[1])) if eligible else min(variants, key=lambda v: (v[0] or 9999, -v[1]))
+            else:
+                chosen = max(variants, key=lambda v: (v[0], v[1]))
+            media_url = chosen[2]
+            manifest_text = _fetch_text(media_url)
+
+        if "#EXTINF" not in manifest_text:
+            return None
+
+        header_lines: List[str] = ["#EXTM3U"]
+        selected_segs: List[str] = []
+        cum_t = 0.0
+        cur_inf: Optional[str] = None
+        cur_dur = 0.0
+        pending_tags: List[str] = []
+        seen_first_seg = False
+
+        for raw_ln in manifest_text.splitlines():
+            ln = raw_ln.strip()
+            if not ln or ln == "#EXTM3U" or ln == "#EXT-X-ENDLIST":
+                continue
+            if ln.startswith("#EXT-X-MAP:"):
+                ln = re.sub(r'URI="([^"]+)"', lambda m: f'URI="{urljoin(media_url, m.group(1))}"', ln)
+                if not seen_first_seg:
+                    header_lines.append(ln)
+                else:
+                    pending_tags.append(ln)
+            elif ln.startswith("#EXT-X-KEY:"):
+                ln = re.sub(r'URI="([^"]+)"', lambda m: f'URI="{urljoin(media_url, m.group(1))}"', ln)
+                if not seen_first_seg:
+                    header_lines.append(ln)
+                else:
+                    pending_tags.append(ln)
+            elif ln.startswith(("#EXT-X-VERSION", "#EXT-X-TARGETDURATION", "#EXT-X-MEDIA-SEQUENCE", "#EXT-X-PLAYLIST-TYPE", "#EXT-X-INDEPENDENT-SEGMENTS")):
+                if not seen_first_seg:
+                    header_lines.append(ln)
+            elif ln.startswith("#EXTINF:"):
+                seen_first_seg = True
+                cur_inf = ln
+                dm = re.search(r'#EXTINF:([0-9.]+)', ln)
+                cur_dur = float(dm.group(1)) if dm else 6.0
+            elif ln.startswith("#"):
+                if seen_first_seg:
+                    pending_tags.append(ln)
+            else:
+                if cur_inf is None:
+                    continue
+                seg_start = cum_t
+                seg_end = cum_t + cur_dur
+                cum_t = seg_end
+                in_range = (seg_end > start_sec) and (end_sec is None or seg_start < end_sec)
+                if in_range:
+                    selected_segs.extend(pending_tags)
+                    selected_segs.append(cur_inf)
+                    selected_segs.append(urljoin(media_url, ln))
+                pending_tags.clear()
+                cur_inf = None
+
+        if not selected_segs:
+            return None
+
+        clip_dir = QUEUE_FILE.parent / "clips"
+        clip_dir.mkdir(parents=True, exist_ok=True)
+        out_m3u8 = clip_dir / f"{job_id}.m3u8"
+        out_lines = header_lines + selected_segs + ["#EXT-X-ENDLIST"]
+        out_m3u8.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+        return out_m3u8
+    except Exception:
+        return None
+
+
 def _origin_from_url(url: str) -> str:
     """Extracts RFC 6454 scheme://host[:port] origin from an arbitrary URL."""
     if not url or not isinstance(url, str):
@@ -1593,15 +1735,29 @@ class DownloadManager:
                 "--downloader-args", "aria2c:-x 16 -s 16 -k 1M -j 16 --summary-interval=1"
             ])
 
-        # Timestamp Clip Trimmer (fast stream-copy segment extraction — avoids slow full re-encode)
-        # Also allow disguised HLS segment extensions (.xml, .png, etc.) used by Cloudflare worker proxies.
+        # Timestamp Clip Trimmer:
+        # For HLS VOD manifests (.m3u8 / /hls/), slice the playlist locally so yt-dlp downloads
+        # ONLY the exact segments natively (zero FFmpeg seek bugs, real progress bar, works on fMP4).
+        is_hls_target = ".m3u8" in job.url.lower() or "/hls/" in job.url.lower()
+        effective_target_url = job.url
         if is_clip:
             start_ts = raw_start if raw_start else "00:00:00"
             end_ts = raw_end if raw_end else "inf"
-            cmd.extend([
-                "--download-sections", f"*{start_ts}-{end_ts}",
-                "--downloader-args", "ffmpeg_i:-allowed_extensions ALL -allowed_segment_extensions ALL -extension_picky 0",
-            ])
+            sliced_m3u8: Optional[Path] = None
+            if is_hls_target:
+                s_sec = _parse_ts_to_seconds(raw_start) if raw_start else 0.0
+                e_sec = _parse_ts_to_seconds(raw_end) if raw_end else None
+                sliced_m3u8 = _slice_hls_playlist_for_clip(
+                    job.id, job.url, s_sec or 0.0, e_sec, req.quality, ref
+                )
+            if sliced_m3u8 and sliced_m3u8.exists():
+                effective_target_url = sliced_m3u8.resolve().as_uri()
+                cmd.extend(["--enable-file-urls", "--hls-prefer-native"])
+            else:
+                cmd.extend([
+                    "--download-sections", f"*{start_ts}-{end_ts}",
+                    "--downloader-args", "ffmpeg_i:-allowed_extensions ALL -allowed_segment_extensions ALL -extension_picky 0",
+                ])
 
         # SponsorBlock & Chapter Processing
         if req.sponsorblock_remove:
@@ -1686,7 +1842,7 @@ class DownloadManager:
             ])
 
         # URL
-        cmd.append(job.url)
+        cmd.append(effective_target_url)
         return cmd
 
     async def _worker(self, worker_name: str):
@@ -2004,6 +2160,24 @@ class DownloadManager:
                     if job.filepath:
                         try:
                             fp = Path(job.filepath)
+                            is_audio_job = req.quality.startswith("audio-")
+                            if fp.exists() and not is_audio_job and fp.stat().st_size < 10 * 1024:
+                                bad_sz = fp.stat().st_size
+                                try:
+                                    fp.unlink()
+                                except Exception:
+                                    pass
+                                job.status = "failed"
+                                job.speed = "--"
+                                job.eta = "Failed"
+                                job.error = (
+                                    f"Downloaded video file is empty/invalid ({bad_sz} bytes). "
+                                    "The source stream or clip range returned no playable frames."
+                                )
+                                await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] {job.error}")
+                                self._save_queue()
+                                await self.broadcast_status()
+                                continue
                             if fp.exists():
                                 # 1. Download any provided external companion subtitles (.vtt/.srt) off the event loop
                                 effective_sub_urls: List[str] = []
