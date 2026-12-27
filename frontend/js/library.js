@@ -467,42 +467,634 @@ function renderLibrary(files) {
 let currentPlayerPath = null;
 let currentPlayerTitle = null;
 let currentPlayerSubUrl = null;
+let currentPlayerSubTracks = [];
+let currentPlayerSubFilename = null;
+let lastSelectedSubFilename = null;
 let playerSubtitlesActive = true;
 let playerSubOffsetSec = 0;
 let playerSubSpeedFactor = 1.0;
 let playerSubBaseCues = []; // [{ start, end }] captured once when the track loads
 
 const PLAYER_SPEED_STEPS = [1, 1.25, 1.5, 2, 0.75];
+const SUBTITLE_STYLE_STORAGE_KEY = "viddor_subtitle_style";
 
-function _updatePlayerSubButtonUI(active) {
-  const btn = document.getElementById("player-sub-toggle-btn");
+const DEFAULT_SUBTITLE_STYLE = {
+  fontSize: 100,
+  fontFamily: "sans",
+  fontBold: false,
+  textColor: "#ffffff",
+  textOpacity: 100,
+  bgColor: "#000000",
+  bgOpacity: 65,
+  edgeStyle: "shadow",
+  bottomOffset: 10,
+};
+
+const SUBTITLE_PRESETS = {
+  default: { ...DEFAULT_SUBTITLE_STYLE },
+  cinema: {
+    fontSize: 110,
+    fontFamily: "sans",
+    fontBold: true,
+    textColor: "#fde047",
+    textOpacity: 100,
+    bgColor: "#000000",
+    bgOpacity: 0,
+    edgeStyle: "outline",
+    bottomOffset: 10,
+  },
+  contrast: {
+    fontSize: 115,
+    fontFamily: "sans",
+    fontBold: true,
+    textColor: "#ffffff",
+    textOpacity: 100,
+    bgColor: "#000000",
+    bgOpacity: 90,
+    edgeStyle: "none",
+    bottomOffset: 12,
+  },
+  outline: {
+    fontSize: 105,
+    fontFamily: "rounded",
+    fontBold: false,
+    textColor: "#ffffff",
+    textOpacity: 100,
+    bgColor: "#000000",
+    bgOpacity: 0,
+    edgeStyle: "outline",
+    bottomOffset: 10,
+  },
+};
+
+function _loadSubtitleStyle() {
+  try {
+    const raw = localStorage.getItem(SUBTITLE_STYLE_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_SUBTITLE_STYLE };
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return { ...DEFAULT_SUBTITLE_STYLE };
+    return { ...DEFAULT_SUBTITLE_STYLE, ...parsed };
+  } catch (_) {
+    return { ...DEFAULT_SUBTITLE_STYLE };
+  }
+}
+
+let playerSubtitleStyle = _loadSubtitleStyle();
+
+function _hexToRgba(hex, opacityPct) {
+  const clean = String(hex || "#000000").replace("#", "").trim();
+  const full = clean.length === 3
+    ? clean.split("").map(c => c + c).join("")
+    : (clean.length === 6 ? clean : "000000");
+  const r = parseInt(full.slice(0, 2), 16) || 0;
+  const g = parseInt(full.slice(2, 4), 16) || 0;
+  const b = parseInt(full.slice(4, 6), 16) || 0;
+  const a = Math.max(0, Math.min(1, Number(opacityPct) / 100));
+  return `rgba(${r}, ${g}, ${b}, ${a.toFixed(2)})`;
+}
+
+function _getSubtitleFontCss(family) {
+  if (family === "serif") return "Georgia, Cambria, 'Times New Roman', serif";
+  if (family === "mono") return "'JetBrains Mono', 'Fira Code', Consolas, Monaco, monospace";
+  if (family === "rounded") return "'Nunito', 'SF Pro Rounded', ui-rounded, 'Segoe UI', system-ui, sans-serif";
+  return "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif";
+}
+
+function _getSubtitleEdgeShadow(edgeStyle) {
+  if (edgeStyle === "outline") {
+    return "-1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000, 0 2px 4px rgba(0,0,0,0.9)";
+  }
+  if (edgeStyle === "raised") {
+    return "0 2px 0 rgba(0,0,0,0.95), 0 4px 8px rgba(0,0,0,0.75)";
+  }
+  if (edgeStyle === "none") {
+    return "none";
+  }
+  return "0 2px 6px rgba(0,0,0,0.92), 0 1px 2px rgba(0,0,0,0.95)";
+}
+
+function _syncRangeSliderUI(el, val, labelId, suffix) {
+  if (el) {
+    el.value = String(val);
+    el.style.setProperty("--attr-min", el.min || "0");
+    el.style.setProperty("--attr-max", el.max || "100");
+    el.style.setProperty("--control-value", String(val));
+    el.setAttribute("aria-valuetext", `${val}${suffix}`);
+  }
+  const lbl = document.getElementById(labelId);
+  if (lbl) lbl.textContent = `${val}${suffix}`;
+}
+
+function applySubtitleStyle(save = true) {
+  const s = playerSubtitleStyle;
+  if (save) {
+    try {
+      localStorage.setItem(SUBTITLE_STYLE_STORAGE_KEY, JSON.stringify(s));
+    } catch (_) {}
+  }
+
+  const fgRgba = _hexToRgba(s.textColor, s.textOpacity);
+  const bgRgba = _hexToRgba(s.bgColor, s.bgOpacity);
+  const fontCss = _getSubtitleFontCss(s.fontFamily);
+  const shadowCss = _getSubtitleEdgeShadow(s.edgeStyle);
+  const weight = s.fontBold ? "700" : "500";
+  const scaleFactor = Math.max(0.6, Math.min(2.0, Number(s.fontSize || 100) / 100));
+
+  // 1. Live custom subtitle overlay on the video stage
+  const overlay = document.getElementById("player-sub-overlay");
+  const overlayText = document.getElementById("player-sub-overlay-text");
+  if (overlay) {
+    overlay.style.bottom = `${Math.max(4, Math.min(35, Number(s.bottomOffset || 10)))}%`;
+  }
+  if (overlayText) {
+    overlayText.style.color = fgRgba;
+    overlayText.style.backgroundColor = bgRgba;
+    overlayText.style.fontFamily = fontCss;
+    overlayText.style.fontWeight = weight;
+    overlayText.style.textShadow = shadowCss;
+    overlayText.style.fontSize = `clamp(12px, ${(1.12 * scaleFactor).toFixed(3)}rem, ${(2.8 * scaleFactor).toFixed(3)}rem)`;
+  }
+
+  // 2. Customize view live preview box
+  const previewText = document.getElementById("player-sub-preview-text");
+  if (previewText) {
+    previewText.style.color = fgRgba;
+    previewText.style.backgroundColor = bgRgba;
+    previewText.style.fontFamily = fontCss;
+    previewText.style.fontWeight = weight;
+    previewText.style.textShadow = shadowCss;
+    previewText.style.fontSize = `${Math.max(10, Math.min(22, Math.round(13 * scaleFactor)))}px`;
+  }
+
+  // 3. Native ::cue fallback for OS/iOS <video> fullscreen (concrete values, no CSS vars inside ::cue)
+  let cueStyleEl = document.getElementById("viddor-cue-style");
+  if (!cueStyleEl) {
+    cueStyleEl = document.createElement("style");
+    cueStyleEl.id = "viddor-cue-style";
+    document.head.appendChild(cueStyleEl);
+  }
+  cueStyleEl.textContent = `#player-video::cue { color: ${fgRgba}; background-color: ${bgRgba}; font-family: ${fontCss}; font-weight: ${weight}; text-shadow: ${shadowCss}; font-size: ${Math.round(scaleFactor * 100)}%; }`;
+
+  // 4. Sync control readouts & active states
+  _syncRangeSliderUI(document.getElementById("sub-style-size"), s.fontSize, "sub-style-size-val", "%");
+  _syncRangeSliderUI(document.getElementById("sub-style-text-opacity"), s.textOpacity, "sub-style-text-opacity-val", "%");
+  _syncRangeSliderUI(document.getElementById("sub-style-bg-opacity"), s.bgOpacity, "sub-style-bg-opacity-val", "%");
+  _syncRangeSliderUI(document.getElementById("sub-style-bottom"), s.bottomOffset, "sub-style-bottom-val", "%");
+
+  const fontSel = document.getElementById("sub-style-font");
+  if (fontSel) fontSel.value = s.fontFamily;
+  const boldBtn = document.getElementById("sub-style-bold");
+  if (boldBtn) {
+    boldBtn.setAttribute("aria-pressed", s.fontBold ? "true" : "false");
+    boldBtn.classList.toggle("border-emerald-500", s.fontBold);
+    boldBtn.classList.toggle("bg-emerald-500/20", s.fontBold);
+    boldBtn.classList.toggle("text-emerald-300", s.fontBold);
+  }
+  const textPicker = document.getElementById("sub-style-text-color");
+  if (textPicker) textPicker.value = s.textColor;
+  const bgPicker = document.getElementById("sub-style-bg-color");
+  if (bgPicker) bgPicker.value = s.bgColor;
+
+  document.querySelectorAll("[data-sub-text-color]").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.subTextColor.toLowerCase() === String(s.textColor).toLowerCase());
+  });
+  document.querySelectorAll("[data-sub-bg-color]").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.subBgColor.toLowerCase() === String(s.bgColor).toLowerCase());
+  });
+  document.querySelectorAll("[data-sub-edge]").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.subEdge === s.edgeStyle);
+  });
+  document.querySelectorAll("[data-sub-preset]").forEach(btn => {
+    const p = SUBTITLE_PRESETS[btn.dataset.subPreset];
+    const match = p && Object.keys(DEFAULT_SUBTITLE_STYLE).every(k => String(p[k]).toLowerCase() === String(s[k]).toLowerCase());
+    btn.classList.toggle("active", Boolean(match));
+  });
+}
+
+function updateSubtitleStyleProp(prop, value) {
+  playerSubtitleStyle = { ...playerSubtitleStyle, [prop]: value };
+  applySubtitleStyle(true);
+}
+
+function toggleSubtitleStyleBold() {
+  updateSubtitleStyleProp("fontBold", !playerSubtitleStyle.fontBold);
+}
+
+function applySubtitlePreset(name) {
+  const preset = SUBTITLE_PRESETS[name];
+  if (!preset) return;
+  playerSubtitleStyle = { ...preset };
+  applySubtitleStyle(true);
+}
+
+function resetSubtitleStyle() {
+  playerSubtitleStyle = { ...DEFAULT_SUBTITLE_STYLE };
+  applySubtitleStyle(true);
+  showToast("Subtitle appearance reset to default", "info");
+}
+
+function _sanitizeCueTextToHtml(rawText) {
+  if (!rawText) return "";
+  const esc = typeof escapeHtml === "function"
+    ? escapeHtml(String(rawText))
+    : String(rawText).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  return esc
+    .replace(/&lt;(\/?)(i|b|u)&gt;/gi, "<$1$2>")
+    .replace(/&lt;br\s*\/?&gt;/gi, "<br>")
+    .replace(/\r?\n/g, "<br>");
+}
+
+function _isNativeVideoFullscreen(video) {
+  return Boolean(video && (document.fullscreenElement === video || document.webkitFullscreenElement === video));
+}
+
+function _renderActiveSubtitleCues() {
+  const video = document.getElementById("player-video");
+  const overlay = document.getElementById("player-sub-overlay");
+  const overlayText = document.getElementById("player-sub-overlay-text");
+  if (!video || !overlay || !overlayText) return;
+
+  const track = video.textTracks && video.textTracks[0];
+  if (!track || !playerSubtitlesActive) {
+    overlay.classList.add("hidden");
+    overlayText.innerHTML = "";
+    if (track) track.mode = "disabled";
+    return;
+  }
+
+  // Native <video> fullscreen cannot paint HTML overlays on top of the video surface
+  if (_isNativeVideoFullscreen(video)) {
+    track.mode = "showing";
+    overlay.classList.add("hidden");
+    overlayText.innerHTML = "";
+    return;
+  }
+
+  track.mode = "hidden";
+  const active = track.activeCues;
+  if (!active || active.length === 0) {
+    overlay.classList.add("hidden");
+    overlayText.innerHTML = "";
+    return;
+  }
+
+  const parts = [];
+  for (let i = 0; i < active.length; i++) {
+    const cue = active[i];
+    if (cue && typeof cue.text === "string" && cue.text.trim()) {
+      parts.push(_sanitizeCueTextToHtml(cue.text.trim()));
+    }
+  }
+  if (!parts.length) {
+    overlay.classList.add("hidden");
+    overlayText.innerHTML = "";
+    return;
+  }
+
+  overlayText.innerHTML = parts.join("<br>");
+  overlay.classList.remove("hidden");
+}
+
+function _positionSubtitlePopoverFallback() {
+  if (typeof CSS !== "undefined" && CSS.supports && CSS.supports("position-area: block-end")) return;
+  const trigger = document.getElementById("player-sub-menu-trigger");
+  const pop = document.getElementById("player-sub-popover");
+  if (!trigger || !pop) return;
+  const rect = trigger.getBoundingClientRect();
+  const popWidth = Math.min(312, window.innerWidth - 24);
+  const left = Math.max(12, Math.min(window.innerWidth - popWidth - 12, rect.right - popWidth));
+  const top = Math.min(window.innerHeight - 160, Math.max(12, rect.bottom + 6));
+  pop.style.left = `${left}px`;
+  pop.style.top = `${top}px`;
+}
+
+function showPlayerSubView(viewName) {
+  const mainEl = document.getElementById("player-sub-view-main");
+  const customEl = document.getElementById("player-sub-view-customize");
+  const uploadEl = document.getElementById("player-sub-view-upload");
+  const statusEl = document.getElementById("player-sub-upload-status");
+  if (mainEl) mainEl.classList.toggle("hidden", viewName !== "main");
+  if (customEl) customEl.classList.toggle("hidden", viewName !== "customize");
+  if (uploadEl) uploadEl.classList.toggle("hidden", viewName !== "upload");
+  if (statusEl && viewName !== "upload") statusEl.classList.add("hidden");
+  if (viewName === "customize") applySubtitleStyle(false);
+  const pop = document.getElementById("player-sub-popover");
+  if (pop && window.lucide) lucide.createIcons({ root: pop });
+}
+
+function closePlayerSubPopover() {
+  const pop = document.getElementById("player-sub-popover");
+  if (!pop) return;
+  if (typeof pop.hidePopover === "function") {
+    try {
+      if (pop.matches(":popover-open")) pop.hidePopover();
+    } catch (_) {}
+  } else {
+    pop.removeAttribute("open");
+  }
+}
+
+function _updatePlayerSubButtonUI(active = playerSubtitlesActive) {
+  const btn = document.getElementById("player-sub-menu-trigger");
   const stateEl = document.getElementById("player-sub-toggle-state");
+  const syncRow = document.getElementById("player-sub-menu-sync-row");
+  const hasTracks = currentPlayerSubTracks.length > 0 || Boolean(currentPlayerSubUrl);
+
+  if (syncRow) syncRow.classList.toggle("hidden", !hasTracks);
   if (!btn || !stateEl) return;
 
+  if (!hasTracks) {
+    stateEl.textContent = "Add";
+    btn.className = "px-2 sm:px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 text-xs font-medium flex items-center space-x-1 transition whitespace-nowrap flex-shrink-0";
+    return;
+  }
+
   if (active) {
-    stateEl.textContent = "ON";
+    const activeTrack = currentPlayerSubTracks.find(t => t.filename === currentPlayerSubFilename);
+    const label = activeTrack ? activeTrack.label : "ON";
+    stateEl.textContent = label.length > 10 ? `${label.slice(0, 9)}…` : label;
     btn.className = "px-2 sm:px-2.5 py-1 rounded border border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-medium flex items-center space-x-1 transition whitespace-nowrap flex-shrink-0";
   } else {
     stateEl.textContent = "OFF";
     btn.className = "px-2 sm:px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-400 text-xs font-medium flex items-center space-x-1 transition whitespace-nowrap flex-shrink-0";
   }
-  if (window.lucide) lucide.createIcons({ root: btn });
+}
+
+function renderPlayerSubTracksList() {
+  const listEl = document.getElementById("player-sub-tracks-list");
+  if (!listEl) return;
+  const esc = typeof escapeHtml === "function" ? escapeHtml : (s => String(s || ""));
+  const offChecked = !playerSubtitlesActive || !currentPlayerSubUrl;
+
+  let html = `
+    <div class="player-sub-track-row">
+      <button type="button" role="radio" aria-checked="${offChecked ? "true" : "false"}" onclick="selectPlayerSubtitleTrack(null)" class="player-sub-radio-btn">
+        <span class="player-sub-radio-dot" aria-hidden="true"></span>
+        <span class="truncate">Off</span>
+      </button>
+    </div>
+  `;
+
+  if (currentPlayerSubTracks.length === 0) {
+    html += `<p class="px-3 py-2 text-[11px] text-slate-400">No subtitles attached yet. Click <strong>Upload Subtitles</strong> above to add a .srt, .vtt, or .ass file.</p>`;
+  } else {
+    currentPlayerSubTracks.forEach(track => {
+      const checked = playerSubtitlesActive && currentPlayerSubFilename === track.filename;
+      const safeFile = encodeURIComponent(track.filename).replace(/'/g, "%27");
+      html += `
+        <div class="player-sub-track-row">
+          <button type="button" role="radio" aria-checked="${checked ? "true" : "false"}" onclick="selectPlayerSubtitleTrack(_decodeSafe('${safeFile}'))" class="player-sub-radio-btn" title="${esc(track.filename)}">
+            <span class="player-sub-radio-dot" aria-hidden="true"></span>
+            <span class="truncate">${esc(track.label || track.filename)}</span>
+          </button>
+          <button type="button" onclick="deletePlayerSubtitleTrack(event, '${safeFile}')" aria-label="Remove subtitle ${esc(track.label || track.filename)}" title="Delete subtitle file" class="p-1.5 rounded text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition flex-shrink-0">
+            <i data-lucide="trash-2" aria-hidden="true" class="w-3.5 h-3.5"></i>
+          </button>
+        </div>
+      `;
+    });
+  }
+
+  listEl.innerHTML = html;
+  if (window.lucide) lucide.createIcons({ root: listEl });
+}
+
+function selectPlayerSubtitleTrack(filenameOrNull) {
+  const video = document.getElementById("player-video");
+  if (!filenameOrNull) {
+    playerSubtitlesActive = false;
+    currentPlayerSubFilename = null;
+    if (video && video.textTracks) {
+      for (let i = 0; i < video.textTracks.length; i++) {
+        video.textTracks[i].mode = "disabled";
+      }
+    }
+    _renderActiveSubtitleCues();
+    _updatePlayerSubButtonUI(false);
+    renderPlayerSubTracksList();
+    return;
+  }
+
+  const chosen = currentPlayerSubTracks.find(t => t.filename === filenameOrNull);
+  if (!chosen || !video) return;
+
+  lastSelectedSubFilename = chosen.filename;
+  currentPlayerSubFilename = chosen.filename;
+  playerSubtitlesActive = true;
+  attachSubtitleTrackToPlayer(video, chosen.url, chosen);
+  renderPlayerSubTracksList();
+  _updatePlayerSubButtonUI(true);
+}
+
+async function refreshPlayerSubtitleTracks(rawPath, preferFilename = null) {
+  const modal = document.getElementById("player-modal");
+  const video = document.getElementById("player-video");
+  if (!rawPath) return;
+
+  try {
+    const res = await fetch(`/api/files/subtitle?path=${encodeURIComponent(rawPath)}`, { cache: "no-store" });
+    if (!res.ok) return;
+    const data = await _readJsonSafe(res, null);
+    if (!data || !modal?.open || _decodeSafe(currentPlayerPath) !== rawPath) return;
+
+    currentPlayerSubTracks = Array.isArray(data.tracks) ? data.tracks : [];
+    const syncToggleBtn = document.getElementById("player-sub-sync-toggle-btn");
+
+    if (currentPlayerSubTracks.length === 0) {
+      currentPlayerSubUrl = null;
+      currentPlayerSubFilename = null;
+      if (syncToggleBtn) syncToggleBtn.classList.add("hidden");
+      renderPlayerSubTracksList();
+      _updatePlayerSubButtonUI(false);
+      _renderActiveSubtitleCues();
+      return;
+    }
+
+    let picked = null;
+    if (preferFilename) {
+      picked = currentPlayerSubTracks.find(t => t.filename === preferFilename) || null;
+    }
+    if (!picked && currentPlayerSubFilename) {
+      picked = currentPlayerSubTracks.find(t => t.filename === currentPlayerSubFilename) || null;
+    }
+    if (!picked && currentPlayerSubUrl) {
+      const baseCur = currentPlayerSubUrl.split("?")[0];
+      picked = currentPlayerSubTracks.find(t => t.url.split("?")[0] === baseCur) || null;
+    }
+    if (!picked) {
+      picked = currentPlayerSubTracks[0];
+    }
+
+    if (picked) {
+      const needsAttach = !currentPlayerSubUrl || currentPlayerSubUrl.split("?")[0] !== picked.url.split("?")[0] || preferFilename !== null;
+      currentPlayerSubFilename = picked.filename;
+      lastSelectedSubFilename = picked.filename;
+      if (needsAttach && video && playerSubtitlesActive) {
+        attachSubtitleTrackToPlayer(video, picked.url, picked);
+      } else {
+        currentPlayerSubUrl = picked.url;
+        if (syncToggleBtn) {
+          syncToggleBtn.classList.remove("hidden");
+          if (window.lucide) lucide.createIcons({ root: syncToggleBtn });
+        }
+      }
+    }
+
+    renderPlayerSubTracksList();
+    _updatePlayerSubButtonUI(playerSubtitlesActive);
+  } catch (_) {}
+}
+
+async function uploadPlayerSubtitleFile(file) {
+  if (!file || !currentPlayerPath) return;
+  const decodedPath = _decodeSafe(currentPlayerPath);
+  const labelInput = document.getElementById("player-sub-upload-label");
+  const statusEl = document.getElementById("player-sub-upload-status");
+  const dropzone = document.getElementById("player-sub-dropzone");
+  const ext = (file.name.split(".").pop() || "").toLowerCase();
+  if (!["vtt", "srt", "ass", "ssa", "txt"].includes(ext)) {
+    const msg = "Please select a .srt, .vtt, .ass, or .ssa subtitle file.";
+    if (statusEl) {
+      statusEl.textContent = msg;
+      statusEl.className = "text-[11px] text-center font-medium text-rose-400";
+    }
+    showToast(msg, "error");
+    return;
+  }
+
+  if (statusEl) {
+    statusEl.textContent = `Uploading "${file.name}"...`;
+    statusEl.className = "text-[11px] text-center font-medium text-emerald-400";
+  }
+  if (dropzone) dropzone.classList.add("opacity-60", "pointer-events-none");
+
+  const formData = new FormData();
+  formData.append("path", decodedPath);
+  formData.append("file", file);
+  if (labelInput && labelInput.value.trim()) {
+    formData.append("label", labelInput.value.trim());
+  }
+
+  try {
+    const res = await fetch("/api/files/subtitle/upload", {
+      method: "POST",
+      body: formData,
+    });
+    const data = await _readJsonSafe(res, {});
+    if (res.ok && data.success && data.track) {
+      currentPlayerSubTracks = Array.isArray(data.tracks) ? data.tracks : [data.track];
+      if (labelInput) labelInput.value = "";
+      if (statusEl) statusEl.classList.add("hidden");
+      selectPlayerSubtitleTrack(data.track.filename);
+      showPlayerSubView("main");
+      showToast(`Loaded subtitle: ${data.track.label}`, "success");
+      loadLibrary(false, true);
+    } else {
+      const errMsg = _readApiErr(data, "Failed to upload subtitle file.");
+      if (statusEl) {
+        statusEl.textContent = errMsg;
+        statusEl.className = "text-[11px] text-center font-medium text-rose-400";
+      }
+      showToast(errMsg, "error");
+    }
+  } catch (err) {
+    const errMsg = "Upload error: " + (err.message || err);
+    if (statusEl) {
+      statusEl.textContent = errMsg;
+      statusEl.className = "text-[11px] text-center font-medium text-rose-400";
+    }
+    showToast(errMsg, "error");
+  } finally {
+    if (dropzone) dropzone.classList.remove("opacity-60", "pointer-events-none");
+  }
+}
+
+function handlePlayerSubtitleFileSelected(event) {
+  const file = event.target.files?.[0];
+  event.target.value = "";
+  if (file) uploadPlayerSubtitleFile(file);
+}
+
+function deletePlayerSubtitleTrack(event, encodedFilename) {
+  if (event) {
+    event.stopPropagation();
+    event.preventDefault();
+  }
+  if (!currentPlayerPath) return;
+  const filename = _decodeSafe(encodedFilename);
+  const decodedPath = _decodeSafe(currentPlayerPath);
+
+  showConfirm({
+    title: "Delete Subtitle Track",
+    message: `Remove subtitle file:\n"${filename}"?`,
+    okText: "Delete",
+    okColor: "rose",
+    onConfirm: async () => {
+      try {
+        const res = await fetch(
+          `/api/files/subtitle?path=${encodeURIComponent(decodedPath)}&subtitle_file=${encodeURIComponent(filename)}`,
+          { method: "DELETE" }
+        );
+        const data = await _readJsonSafe(res, {});
+        if (res.ok && data.success) {
+          currentPlayerSubTracks = Array.isArray(data.tracks) ? data.tracks : [];
+          if (currentPlayerSubFilename === filename) {
+            const video = document.getElementById("player-video");
+            if (currentPlayerSubTracks.length > 0) {
+              selectPlayerSubtitleTrack(currentPlayerSubTracks[0].filename);
+            } else {
+              currentPlayerSubUrl = null;
+              currentPlayerSubFilename = null;
+              if (video) {
+                video.querySelectorAll("track").forEach(t => t.remove());
+              }
+              const syncToggleBtn = document.getElementById("player-sub-sync-toggle-btn");
+              if (syncToggleBtn) syncToggleBtn.classList.add("hidden");
+              togglePlayerSubSyncBar(false);
+              _renderActiveSubtitleCues();
+            }
+          }
+          renderPlayerSubTracksList();
+          _updatePlayerSubButtonUI(playerSubtitlesActive && Boolean(currentPlayerSubUrl));
+          showToast("Subtitle track removed", "success");
+          loadLibrary(false, true);
+        } else {
+          showToast(_readApiErr(data, "Could not delete subtitle track."), "error");
+        }
+      } catch (err) {
+        showToast("Delete subtitle error: " + (err.message || err), "error");
+      }
+    }
+  });
 }
 
 function togglePlayerSubtitles() {
-  const video = document.getElementById("player-video");
-  if (!video) return;
-
-  playerSubtitlesActive = !playerSubtitlesActive;
-
-  if (video.textTracks) {
-    for (let i = 0; i < video.textTracks.length; i++) {
-      video.textTracks[i].mode = playerSubtitlesActive ? "showing" : "disabled";
+  if (currentPlayerSubTracks.length === 0 && !currentPlayerSubUrl) {
+    const pop = document.getElementById("player-sub-popover");
+    showPlayerSubView("upload");
+    if (pop && typeof pop.showPopover === "function") {
+      try { pop.showPopover(); } catch (_) {}
     }
+    return;
   }
 
-  _updatePlayerSubButtonUI(playerSubtitlesActive);
-  showToast(playerSubtitlesActive ? "Subtitles enabled" : "Subtitles disabled", "info");
+  if (playerSubtitlesActive && currentPlayerSubUrl) {
+    selectPlayerSubtitleTrack(null);
+    showToast("Subtitles disabled", "info");
+  } else {
+    const nextFile = lastSelectedSubFilename
+      && currentPlayerSubTracks.some(t => t.filename === lastSelectedSubFilename)
+      ? lastSelectedSubFilename
+      : (currentPlayerSubTracks[0]?.filename || null);
+    if (nextFile) {
+      selectPlayerSubtitleTrack(nextFile);
+    } else {
+      playerSubtitlesActive = true;
+      _renderActiveSubtitleCues();
+      _updatePlayerSubButtonUI(true);
+    }
+    showToast("Subtitles enabled", "info");
+  }
 }
 
 function cyclePlayerSpeed() {
@@ -705,6 +1297,7 @@ function _applyLiveSubOffset(offsetSec, speedFactor = playerSubSpeedFactor) {
     tt.cues[i].startTime = ns;
     tt.cues[i].endTime = ne;
   }
+  _renderActiveSubtitleCues();
 }
 
 function setSubtitleSpeedFactor(val) {
@@ -787,7 +1380,8 @@ async function autoSyncPlayerSubtitles() {
     if (window.lucide) lucide.createIcons({ root: btn });
   }
   try {
-    const res = await fetch(`/api/files/subtitle/autosync?path=${encodeURIComponent(decodedPath)}`, {
+    const subParam = currentPlayerSubFilename ? `&subtitle_file=${encodeURIComponent(currentPlayerSubFilename)}` : "";
+    const res = await fetch(`/api/files/subtitle/autosync?path=${encodeURIComponent(decodedPath)}${subParam}`, {
       method: "POST",
     });
     const data = await _readJsonSafe(res, {});
@@ -828,7 +1422,8 @@ async function saveSubtitleOffsetToFile() {
     if (window.lucide) lucide.createIcons({ root: btn });
   }
   try {
-    const qs = `path=${encodeURIComponent(decodedPath)}&offset_seconds=${encodeURIComponent(offsetToSave)}&speed_factor=${encodeURIComponent(speedToSave)}&anchor_seconds=${encodeURIComponent(anchorToSave)}`;
+    const subParam = currentPlayerSubFilename ? `&subtitle_file=${encodeURIComponent(currentPlayerSubFilename)}` : "";
+    const qs = `path=${encodeURIComponent(decodedPath)}&offset_seconds=${encodeURIComponent(offsetToSave)}&speed_factor=${encodeURIComponent(speedToSave)}&anchor_seconds=${encodeURIComponent(anchorToSave)}${subParam}`;
     const res = await fetch(`/api/files/subtitle/shift?${qs}`, {
       method: "POST",
     });
@@ -840,7 +1435,9 @@ async function saveSubtitleOffsetToFile() {
       playerSubSpeedFactor = 1.0;
       _updateSubSyncUI();
       if (video && data.subtitle_url) {
-        attachSubtitleTrackToPlayer(video, data.subtitle_url);
+        const activeMeta = currentPlayerSubTracks.find(t => t.filename === (data.subtitle_file || currentPlayerSubFilename)) || null;
+        if (activeMeta) activeMeta.url = data.subtitle_url;
+        attachSubtitleTrackToPlayer(video, data.subtitle_url, activeMeta);
       }
       const speedNote = Math.abs(speedToSave - 1.0) >= 0.0005 ? ` @ ${speedToSave.toFixed(4)}x` : "";
       showToast(`Saved ${_formatSubOffset(offsetToSave)}${speedNote} to subtitle file (${data.shifted_cues} lines updated)!`, "success");
@@ -859,14 +1456,17 @@ async function saveSubtitleOffsetToFile() {
   }
 }
 
-function attachSubtitleTrackToPlayer(video, subUrl) {
+function attachSubtitleTrackToPlayer(video, subUrl, trackMeta = null) {
   if (!video || !subUrl) return;
-  const subBtn = document.getElementById("player-sub-toggle-btn");
   const syncToggleBtn = document.getElementById("player-sub-sync-toggle-btn");
   const existingTracks = video.querySelectorAll("track");
   existingTracks.forEach(t => t.remove());
 
   currentPlayerSubUrl = subUrl;
+  if (trackMeta && trackMeta.filename) {
+    currentPlayerSubFilename = trackMeta.filename;
+    lastSelectedSubFilename = trackMeta.filename;
+  }
   playerSubBaseCues = [];
   playerSubOffsetSec = 0;
   playerSubSpeedFactor = 1.0;
@@ -874,23 +1474,24 @@ function attachSubtitleTrackToPlayer(video, subUrl) {
 
   const track = document.createElement("track");
   track.kind = "subtitles";
-  track.label = "English";
-  track.srclang = "en";
+  track.label = (trackMeta && trackMeta.label) || "English";
+  track.srclang = (trackMeta && trackMeta.lang && trackMeta.lang !== "und") ? trackMeta.lang : "en";
   track.src = subUrl;
   track.default = true;
   track.addEventListener("load", () => {
     _captureBaseCuesIfReady(video);
+    if (video.textTracks && video.textTracks[0]) {
+      video.textTracks[0].oncuechange = _renderActiveSubtitleCues;
+    }
     if (Math.abs(playerSubOffsetSec) >= 0.05) {
       _applyLiveSubOffset(playerSubOffsetSec);
     }
+    _renderActiveSubtitleCues();
   });
   video.appendChild(track);
 
   playerSubtitlesActive = true;
-  if (subBtn) {
-    subBtn.classList.remove("hidden");
-    _updatePlayerSubButtonUI(true);
-  }
+  _updatePlayerSubButtonUI(true);
   if (syncToggleBtn) {
     syncToggleBtn.classList.remove("hidden");
     if (window.lucide) lucide.createIcons({ root: syncToggleBtn });
@@ -898,8 +1499,9 @@ function attachSubtitleTrackToPlayer(video, subUrl) {
 
   setTimeout(() => {
     if (video.textTracks && video.textTracks[0]) {
-      video.textTracks[0].mode = playerSubtitlesActive ? "showing" : "disabled";
+      video.textTracks[0].oncuechange = _renderActiveSubtitleCues;
       _captureBaseCuesIfReady(video);
+      _renderActiveSubtitleCues();
     }
   }, 150);
 }
@@ -911,13 +1513,13 @@ function openPlayerModal(encodedPath, encodedTitle, encodedSubUrl = null) {
   const dlBtn = document.getElementById("player-download-btn");
   const errDlBtn = document.getElementById("player-error-download-btn");
   const errBanner = document.getElementById("player-error-banner");
-  const subBtn = document.getElementById("player-sub-toggle-btn");
   const speedBtn = document.getElementById("player-speed-btn");
   const pipBtn = document.getElementById("player-pip-btn");
   const audioNotice = document.getElementById("player-audio-only-notice");
 
   if (!modal || !video) return;
 
+  applySubtitleStyle(false);
   video.controls = true;
   video.playbackRate = 1;
   if (speedBtn) speedBtn.textContent = "1x";
@@ -935,6 +1537,11 @@ function openPlayerModal(encodedPath, encodedTitle, encodedSubUrl = null) {
 
   currentPlayerPath = encodedPath;
   currentPlayerTitle = title;
+  currentPlayerSubTracks = [];
+  currentPlayerSubFilename = null;
+  lastSelectedSubFilename = null;
+  currentPlayerSubUrl = null;
+  playerSubtitlesActive = true;
 
   const matchedFile = Array.isArray(libraryFiles) ? libraryFiles.find(f => f.relative_path === rawPath) : null;
   const cacheKey = matchedFile && matchedFile.modified_at ? `?v=${encodeURIComponent(matchedFile.modified_at)}` : `?t=${Date.now()}`;
@@ -947,7 +1554,7 @@ function openPlayerModal(encodedPath, encodedTitle, encodedSubUrl = null) {
   if (errBanner) errBanner.classList.add("hidden");
   if (audioNotice) audioNotice.classList.add("hidden");
 
-  // Clean previous tracks & attach subtitles if available (direct arg, cached library match, or live endpoint lookup)
+  // Clean previous tracks & attach primary subtitle immediately if known, then load full track list
   const existingTracks = video.querySelectorAll("track");
   existingTracks.forEach(t => t.remove());
 
@@ -958,15 +1565,9 @@ function openPlayerModal(encodedPath, encodedTitle, encodedSubUrl = null) {
   if (resolvedSubUrl) {
     attachSubtitleTrackToPlayer(video, resolvedSubUrl);
   } else {
-    if (subBtn) subBtn.classList.add("hidden");
-    fetch(`/api/files/subtitle?path=${encodeURIComponent(rawPath)}`, { cache: "no-store" })
-      .then(res => res.ok ? res.json() : null)
-      .then(data => {
-        if (data && data.subtitle_url && currentPlayerPath === encodedPath && modal.open) {
-          attachSubtitleTrackToPlayer(video, data.subtitle_url);
-        }
-      })
-      .catch(() => {});
+    _updatePlayerSubButtonUI(false);
+    renderPlayerSubTracksList();
+    _renderActiveSubtitleCues();
   }
 
   video.onerror = () => {
@@ -992,7 +1593,10 @@ function openPlayerModal(encodedPath, encodedTitle, encodedSubUrl = null) {
   video.onplay = updatePlayerTransportUI;
   video.onpause = updatePlayerTransportUI;
   video.onvolumechange = updatePlayerTransportUI;
-  video.ontimeupdate = updatePlayerTransportUI;
+  video.ontimeupdate = () => {
+    updatePlayerTransportUI();
+    _renderActiveSubtitleCues();
+  };
 
   video.onloadedmetadata = () => {
     updatePlayerTransportUI();
@@ -1028,6 +1632,7 @@ function openPlayerModal(encodedPath, encodedTitle, encodedSubUrl = null) {
   } else if (typeof modal.showModal === 'function') {
     if (!modal.open) modal.showModal();
   }
+  refreshPlayerSubtitleTracks(rawPath);
   video.play().catch(() => {});
 }
 
@@ -1076,17 +1681,23 @@ async function repairCurrentPlayerFile() {
 function cleanupPlayerState() {
   const video = document.getElementById("player-video");
   const errBanner = document.getElementById("player-error-banner");
-  const subBtn = document.getElementById("player-sub-toggle-btn");
   const syncToggleBtn = document.getElementById("player-sub-sync-toggle-btn");
   const speedBtn = document.getElementById("player-speed-btn");
   const pipBtn = document.getElementById("player-pip-btn");
   const audioNotice = document.getElementById("player-audio-only-notice");
+  const subOverlay = document.getElementById("player-sub-overlay");
+  const subOverlayText = document.getElementById("player-sub-overlay-text");
+  const dropHint = document.getElementById("player-sub-drop-hint");
 
+  closePlayerSubPopover();
+  showPlayerSubView("main");
   if (errBanner) errBanner.classList.add("hidden");
+  if (subOverlay) subOverlay.classList.add("hidden");
+  if (subOverlayText) subOverlayText.innerHTML = "";
+  if (dropHint) dropHint.classList.add("hidden");
   setPlayerBuffering(false);
   togglePlayerTheaterMode(false);
   togglePlayerSubSyncBar(false);
-  if (subBtn) subBtn.classList.add("hidden");
   if (syncToggleBtn) syncToggleBtn.classList.add("hidden");
   if (pipBtn) pipBtn.classList.add("hidden");
   if (speedBtn) speedBtn.textContent = "1x";
@@ -1094,10 +1705,16 @@ function cleanupPlayerState() {
   currentPlayerPath = null;
   currentPlayerTitle = null;
   currentPlayerSubUrl = null;
+  currentPlayerSubTracks = [];
+  currentPlayerSubFilename = null;
+  lastSelectedSubFilename = null;
+  playerSubtitlesActive = true;
   playerSubBaseCues = [];
   playerSubOffsetSec = 0;
   playerSubSpeedFactor = 1.0;
   _updateSubSyncUI();
+  _updatePlayerSubButtonUI(false);
+  renderPlayerSubTracksList();
 
   if (video) {
     if (document.pictureInPictureElement === video) {
@@ -1403,11 +2020,90 @@ document.addEventListener("DOMContentLoaded", () => {
     playerModal.addEventListener("click", (e) => {
       const video = document.getElementById("player-video");
       if (!video) return;
+      if (e.target.closest("#player-sub-popover, #player-sub-menu-trigger")) return;
       if (e.target === playerModal || (!video.contains(e.target) && !e.target.closest("button, a, input, select, #player-error-banner"))) {
         dismissNativeVideoMenu();
       }
     });
   }
+
+  // Subtitle popover toggle sync (aria-expanded + JS positioning fallback when Anchor Positioning is unavailable)
+  const subPopover = document.getElementById("player-sub-popover");
+  const subTrigger = document.getElementById("player-sub-menu-trigger");
+  if (subPopover && subTrigger) {
+    subPopover.addEventListener("toggle", (e) => {
+      const isOpen = e.newState === "open";
+      subTrigger.setAttribute("aria-expanded", isOpen ? "true" : "false");
+      if (isOpen) {
+        _positionSubtitlePopoverFallback();
+        renderPlayerSubTracksList();
+        applySubtitleStyle(false);
+        if (window.lucide) lucide.createIcons({ root: subPopover });
+      } else {
+        showPlayerSubView("main");
+      }
+    });
+  }
+
+  // Drag-and-drop subtitle upload inside popover dropzone AND directly on the video stage
+  const subDropzone = document.getElementById("player-sub-dropzone");
+  if (subDropzone) {
+    ["dragenter", "dragover"].forEach(evt => {
+      subDropzone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        subDropzone.classList.add("border-emerald-400", "bg-emerald-950/30");
+      });
+    });
+    ["dragleave", "drop"].forEach(evt => {
+      subDropzone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        subDropzone.classList.remove("border-emerald-400", "bg-emerald-950/30");
+      });
+    });
+    subDropzone.addEventListener("drop", (e) => {
+      const file = e.dataTransfer?.files?.[0];
+      if (file) uploadPlayerSubtitleFile(file);
+    });
+  }
+
+  const videoStage = document.getElementById("player-video-stage");
+  const dropHint = document.getElementById("player-sub-drop-hint");
+  if (videoStage) {
+    let dragDepth = 0;
+    videoStage.addEventListener("dragenter", (e) => {
+      if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes("Files")) return;
+      e.preventDefault();
+      dragDepth++;
+      if (dropHint) dropHint.classList.remove("hidden");
+    });
+    videoStage.addEventListener("dragover", (e) => {
+      if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes("Files")) return;
+      e.preventDefault();
+    });
+    videoStage.addEventListener("dragleave", () => {
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0 && dropHint) dropHint.classList.add("hidden");
+    });
+    videoStage.addEventListener("drop", (e) => {
+      dragDepth = 0;
+      if (dropHint) dropHint.classList.add("hidden");
+      const file = e.dataTransfer?.files?.[0];
+      if (file && currentPlayerPath) {
+        e.preventDefault();
+        uploadPlayerSubtitleFile(file);
+      }
+    });
+  }
+
+  // Hybrid fullscreen subtitle mode (HTML overlay on stage/theater fullscreen, native ::cue on <video> fullscreen)
+  document.addEventListener("fullscreenchange", _renderActiveSubtitleCues);
+  document.addEventListener("webkitfullscreenchange", _renderActiveSubtitleCues);
+  const playerVideoEl = document.getElementById("player-video");
+  if (playerVideoEl) {
+    playerVideoEl.addEventListener("webkitbeginfullscreen", _renderActiveSubtitleCues);
+    playerVideoEl.addEventListener("webkitendfullscreen", _renderActiveSubtitleCues);
+  }
+  applySubtitleStyle(false);
 
   const moveModal = document.getElementById("file-move-modal");
   if (moveModal) {
@@ -1447,13 +2143,10 @@ document.addEventListener("DOMContentLoaded", () => {
       video.muted = !video.muted;
       showToast(video.muted ? "Muted" : "Unmuted", "info");
     } else if (e.code === "KeyC") {
-      const subBtn = document.getElementById("player-sub-toggle-btn");
-      if (subBtn && !subBtn.classList.contains("hidden")) {
-        e.preventDefault();
-        e.stopPropagation();
-        if (e.repeat) return;
-        togglePlayerSubtitles();
-      }
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.repeat) return;
+      togglePlayerSubtitles();
     } else if (e.code === "KeyG" || e.key === "[") {
       const syncBtn = document.getElementById("player-sub-sync-toggle-btn");
       if (syncBtn && !syncBtn.classList.contains("hidden")) {
@@ -1487,8 +2180,11 @@ document.addEventListener("DOMContentLoaded", () => {
       e.preventDefault();
       e.stopPropagation();
       if (e.repeat) return;
+      const stage = document.getElementById("player-video-stage") || video;
       if (document.fullscreenElement) {
         document.exitFullscreen().catch(() => {});
+      } else if (stage.requestFullscreen) {
+        stage.requestFullscreen().catch(() => {});
       } else if (video.requestFullscreen) {
         video.requestFullscreen().catch(() => {});
       }

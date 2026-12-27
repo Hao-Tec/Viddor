@@ -33,6 +33,7 @@ def _asgi_request(
     path: str,
     headers: Optional[Dict[str, str]] = None,
     json_body: Optional[dict] = None,
+    raw_body: Optional[bytes] = None,
 ) -> Tuple[int, Dict[str, str], bytes]:
     """Minimal in-process ASGI HTTP caller requiring no httpx/requests."""
     if "?" in path:
@@ -42,7 +43,11 @@ def _asgi_request(
 
     req_headers: List[Tuple[bytes, bytes]] = []
     body_bytes = b""
-    if json_body is not None:
+    if raw_body is not None:
+        body_bytes = raw_body
+        if not any(k.lower() == "content-length" for k in (headers or {})):
+            req_headers.append((b"content-length", str(len(body_bytes)).encode("ascii")))
+    elif json_body is not None:
         body_bytes = json.dumps(json_body).encode("utf-8")
         req_headers.append((b"content-type", b"application/json"))
         req_headers.append((b"content-length", str(len(body_bytes)).encode("ascii")))
@@ -582,12 +587,146 @@ class TestApiEndpoints(unittest.TestCase):
         self.assertIn("00:00:12.500 -->", updated_text)
 
 
+class TestSubtitleUploadAndTracks(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.downloads_dir = Path(self.tmp.name) / "downloads"
+        self.cat_dir = self.downloads_dir / "Movies"
+        self.cat_dir.mkdir(parents=True, exist_ok=True)
+        self.movie = self.cat_dir / "Dune.mp4"
+        self.movie.write_bytes(b"\x00" * 1024)
+        self.rel_movie = "Movies/Dune.mp4"
+
+        self.p_main = patch.object(main_mod, "DOWNLOAD_DIR", self.downloads_dir)
+        self.p_stor = patch.object(storage_mod, "DOWNLOAD_DIR", self.downloads_dir)
+        self.p_main.start()
+        self.p_stor.start()
+        storage_mod.invalidate_files_cache()
+
+    def tearDown(self):
+        self.p_main.stop()
+        self.p_stor.stop()
+        storage_mod.invalidate_files_cache()
+        self.tmp.cleanup()
+
+    def _build_multipart(self, fields: Dict[str, str], file_field: str, filename: str, content: bytes):
+        boundary = "----ViddorTestBoundary7MA4YWxkTrZu0gW"
+        parts: List[bytes] = []
+        for k, v in fields.items():
+            parts.append(
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="{k}"\r\n\r\n'
+                f"{v}\r\n".encode("utf-8")
+            )
+        parts.append(
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="{file_field}"; filename="{filename}"\r\n'
+            f"Content-Type: application/octet-stream\r\n\r\n".encode("utf-8")
+            + content
+            + f"\r\n--{boundary}--\r\n".encode("utf-8")
+        )
+        body = b"".join(parts)
+        headers = {"content-type": f"multipart/form-data; boundary={boundary}"}
+        return headers, body
+
+    def test_upload_srt_utf16_invalid_multitrack_shift_and_delete(self):
+        # 1. Upload UTF-8 .srt (auto-converted to WebVTT)
+        srt_en = (
+            "1\r\n"
+            "0:01:02,300 --> 0:01:04,500\r\n"
+            "<i>Hello Arrakis</i>\r\n\r\n"
+            "2\r\n"
+            "0:01:10,000 --> 0:01:12,000\r\n"
+            "Second line\r\n"
+        ).encode("utf-8")
+        hdrs, body = self._build_multipart(
+            {"path": self.rel_movie}, "file", "Dune.2021.English.srt", srt_en
+        )
+        code, _, resp = _asgi_request(main_mod.app, "POST", "/api/files/subtitle/upload", headers=hdrs, raw_body=body)
+        self.assertEqual(code, 200, resp.decode("utf-8", errors="ignore"))
+        en_data = json.loads(resp)
+        self.assertTrue(en_data["success"])
+        en_file = en_data["track"]["filename"]
+        self.assertTrue(en_file.endswith(".vtt"))
+        en_text = (self.cat_dir / en_file).read_text(encoding="utf-8")
+        self.assertTrue(en_text.startswith("WEBVTT"))
+        self.assertIn("00:01:02.300 --> 00:01:04.500", en_text)
+
+        # 2. Upload UTF-16 BOM subtitle with custom label "Arabic"
+        srt_ar = (
+            "1\n"
+            "00:00:10,000 --> 00:00:12,000\n"
+            "مرحبا\n"
+        ).encode("utf-16")
+        hdrs, body = self._build_multipart(
+            {"path": self.rel_movie, "label": "Arabic"}, "file", "ar_sub.srt", srt_ar
+        )
+        code, _, resp = _asgi_request(main_mod.app, "POST", "/api/files/subtitle/upload", headers=hdrs, raw_body=body)
+        self.assertEqual(code, 200, resp.decode("utf-8", errors="ignore"))
+        ar_data = json.loads(resp)
+        ar_file = ar_data["track"]["filename"]
+        self.assertEqual(ar_data["track"]["label"], "Arabic")
+        ar_text_before = (self.cat_dir / ar_file).read_text(encoding="utf-8")
+        self.assertIn("مرحبا", ar_text_before)
+
+        # 3. Reject HTML disguise with 422
+        hdrs, body = self._build_multipart(
+            {"path": self.rel_movie}, "file", "bad.srt", b"<!DOCTYPE html><html><body>blocked</body></html>"
+        )
+        code, _, _ = _asgi_request(main_mod.app, "POST", "/api/files/subtitle/upload", headers=hdrs, raw_body=body)
+        self.assertEqual(code, 422)
+
+        # 4. GET /api/files/subtitle returns both tracks
+        code, _, resp = _asgi_request(
+            main_mod.app, "GET", f"/api/files/subtitle?path={quote(self.rel_movie)}"
+        )
+        self.assertEqual(code, 200)
+        list_data = json.loads(resp)
+        self.assertEqual(len(list_data["tracks"]), 2)
+        names = [t["filename"] for t in list_data["tracks"]]
+        self.assertIn(en_file, names)
+        self.assertIn(ar_file, names)
+
+        # 5. Shift ONLY the Arabic track and confirm English track is untouched
+        code, _, resp = _asgi_request(
+            main_mod.app,
+            "POST",
+            f"/api/files/subtitle/shift?path={quote(self.rel_movie)}&offset_seconds=3.0&subtitle_file={quote(ar_file)}",
+        )
+        self.assertEqual(code, 200)
+        ar_text_after = (self.cat_dir / ar_file).read_text(encoding="utf-8")
+        self.assertIn("00:00:13.000 --> 00:00:15.000", ar_text_after)
+        self.assertEqual((self.cat_dir / en_file).read_text(encoding="utf-8"), en_text)
+
+        # 6. Reject traversal on delete & delete valid track
+        code, _, _ = _asgi_request(
+            main_mod.app,
+            "DELETE",
+            f"/api/files/subtitle?path={quote(self.rel_movie)}&subtitle_file={quote('../secret.vtt')}",
+        )
+        self.assertEqual(code, 404)
+
+        code, _, resp = _asgi_request(
+            main_mod.app,
+            "DELETE",
+            f"/api/files/subtitle?path={quote(self.rel_movie)}&subtitle_file={quote(ar_file)}",
+        )
+        self.assertEqual(code, 200)
+        del_data = json.loads(resp)
+        self.assertEqual(len(del_data["tracks"]), 1)
+        self.assertFalse((self.cat_dir / ar_file).exists())
+
+
 class TestFrontendAssets(unittest.TestCase):
     def test_index_html_markers_and_zero_cdn(self):
         html = (REPO_ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
         self.assertIn("Start Sub Here", html)
         self.assertIn("player-sub-speed-select", html)
         self.assertIn("sanitizeTimestampInput", html)
+        self.assertIn("player-sub-popover", html)
+        self.assertIn("player-sub-overlay", html)
+        self.assertIn("player-sub-view-customize", html)
+        self.assertIn("player-sub-view-upload", html)
         cdn_refs = re.findall(r'<(?:script|link)\b[^>]+(?:src|href)=["\']https://cdn\.[^"\']+["\']', html, re.I)
         self.assertEqual(cdn_refs, [], f"Unexpected external CDN tags: {cdn_refs}")
 

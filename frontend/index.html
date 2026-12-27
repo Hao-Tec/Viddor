@@ -23,7 +23,7 @@
   <script src="/vendor/tailwind.min.js"></script>
   <script src="/vendor/lucide.min.js"></script>
   <!-- Custom CSS -->
-  <link rel="stylesheet" href="/css/styles.css?v=2.6">
+  <link rel="stylesheet" href="/css/styles.css?v=2.7">
   <script>
     tailwind.config = {
       darkMode: 'class',
@@ -671,13 +671,171 @@
       <div class="px-3 sm:px-4 py-2.5 sm:py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 bg-slate-50 dark:bg-slate-800/50">
         <h1 id="player-title" class="text-xs font-semibold text-slate-900 dark:text-white truncate flex-1 min-w-0 pr-1">Playing Media</h1>
         <div class="flex items-center space-x-1 sm:space-x-2 flex-shrink-0">
-          <!-- Subtitle Enable/Disable Toggle Button -->
-          <button type="button" id="player-sub-toggle-btn" onclick="togglePlayerSubtitles()" class="hidden px-2 sm:px-2.5 py-1 rounded border border-emerald-500 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-medium flex items-center space-x-1 transition whitespace-nowrap flex-shrink-0" title="Toggle subtitles (C)">
+          <!-- Subtitle Manager Menu Trigger + Popover (sibling placement avoids implicit aria-details) -->
+          <button type="button" id="player-sub-menu-trigger" popovertarget="player-sub-popover" aria-expanded="false" aria-controls="player-sub-popover" class="px-2 sm:px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center space-x-1 transition whitespace-nowrap flex-shrink-0" title="Subtitles: upload, switch tracks, and customize style (C toggles on/off)">
             <i data-lucide="subtitles" aria-hidden="true" class="w-3.5 h-3.5 flex-shrink-0"></i>
-            <span class="hidden sm:inline">Subtitles:</span>
-            <span class="sm:hidden">CC</span>
-            <span id="player-sub-toggle-state">ON</span>
+            <span class="hidden sm:inline">CC</span>
+            <span id="player-sub-toggle-state" class="text-[11px] font-semibold">Add</span>
+            <i data-lucide="chevron-down" aria-hidden="true" class="w-3 h-3 opacity-70 flex-shrink-0"></i>
           </button>
+          <div id="player-sub-popover" popover="auto" class="player-sub-popover text-slate-100">
+            <!-- View 1: Main Subtitle Menu -->
+            <div id="player-sub-view-main" class="py-1.5">
+              <button type="button" onclick="showPlayerSubView('customize')" class="player-sub-row">
+                <span class="player-sub-icon-badge"><i data-lucide="sliders-horizontal" aria-hidden="true" class="w-3.5 h-3.5"></i></span>
+                <span class="flex-1 text-left font-medium">Customize</span>
+                <i data-lucide="chevron-right" aria-hidden="true" class="w-4 h-4 text-slate-400"></i>
+              </button>
+              <button type="button" onclick="showPlayerSubView('upload')" class="player-sub-row">
+                <span class="player-sub-icon-badge"><i data-lucide="upload" aria-hidden="true" class="w-3.5 h-3.5"></i></span>
+                <span class="flex-1 text-left font-medium">Upload Subtitles</span>
+                <i data-lucide="chevron-right" aria-hidden="true" class="w-4 h-4 text-slate-400"></i>
+              </button>
+              <button type="button" id="player-sub-menu-sync-row" onclick="togglePlayerSubSyncBar(true); closePlayerSubPopover();" class="player-sub-row hidden">
+                <span class="player-sub-icon-badge"><i data-lucide="clock" aria-hidden="true" class="w-3.5 h-3.5"></i></span>
+                <span class="flex-1 text-left font-medium">Timing &amp; Sync</span>
+                <i data-lucide="chevron-right" aria-hidden="true" class="w-4 h-4 text-slate-400"></i>
+              </button>
+              <hr aria-hidden="true" class="my-1.5 border-slate-700/80">
+              <div id="player-sub-tracks-list" role="radiogroup" aria-label="Subtitle tracks" class="max-h-56 overflow-y-auto px-1 space-y-0.5"></div>
+            </div>
+
+            <!-- View 2: Customize Subtitle Appearance -->
+            <div id="player-sub-view-customize" class="hidden flex flex-col max-h-[72dvh]">
+              <div class="flex items-center justify-between px-3 py-2.5 border-b border-slate-800 flex-shrink-0">
+                <button type="button" onclick="showPlayerSubView('main')" class="flex items-center gap-1 text-xs font-medium text-slate-300 hover:text-white transition">
+                  <i data-lucide="chevron-left" aria-hidden="true" class="w-4 h-4"></i>
+                  <span>Back</span>
+                </button>
+                <span class="text-xs font-semibold text-white">Customize Subtitles</span>
+                <button type="button" onclick="resetSubtitleStyle()" class="text-[11px] font-medium text-emerald-400 hover:text-emerald-300 transition">Reset</button>
+              </div>
+              <div class="p-3 space-y-3 overflow-y-auto">
+                <!-- Live Preview Stage -->
+                <div id="player-sub-preview-box" class="relative h-20 rounded-lg border border-slate-700/80 overflow-hidden flex items-end justify-center px-3 pb-2.5 bg-gradient-to-tr from-slate-900 via-slate-700 to-slate-500">
+                  <div id="player-sub-preview-text" class="player-sub-cue-box text-center">Sample subtitle text<br><i>looks like this.</i></div>
+                </div>
+
+                <!-- Quick Presets -->
+                <div class="space-y-1.5">
+                  <span class="block text-[10px] font-semibold uppercase tracking-wider text-slate-400">Presets</span>
+                  <div class="grid grid-cols-2 gap-1.5">
+                    <button type="button" data-sub-preset="default" onclick="applySubtitlePreset('default')" class="player-sub-chip">Default</button>
+                    <button type="button" data-sub-preset="cinema" onclick="applySubtitlePreset('cinema')" class="player-sub-chip">Cinema Yellow</button>
+                    <button type="button" data-sub-preset="contrast" onclick="applySubtitlePreset('contrast')" class="player-sub-chip">High Contrast</button>
+                    <button type="button" data-sub-preset="outline" onclick="applySubtitlePreset('outline')" class="player-sub-chip">Clean Outline</button>
+                  </div>
+                </div>
+
+                <!-- Font Size -->
+                <div>
+                  <div class="flex items-center justify-between text-[11px] mb-1">
+                    <label for="sub-style-size" class="text-slate-300 font-medium">Font Size</label>
+                    <span id="sub-style-size-val" class="font-mono text-emerald-400">100%</span>
+                  </div>
+                  <input type="range" id="sub-style-size" class="viddor-sub-slider" min="60" max="200" step="5" value="100" oninput="updateSubtitleStyleProp('fontSize', Number(this.value))">
+                </div>
+
+                <!-- Font Style + Bold -->
+                <div class="flex items-end gap-2">
+                  <div class="flex-1">
+                    <label for="sub-style-font" class="block text-[11px] text-slate-300 font-medium mb-1">Font Style</label>
+                    <select id="sub-style-font" onchange="updateSubtitleStyleProp('fontFamily', this.value)" class="w-full bg-slate-900 border border-slate-700 rounded-md px-2 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-500">
+                      <option value="sans">Sans-serif</option>
+                      <option value="serif">Serif</option>
+                      <option value="mono">Monospace</option>
+                      <option value="rounded">Rounded</option>
+                    </select>
+                  </div>
+                  <button type="button" id="sub-style-bold" aria-pressed="false" onclick="toggleSubtitleStyleBold()" class="px-3 py-1.5 rounded-md border border-slate-700 bg-slate-900 hover:bg-slate-800 text-xs font-bold text-slate-200 transition" title="Toggle bold text">B</button>
+                </div>
+
+                <!-- Text Color + Opacity -->
+                <div class="space-y-1.5">
+                  <div class="flex items-center justify-between text-[11px]">
+                    <span class="text-slate-300 font-medium">Text Color</span>
+                    <span id="sub-style-text-opacity-val" class="font-mono text-emerald-400">100%</span>
+                  </div>
+                  <div class="flex items-center gap-1.5">
+                    <button type="button" class="sub-swatch" data-sub-text-color="#ffffff" style="background:#ffffff" aria-label="White text" onclick="updateSubtitleStyleProp('textColor', '#ffffff')"></button>
+                    <button type="button" class="sub-swatch" data-sub-text-color="#fde047" style="background:#fde047" aria-label="Yellow text" onclick="updateSubtitleStyleProp('textColor', '#fde047')"></button>
+                    <button type="button" class="sub-swatch" data-sub-text-color="#67e8f9" style="background:#67e8f9" aria-label="Cyan text" onclick="updateSubtitleStyleProp('textColor', '#67e8f9')"></button>
+                    <button type="button" class="sub-swatch" data-sub-text-color="#6ee7b7" style="background:#6ee7b7" aria-label="Emerald text" onclick="updateSubtitleStyleProp('textColor', '#6ee7b7')"></button>
+                    <button type="button" class="sub-swatch" data-sub-text-color="#f9a8d4" style="background:#f9a8d4" aria-label="Pink text" onclick="updateSubtitleStyleProp('textColor', '#f9a8d4')"></button>
+                    <input type="color" id="sub-style-text-color" value="#ffffff" aria-label="Custom text color" oninput="updateSubtitleStyleProp('textColor', this.value)" class="w-6 h-6 rounded border border-slate-600 bg-transparent cursor-pointer p-0 ml-auto">
+                  </div>
+                  <label for="sub-style-text-opacity" class="visually-hidden">Text Opacity</label>
+                  <input type="range" id="sub-style-text-opacity" class="viddor-sub-slider" min="50" max="100" step="5" value="100" oninput="updateSubtitleStyleProp('textOpacity', Number(this.value))">
+                </div>
+
+                <!-- Edge Style -->
+                <div class="space-y-1.5">
+                  <span class="block text-[11px] text-slate-300 font-medium">Edge Style</span>
+                  <div class="grid grid-cols-4 gap-1">
+                    <button type="button" data-sub-edge="shadow" onclick="updateSubtitleStyleProp('edgeStyle', 'shadow')" class="player-sub-chip text-[11px]">Shadow</button>
+                    <button type="button" data-sub-edge="outline" onclick="updateSubtitleStyleProp('edgeStyle', 'outline')" class="player-sub-chip text-[11px]">Outline</button>
+                    <button type="button" data-sub-edge="raised" onclick="updateSubtitleStyleProp('edgeStyle', 'raised')" class="player-sub-chip text-[11px]">Raised</button>
+                    <button type="button" data-sub-edge="none" onclick="updateSubtitleStyleProp('edgeStyle', 'none')" class="player-sub-chip text-[11px]">None</button>
+                  </div>
+                </div>
+
+                <!-- Background Color + Opacity -->
+                <div class="space-y-1.5">
+                  <div class="flex items-center justify-between text-[11px]">
+                    <span class="text-slate-300 font-medium">Background</span>
+                    <span id="sub-style-bg-opacity-val" class="font-mono text-emerald-400">65%</span>
+                  </div>
+                  <div class="flex items-center gap-1.5">
+                    <button type="button" class="sub-swatch" data-sub-bg-color="#000000" style="background:#000000" aria-label="Black background" onclick="updateSubtitleStyleProp('bgColor', '#000000')"></button>
+                    <button type="button" class="sub-swatch" data-sub-bg-color="#0f172a" style="background:#0f172a" aria-label="Slate background" onclick="updateSubtitleStyleProp('bgColor', '#0f172a')"></button>
+                    <button type="button" class="sub-swatch" data-sub-bg-color="#1e1b4b" style="background:#1e1b4b" aria-label="Indigo background" onclick="updateSubtitleStyleProp('bgColor', '#1e1b4b')"></button>
+                    <button type="button" class="sub-swatch" data-sub-bg-color="#022c22" style="background:#022c22" aria-label="Green background" onclick="updateSubtitleStyleProp('bgColor', '#022c22')"></button>
+                    <input type="color" id="sub-style-bg-color" value="#000000" aria-label="Custom background color" oninput="updateSubtitleStyleProp('bgColor', this.value)" class="w-6 h-6 rounded border border-slate-600 bg-transparent cursor-pointer p-0 ml-auto">
+                  </div>
+                  <label for="sub-style-bg-opacity" class="visually-hidden">Background Opacity</label>
+                  <input type="range" id="sub-style-bg-opacity" class="viddor-sub-slider" min="0" max="100" step="5" value="65" oninput="updateSubtitleStyleProp('bgOpacity', Number(this.value))">
+                </div>
+
+                <!-- Vertical Position -->
+                <div>
+                  <div class="flex items-center justify-between text-[11px] mb-1">
+                    <label for="sub-style-bottom" class="text-slate-300 font-medium">Vertical Position</label>
+                    <span id="sub-style-bottom-val" class="font-mono text-emerald-400">10%</span>
+                  </div>
+                  <input type="range" id="sub-style-bottom" class="viddor-sub-slider" min="4" max="35" step="1" value="10" oninput="updateSubtitleStyleProp('bottomOffset', Number(this.value))">
+                </div>
+              </div>
+            </div>
+
+            <!-- View 3: Upload Subtitle File -->
+            <div id="player-sub-view-upload" class="hidden">
+              <div class="flex items-center justify-between px-3 py-2.5 border-b border-slate-800">
+                <button type="button" onclick="showPlayerSubView('main')" class="flex items-center gap-1 text-xs font-medium text-slate-300 hover:text-white transition">
+                  <i data-lucide="chevron-left" aria-hidden="true" class="w-4 h-4"></i>
+                  <span>Back</span>
+                </button>
+                <span class="text-xs font-semibold text-white">Upload Subtitles</span>
+                <span class="w-10"></span>
+              </div>
+              <div class="p-3.5 space-y-3">
+                <div>
+                  <label for="player-sub-upload-label" class="block text-[11px] font-medium text-slate-300 mb-1">Track Label (optional)</label>
+                  <input type="text" id="player-sub-upload-label" maxlength="32" placeholder="e.g. English, Arabic, Spanish" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500">
+                </div>
+                <div id="player-sub-dropzone" role="button" tabindex="0" onclick="document.getElementById('player-sub-file-input')?.click()" onkeydown="if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); document.getElementById('player-sub-file-input')?.click(); }" class="rounded-xl border-2 border-dashed border-slate-600 hover:border-emerald-500 bg-slate-900/70 hover:bg-emerald-950/20 px-4 py-6 text-center cursor-pointer transition space-y-2">
+                  <div class="w-10 h-10 mx-auto rounded-full bg-emerald-500/15 text-emerald-400 flex items-center justify-center">
+                    <i data-lucide="upload-cloud" aria-hidden="true" class="w-5 h-5"></i>
+                  </div>
+                  <div class="space-y-0.5">
+                    <p class="text-xs font-semibold text-white">Drop subtitle file or click to browse</p>
+                    <p class="text-[11px] text-slate-400">Supports .srt, .vtt, .ass, .ssa (auto-converted to WebVTT)</p>
+                  </div>
+                  <input type="file" id="player-sub-file-input" accept=".vtt,.srt,.ass,.ssa,.txt" onchange="handlePlayerSubtitleFileSelected(event)" class="hidden">
+                </div>
+                <p id="player-sub-upload-status" class="hidden text-[11px] text-center font-medium"></p>
+              </div>
+            </div>
+          </div>
           <!-- Subtitle Timing Sync Bar Toggle -->
           <button type="button" id="player-sub-sync-toggle-btn" onclick="togglePlayerSubSyncBar()" class="hidden px-2 sm:px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center space-x-1 transition whitespace-nowrap flex-shrink-0" title="Sync subtitle timing (G / H)">
             <i data-lucide="clock" aria-hidden="true" class="w-3.5 h-3.5 flex-shrink-0"></i>
@@ -698,8 +856,15 @@
           </button>
         </div>
       </div>
-      <div class="relative bg-black flex items-center justify-center aspect-video">
+      <div id="player-video-stage" class="relative bg-black flex items-center justify-center aspect-video">
         <video id="player-video" controls controlsList="nodownload" playsinline class="w-full h-full max-h-[72dvh] focus:outline-none" preload="auto"></video>
+        <div id="player-sub-overlay" class="hidden pointer-events-none absolute inset-x-0 flex flex-col items-center justify-end px-4 sm:px-8 text-center z-[6] select-none">
+          <div id="player-sub-overlay-text" class="player-sub-cue-box"></div>
+        </div>
+        <div id="player-sub-drop-hint" class="hidden pointer-events-none absolute inset-2 rounded-xl border-2 border-dashed border-emerald-400 bg-emerald-950/65 backdrop-blur-sm flex flex-col items-center justify-center text-emerald-100 z-[9]">
+          <i data-lucide="subtitles" aria-hidden="true" class="w-8 h-8 mb-1.5 text-emerald-400"></i>
+          <span class="text-sm font-semibold">Drop subtitle file (.srt, .vtt, .ass) to load</span>
+        </div>
         <div id="player-loading-overlay" class="hidden pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-black/55 backdrop-blur-[1px] text-white z-[5]">
           <i data-lucide="loader-2" aria-hidden="true" class="w-8 h-8 animate-spin text-emerald-400"></i>
           <span class="mt-2 text-xs font-medium tracking-wide text-slate-200">Buffering stream...</span>
@@ -1118,7 +1283,7 @@
   <script src="/js/app.js?v=3.2"></script>
   <script src="/js/terminal.js?v=2.7"></script>
   <script src="/js/queue.js?v=2.12"></script>
-  <script src="/js/library.js?v=2.15"></script>
+  <script src="/js/library.js?v=2.16"></script>
   <script src="/js/storage.js?v=2.7"></script>
   <script>
     if (window.lucide) lucide.createIcons();

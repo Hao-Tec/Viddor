@@ -38,7 +38,8 @@ from .storage import (
     move_downloaded_file, cleanup_trash_files, format_bytes,
     ensure_video_thumbnail, regenerate_video_thumbnail_frame, format_seconds,
     invalidate_files_cache, find_existing_web_subtitles, VIDEO_EXTENSIONS,
-    shift_webvtt_subtitles, detect_subtitle_audio_offset
+    shift_webvtt_subtitles, detect_subtitle_audio_offset,
+    list_web_subtitles, save_uploaded_subtitle, delete_web_subtitle
 )
 from .cookies import get_cookies_status, save_cookies_text, delete_cookies
 
@@ -978,15 +979,50 @@ def _resolve_download_target(file_path: str, allow_part_fallback: bool = False) 
 @app.get("/api/files/subtitle")
 async def get_file_subtitle(path: str):
     target = _resolve_download_target(path, allow_part_fallback=False)
-    sub_path = await asyncio.to_thread(find_existing_web_subtitles, target)
-    if sub_path and sub_path.exists():
-        try:
-            rel_sub = sub_path.resolve().relative_to(DOWNLOAD_DIR.resolve()).as_posix()
-            mtime = int(sub_path.stat().st_mtime)
-            return {"subtitle_url": f"/api/files/raw/{quote(rel_sub, safe='/')}?v={mtime}"}
-        except Exception:
-            pass
-    return {"subtitle_url": None}
+    tracks = await asyncio.to_thread(list_web_subtitles, target)
+    primary_url = tracks[0]["url"] if tracks else None
+    return {"subtitle_url": primary_url, "tracks": tracks}
+
+
+@app.post("/api/files/subtitle/upload")
+async def upload_file_subtitle(
+    path: str = Form(...),
+    label: Optional[str] = Form(None),
+    file: UploadFile = File(...),
+):
+    max_sub_bytes = 10 * 1024 * 1024
+    raw_bytes = await file.read(max_sub_bytes + 1)
+    if len(raw_bytes) > max_sub_bytes:
+        raise HTTPException(status_code=413, detail="Subtitle file is too large (max 10 MB).")
+
+    target = _resolve_download_target(path, allow_part_fallback=False)
+    try:
+        track = await asyncio.to_thread(
+            save_uploaded_subtitle, target, raw_bytes, file.filename or "subtitle.srt", label
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    all_tracks = await asyncio.to_thread(list_web_subtitles, target)
+    await manager.broadcast_log(
+        f"[{datetime.now().strftime('%H:%M:%S')}] [Subtitles] Uploaded '{track['filename']}' for '{target.name}'"
+    )
+    return {
+        "success": True,
+        "track": track,
+        "tracks": all_tracks,
+        "subtitle_url": track["url"],
+    }
+
+
+@app.delete("/api/files/subtitle")
+async def remove_file_subtitle(path: str, subtitle_file: str):
+    target = _resolve_download_target(path, allow_part_fallback=False)
+    deleted = await asyncio.to_thread(delete_web_subtitle, target, subtitle_file)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Subtitle track not found.")
+    remaining_tracks = await asyncio.to_thread(list_web_subtitles, target)
+    return {"success": True, "tracks": remaining_tracks}
 
 
 @app.post("/api/files/subtitle/shift")
@@ -995,6 +1031,7 @@ async def shift_file_subtitle(
     offset_seconds: float = 0.0,
     speed_factor: float = 1.0,
     anchor_seconds: float = 0.0,
+    subtitle_file: Optional[str] = None,
 ):
     if not (-600.0 <= offset_seconds <= 600.0):
         raise HTTPException(status_code=400, detail="Offset must be between -600 and +600 seconds.")
@@ -1006,7 +1043,7 @@ async def shift_file_subtitle(
         raise HTTPException(status_code=400, detail="No timing or speed change specified.")
 
     target = _resolve_download_target(path, allow_part_fallback=False)
-    sub_path = await asyncio.to_thread(find_existing_web_subtitles, target)
+    sub_path = await asyncio.to_thread(find_existing_web_subtitles, target, subtitle_file)
     if not sub_path or not sub_path.exists():
         raise HTTPException(status_code=404, detail="No companion WebVTT subtitle file found for this video.")
 
@@ -1023,14 +1060,15 @@ async def shift_file_subtitle(
     return {
         "success": True,
         "subtitle_url": f"/api/files/raw/{quote(rel_sub, safe='/')}?v={mtime}",
+        "subtitle_file": sub_path.name,
         **result,
     }
 
 
 @app.post("/api/files/subtitle/autosync")
-async def autosync_file_subtitle(path: str):
+async def autosync_file_subtitle(path: str, subtitle_file: Optional[str] = None):
     target = _resolve_download_target(path, allow_part_fallback=False)
-    sub_path = await asyncio.to_thread(find_existing_web_subtitles, target)
+    sub_path = await asyncio.to_thread(find_existing_web_subtitles, target, subtitle_file)
     if not sub_path or not sub_path.exists():
         raise HTTPException(status_code=404, detail="No companion WebVTT subtitle file found for this video.")
 

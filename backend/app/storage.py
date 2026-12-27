@@ -162,28 +162,357 @@ def ensure_video_thumbnail(filepath: Path, force_regenerate: bool = False, cycle
     thumb, _ = regenerate_video_thumbnail_frame(filepath, cycle)
     return thumb
 
-def find_existing_web_subtitles(filepath: Path) -> Optional[Path]:
+_SUB_LANG_NAMES = {
+    "en": "English",
+    "eng": "English",
+    "en-us": "English (US)",
+    "en-gb": "English (UK)",
+    "en-orig": "English",
+    "english": "English",
+    "ar": "Arabic",
+    "ara": "Arabic",
+    "arabic": "Arabic",
+    "es": "Spanish",
+    "spa": "Spanish",
+    "spanish": "Spanish",
+    "fr": "French",
+    "fra": "French",
+    "fre": "French",
+    "french": "French",
+    "de": "German",
+    "deu": "German",
+    "ger": "German",
+    "german": "German",
+    "pt": "Portuguese",
+    "por": "Portuguese",
+    "pb": "Portuguese (BR)",
+    "pt-br": "Portuguese (BR)",
+    "portuguese": "Portuguese",
+    "it": "Italian",
+    "ita": "Italian",
+    "italian": "Italian",
+    "ru": "Russian",
+    "rus": "Russian",
+    "russian": "Russian",
+    "ja": "Japanese",
+    "jpn": "Japanese",
+    "japanese": "Japanese",
+    "ko": "Korean",
+    "kor": "Korean",
+    "korean": "Korean",
+    "zh": "Chinese",
+    "zho": "Chinese",
+    "chi": "Chinese",
+    "chinese": "Chinese",
+    "hi": "Hindi",
+    "hin": "Hindi",
+    "hindi": "Hindi",
+    "tr": "Turkish",
+    "tur": "Turkish",
+    "turkish": "Turkish",
+    "pl": "Polish",
+    "pol": "Polish",
+    "polish": "Polish",
+    "nl": "Dutch",
+    "nld": "Dutch",
+    "dut": "Dutch",
+    "dutch": "Dutch",
+    "sv": "Swedish",
+    "swe": "Swedish",
+    "swedish": "Swedish",
+    "he": "Hebrew",
+    "heb": "Hebrew",
+    "hebrew": "Hebrew",
+    "fa": "Persian",
+    "fas": "Persian",
+    "per": "Persian",
+    "persian": "Persian",
+    "uk": "Ukrainian",
+    "ukr": "Ukrainian",
+    "ukrainian": "Ukrainian",
+    "vi": "Vietnamese",
+    "vie": "Vietnamese",
+    "vietnamese": "Vietnamese",
+    "id": "Indonesian",
+    "ind": "Indonesian",
+    "indonesian": "Indonesian",
+}
+
+_SRT_CUE_RE = re.compile(r'\d{1,2}:\d{2}:\d{2}[.,]\d{3}\s*-->\s*\d{1,2}:\d{2}:\d{2}[.,]\d{3}')
+_SRT_TS_NORM_RE = re.compile(r'\b(\d{1,2}):(\d{2}):(\d{2})[,.](\d{3})\b')
+
+
+def _is_valid_companion_subtitle_name(video_stem: str, subtitle_file: str) -> bool:
+    """Validates a subtitle filename strictly stays within the video's companion namespace."""
+    if not subtitle_file or "/" in subtitle_file or "\\" in subtitle_file or ".." in subtitle_file:
+        return False
+    if Path(subtitle_file).name != subtitle_file:
+        return False
+    if not subtitle_file.lower().endswith(".vtt"):
+        return False
+    return subtitle_file == f"{video_stem}.vtt" or subtitle_file.startswith(f"{video_stem}.")
+
+
+def _subtitle_track_metadata(video_path: Path, sub_path: Path) -> dict:
+    """Builds client-facing metadata for a companion WebVTT track."""
+    stem = video_path.stem
+    name = sub_path.name
+    if name == f"{stem}.vtt":
+        raw_suffix = ""
+    elif name.startswith(f"{stem}."):
+        raw_suffix = name[len(stem) + 1 : -4]
+    else:
+        raw_suffix = sub_path.stem
+
+    low_suf = raw_suffix.strip().lower()
+    lang = "und"
+    label = "Default"
+    if raw_suffix:
+        norm_key = low_suf.replace("_", "-").strip(" .-")
+        if norm_key in _SUB_LANG_NAMES:
+            label = _SUB_LANG_NAMES[norm_key]
+            lang = norm_key.split("-")[0][:3] if len(norm_key) <= 7 else norm_key[:2]
+        else:
+            # Check trailing language token (e.g. "2021.BluRay.en" or "Custom - Arabic")
+            tokens = [t for t in re.split(r'[\s._-]+', low_suf) if t]
+            matched_name = None
+            for tok in reversed(tokens):
+                if tok in _SUB_LANG_NAMES:
+                    matched_name = _SUB_LANG_NAMES[tok]
+                    lang = tok[:2] if len(tok) >= 2 else "und"
+                    break
+            clean_label = raw_suffix.replace("_", " ").replace(".", " ").strip()
+            clean_label = re.sub(r'\s+', ' ', clean_label)
+            if matched_name and len(tokens) == 1:
+                label = matched_name
+            else:
+                label = clean_label or matched_name or "Custom"
+                if lang == "und" and matched_name:
+                    lang = next((t[:2] for t in reversed(tokens) if t in _SUB_LANG_NAMES), "und")
+    else:
+        lang = "en"
+        label = "English"
+
+    st = sub_path.stat()
+    rel_sub = sub_path.resolve().relative_to(DOWNLOAD_DIR.resolve()).as_posix()
+    return {
+        "filename": name,
+        "label": label,
+        "lang": lang,
+        "url": f"/api/files/raw/{quote(rel_sub, safe='/')}?v={int(st.st_mtime)}",
+        "size": st.st_size,
+    }
+
+
+def list_web_subtitles(filepath: Path) -> List[dict]:
+    """Lists all non-empty companion WebVTT subtitle tracks for a media file."""
+    stem = filepath.stem
+    parent = filepath.parent
+    matches: List[Path] = []
+    try:
+        prefix = stem + "."
+        for item in parent.iterdir():
+            if not item.is_file() or item.suffix.lower() != ".vtt":
+                continue
+            if item.name == f"{stem}.vtt" or item.name.startswith(prefix) or item.stem == stem:
+                try:
+                    if item.stat().st_size > 0:
+                        matches.append(item)
+                except OSError:
+                    continue
+    except Exception:
+        return []
+
+    def _sort_key(p: Path):
+        low = p.name.lower()
+        is_exact = 0 if p.name == f"{stem}.vtt" else 1
+        is_eng = 0 if (re.search(r'[._\s-](en|eng|en-us|en-gb|en-orig|english)[._\s-]', low) or p.name == f"{stem}.vtt") else 1
+        return (min(is_exact, is_eng), is_exact, low)
+
+    matches.sort(key=_sort_key)
+    tracks: List[dict] = []
+    for p in matches:
+        try:
+            tracks.append(_subtitle_track_metadata(filepath, p))
+        except Exception:
+            continue
+    return tracks
+
+
+def find_existing_web_subtitles(filepath: Path, subtitle_file: Optional[str] = None) -> Optional[Path]:
     """
     Rapidly finds existing companion WebVTT subtitles (.vtt) without executing FFmpeg.
-    Ensures zero blocking delay when listing downloaded media library items.
+    If subtitle_file is provided, resolves that exact validated companion track.
     """
     stem = filepath.stem
     parent = filepath.parent
     try:
+        if subtitle_file is not None and subtitle_file.strip() != "":
+            req_name = subtitle_file.strip()
+            if not _is_valid_companion_subtitle_name(stem, req_name):
+                return None
+            cand = (parent / req_name).resolve()
+            if cand.parent != parent.resolve():
+                return None
+            if cand.exists() and cand.is_file() and cand.stat().st_size > 0:
+                return cand
+            return None
+
         # Check direct companion .vtt
         direct_vtt = filepath.with_suffix(".vtt")
         if direct_vtt.exists() and direct_vtt.stat().st_size > 0:
             return direct_vtt
 
         prefix = stem + "."
+        candidates = []
         for item in parent.iterdir():
             if item.is_file() and item.suffix.lower() == ".vtt":
                 if item.name == f"{stem}.vtt" or item.name.startswith(prefix) or item.stem == stem:
                     if item.stat().st_size > 0:
-                        return item
+                        candidates.append(item)
+        if candidates:
+            candidates.sort(key=lambda p: (0 if ("en" in p.name.lower() or "english" in p.name.lower()) else 1, p.name.lower()))
+            return candidates[0]
     except Exception:
         pass
     return None
+
+
+def _decode_subtitle_bytes(raw_bytes: bytes) -> str:
+    """Decodes uploaded subtitle bytes supporting UTF-16 BOM, UTF-8/BOM, and cp1252/latin-1."""
+    if raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw_bytes.decode("utf-16", errors="replace").lstrip("\ufeff")
+    try:
+        return raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        try:
+            return raw_bytes.decode("cp1252")
+        except UnicodeDecodeError:
+            return raw_bytes.decode("latin-1", errors="replace")
+
+
+def normalize_uploaded_subtitle_to_vtt(raw_bytes: bytes, orig_filename: str = "") -> bytes:
+    """
+    Validates uploaded .vtt, .srt, .ass/.ssa, or plain-text subtitle bytes and converts
+    them into clean UTF-8 WebVTT for HTML5 playback.
+    """
+    if not raw_bytes or len(raw_bytes.strip()) < 10:
+        raise ValueError("Uploaded subtitle file is empty or too short.")
+
+    ext = Path(orig_filename or "").suffix.lower()
+
+    if ext in (".ass", ".ssa"):
+        try:
+            proc = subprocess.run(
+                ["ffmpeg", "-y", "-f", "ass", "-i", "-", "-f", "webvtt", "-"],
+                input=raw_bytes,
+                capture_output=True,
+                timeout=15,
+            )
+            if proc.returncode != 0 or not proc.stdout:
+                raise ValueError("Could not convert ASS/SSA subtitle file to WebVTT.")
+            text = proc.stdout.decode("utf-8", errors="replace").lstrip("\ufeff")
+            text = text.replace("\r\n", "\n").replace("\r", "\n")
+            if "-->" not in text:
+                raise ValueError("Converted ASS/SSA file contains no subtitle cues.")
+            if not text.lstrip().upper().startswith("WEBVTT"):
+                text = "WEBVTT\n\n" + text.lstrip("\n")
+            return text.encode("utf-8")
+        except subprocess.TimeoutExpired:
+            raise ValueError("Timed out converting ASS/SSA subtitle file.")
+        except FileNotFoundError:
+            raise ValueError("FFmpeg is not available to convert ASS/SSA subtitle files.")
+
+    text = _decode_subtitle_bytes(raw_bytes).replace("\r\n", "\n").replace("\r", "\n")
+    head_low = text[:512].lstrip(" \t\n").lower()
+    if head_low.startswith(("<!doctype", "<html")):
+        raise ValueError("Uploaded file appears to be HTML rather than a subtitle file.")
+
+    if head_low.startswith("webvtt"):
+        if "-->" not in text:
+            raise ValueError("WebVTT file contains no valid timing cues.")
+        return text.encode("utf-8")
+
+    if _SRT_CUE_RE.search(text[:8192]) or "-->" in text:
+        normalized = _SRT_TS_NORM_RE.sub(
+            lambda m: f"{int(m.group(1)):02d}:{m.group(2)}:{m.group(3)}.{m.group(4)}",
+            text,
+        )
+        if not _VTT_CUE_LINE_RE.search("\n".join(line.strip() for line in normalized.splitlines())):
+            # Fallback check across normalized lines
+            has_cue = any(_VTT_CUE_LINE_RE.match(ln.strip()) for ln in normalized.splitlines())
+            if not has_cue:
+                raise ValueError("No valid subtitle timing cues found in file.")
+        return ("WEBVTT\n\n" + normalized.lstrip("\n")).encode("utf-8")
+
+    raise ValueError("Unsupported or invalid subtitle format. Upload a .vtt, .srt, .ass, or .ssa file.")
+
+
+def save_uploaded_subtitle(
+    video_path: Path,
+    raw_bytes: bytes,
+    orig_filename: str,
+    label: Optional[str] = None,
+) -> dict:
+    """Normalizes and atomically saves an uploaded subtitle track beside video_path."""
+    vtt_bytes = normalize_uploaded_subtitle_to_vtt(raw_bytes, orig_filename)
+
+    raw_suffix = (label or "").strip()
+    if not raw_suffix:
+        orig_stem = Path(orig_filename or "").stem.strip()
+        # Strip leading video stem so uploading "Dune.2021.srt" for "Dune.mp4" stays clean
+        v_stem = video_path.stem
+        if orig_stem.lower().startswith(v_stem.lower()):
+            orig_stem = orig_stem[len(v_stem):].lstrip(" ._-")
+        raw_suffix = orig_stem
+
+    safe_suffix = re.sub(r'[^A-Za-z0-9 _.-]+', '', raw_suffix).strip(" ._-")[:36]
+    if not safe_suffix:
+        safe_suffix = "Custom"
+
+    parent = video_path.parent
+    stem = video_path.stem
+    target_path = parent / f"{stem}.{safe_suffix}.vtt"
+    counter = 2
+    while target_path.exists():
+        target_path = parent / f"{stem}.{safe_suffix} ({counter}).vtt"
+        counter += 1
+
+    tmp_path = target_path.with_name(target_path.name + ".tmp")
+    with open(tmp_path, "wb") as f:
+        f.write(vtt_bytes)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp_path, target_path)
+    if os.name == "posix":
+        try:
+            dir_fd = os.open(str(parent), os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            pass
+
+    invalidate_files_cache()
+    return _subtitle_track_metadata(video_path, target_path)
+
+
+def delete_web_subtitle(video_path: Path, subtitle_file: str) -> bool:
+    """Deletes a specific validated companion WebVTT track beside video_path."""
+    stem = video_path.stem
+    parent = video_path.parent
+    req_name = (subtitle_file or "").strip()
+    if not _is_valid_companion_subtitle_name(stem, req_name):
+        return False
+    target = (parent / req_name).resolve()
+    if target.parent != parent.resolve():
+        return False
+    if not target.exists() or not target.is_file():
+        return False
+    target.unlink()
+    invalidate_files_cache()
+    return True
 
 def find_or_extract_web_subtitles(filepath: Path) -> Optional[Path]:
     """
