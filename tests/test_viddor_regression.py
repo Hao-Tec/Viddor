@@ -10,6 +10,9 @@ import asyncio
 import base64
 import json
 import re
+import shutil
+import struct
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -715,6 +718,209 @@ class TestSubtitleUploadAndTracks(unittest.TestCase):
         del_data = json.loads(resp)
         self.assertEqual(len(del_data["tracks"]), 1)
         self.assertFalse((self.cat_dir / ar_file).exists())
+
+
+class TestFmp4TimescaleRescaleAndRepair(unittest.TestCase):
+    @staticmethod
+    def _box(btype: bytes, payload: bytes) -> bytes:
+        return struct.pack(">I4s", 8 + len(payload), btype) + payload
+
+    def _make_init(self, v_ts: int, a_ts: int) -> bytes:
+        def _trak(track_id: int, timescale: int) -> bytes:
+            # tkhd v0: ver(1)+flags(3)+ctime(4)+mtime(4)+track_id(4)+reserved(4)+dur(4)+pad(60)
+            tkhd = self._box(
+                b"tkhd",
+                struct.pack(">IIIIII", 0, 0, 0, track_id, 0, 0) + (b"\x00" * 60),
+            )
+            # mdhd v0: ver(1)+flags(3)+ctime(4)+mtime(4)+timescale(4)+dur(4)+pad(4)
+            mdhd = self._box(
+                b"mdhd",
+                struct.pack(">IIIIII", 0, 0, 0, timescale, 0, 0),
+            )
+            return self._box(b"trak", tkhd + self._box(b"mdia", mdhd))
+
+        ftyp = self._box(b"ftyp", b"isom" + struct.pack(">I", 1) + b"isomiso5")
+        moov = self._box(b"moov", _trak(1, v_ts) + _trak(2, a_ts))
+        return ftyp + moov
+
+    def _make_moof(self, v_tfdt: int, v_durs: List[int], v_ctos: List[int], a_tfdt: int, a_durs: List[int]) -> bytes:
+        def _traf_video() -> bytes:
+            tfhd = self._box(b"tfhd", struct.pack(">II", 0, 1))
+            tfdt = self._box(b"tfdt", struct.pack(">IQ", 1 << 24, v_tfdt))
+            # trun v1 flags: data-offset(0x1) + duration(0x100) + cto(0x800) = 0x901
+            trun_hdr = struct.pack(">III", (1 << 24) | 0x000901, len(v_durs), 512)
+            entries = b"".join(struct.pack(">Ii", d, c) for d, c in zip(v_durs, v_ctos))
+            return self._box(b"traf", tfhd + tfdt + self._box(b"trun", trun_hdr + entries))
+
+        def _traf_audio() -> bytes:
+            tfhd = self._box(b"tfhd", struct.pack(">II", 0, 2))
+            tfdt = self._box(b"tfdt", struct.pack(">IQ", 1 << 24, a_tfdt))
+            trun_hdr = struct.pack(">III", 0x000101, len(a_durs), 1024)
+            entries = b"".join(struct.pack(">I", d) for d in a_durs)
+            return self._box(b"traf", tfhd + tfdt + self._box(b"trun", trun_hdr + entries))
+
+        mfhd = self._box(b"mfhd", struct.pack(">II", 0, 1))
+        return self._box(b"moof", mfhd + _traf_video() + _traf_audio())
+
+    def test_extract_and_rescale_fmp4_moof_timescale(self):
+        from backend.app import ytdlp_runner as runner
+
+        init_orig = self._make_init(24000, 48000)
+        scales = runner._extract_fmp4_track_timescales(init_orig)
+        self.assertEqual(scales, {1: 24000, 2: 48000})
+
+        moof_90k = self._make_moof(
+            757664392, [3754, 3754, 3753, 3754], [7508, 0, -3754, 3754],
+            757673328, [1920, 1920],
+        )
+        rescaled = runner._rescale_fmp4_moof_timescale(
+            moof_90k, {1: (24000, 90000), 2: (48000, 90000)}
+        )
+        self.assertEqual(len(rescaled), len(moof_90k))
+
+        parsed = {}
+        for bt, _, _, s, e in runner._iter_mp4_boxes_raw(rescaled, 0, len(rescaled)):
+            if bt != b"moof":
+                continue
+            for t2, _, _, s2, e2 in runner._iter_mp4_boxes_raw(rescaled, s, e):
+                if t2 != b"traf":
+                    continue
+                tid = 0
+                bd = None
+                durs = []
+                ctos = []
+                for t3, _, _, s3, e3 in runner._iter_mp4_boxes_raw(rescaled, s2, e2):
+                    if t3 == b"tfhd":
+                        tid = struct.unpack_from(">I", rescaled, s3 + 4)[0]
+                    elif t3 == b"tfdt":
+                        bd = struct.unpack_from(">Q", rescaled, s3 + 4)[0]
+                    elif t3 == b"trun":
+                        ver = rescaled[s3]
+                        flags = int.from_bytes(rescaled[s3 + 1:s3 + 4], "big")
+                        scnt = struct.unpack_from(">I", rescaled, s3 + 4)[0]
+                        off = s3 + 12  # data_offset included
+                        for _ in range(scnt):
+                            durs.append(struct.unpack_from(">I", rescaled, off)[0])
+                            off += 4
+                            if flags & 0x800:
+                                ctos.append(struct.unpack_from(">i" if ver == 1 else ">I", rescaled, off)[0])
+                                off += 4
+                parsed[tid] = (bd, durs, ctos)
+
+        self.assertEqual(parsed[1][0], round(757664392 * 24000 / 90000))
+        self.assertEqual(parsed[1][1], [1001, 1001, 1001, 1001])
+        self.assertEqual(parsed[1][2], [2002, 0, -1001, 1001])
+        self.assertEqual(parsed[2][0], round(757673328 * 48000 / 90000))
+        self.assertEqual(parsed[2][1], [1024, 1024])
+
+    def test_safe_append_fragment_drops_dup_init_and_rescales_moof(self):
+        from backend.app import ytdlp_runner as runner
+
+        with tempfile.TemporaryDirectory() as td:
+            part_path = Path(td) / "movie.mp4.part"
+            ytdl_path = Path(td) / "movie.mp4.ytdl"
+            init_24k = self._make_init(24000, 48000)
+            init_90k = self._make_init(90000, 90000)
+            moof_90k = self._make_moof(
+                757664392, [3754, 3754, 3753, 3754], [0, 0, 0, 0],
+                757673328, [1920, 1920],
+            )
+            part_path.write_bytes(init_24k)
+            ytdl_path.write_text(
+                json.dumps({"downloader": {"current_fragment": {"index": 1404}}}),
+                encoding="utf-8",
+            )
+
+            written: List[bytes] = []
+
+            class _FakeStream:
+                def write(self, b):
+                    written.append(bytes(b))
+
+                def flush(self):
+                    pass
+
+            class _FakeFD:
+                params = {"keep_fragments": True}
+
+                def __init__(self):
+                    self.ctx = {
+                        "tmpfilename": str(part_path),
+                        "dest_stream": _FakeStream(),
+                        "fragment_index": 1404,
+                        "fragment_filename_sanitized": "frag",
+                    }
+
+            def _fake_orig(self_fd, ctx, data):
+                ctx["dest_stream"].write(data)
+                ctx.pop("fragment_filename_sanitized", None)
+
+            fd = _FakeFD()
+            with patch.object(runner, "_orig_append_fragment", _fake_orig):
+                fd.ctx["fragment_index"] = 1
+                fd.ctx["fragment_filename_sanitized"] = "init"
+                runner._safe_append_fragment(fd, fd.ctx, init_90k)
+
+                # Duplicate moov must be dropped as empty bytes
+                self.assertEqual(written[0], b"")
+                self.assertEqual(fd.ctx["fragment_index"], 1404)
+
+                fd.ctx["fragment_index"] = 1404
+                fd.ctx["fragment_filename_sanitized"] = "seg1404"
+                runner._safe_append_fragment(fd, fd.ctx, moof_90k)
+
+            self.assertNotIn(b"moov", written[1])
+            # Confirm video tfdt inside appended moof was rescaled from 90kHz -> 24kHz
+            self.assertIn(struct.pack(">Q", round(757664392 * 24000 / 90000)), written[1])
+
+    def test_detect_and_repair_mp4_timescale_jump(self):
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+            self.skipTest("ffmpeg/ffprobe not available in PATH")
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            src = td_path / "clean_24s.mp4"
+            broken = td_path / "broken_jump.mp4"
+
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-v", "error",
+                    "-f", "lavfi", "-i", "testsrc=duration=24:size=160x90:rate=24000/1001",
+                    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=24",
+                    "-c:v", "libx264", "-g", "24", "-bf", "0", "-video_track_timescale", "24000",
+                    "-c:a", "aac", "-ar", "48000", "-movflags", "+faststart",
+                    str(src),
+                ],
+                check=True,
+            )
+
+            # Artificially scale timestamps at t=12s by 90000/24000 (video) and 90000/48000 (audio)
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-v", "error", "-i", str(src), "-c", "copy",
+                    "-bsf:v", "setts=dts='if(gte(DTS,288000),round(DTS*15/4),DTS)':pts='if(gte(DTS,288000),round(PTS*15/4),PTS)':duration='if(gte(DTS,288000),round(DURATION*15/4),DURATION)'",
+                    "-bsf:a", "setts=dts='if(gte(DTS,576000),round(DTS*15/8),DTS)':pts='if(gte(DTS,576000),round(PTS*15/8),PTS)':duration='if(gte(DTS,576000),round(DURATION*15/8),DURATION)'",
+                    "-movflags", "+faststart",
+                    str(broken),
+                ],
+                check=True,
+            )
+
+            self.assertTrue(downloader_mod.inspect_mp4_integrity(broken)["has_gaps"])
+            jumps = downloader_mod._detect_mp4_timescale_jump(broken)
+            self.assertIn("vide", jumps)
+            self.assertIn("soun", jumps)
+            self.assertEqual((jumps["vide"]["orig_ts"], jumps["vide"]["new_ts"]), (24000, 90000))
+            self.assertEqual((jumps["soun"]["orig_ts"], jumps["soun"]["new_ts"]), (48000, 90000))
+
+            self.assertTrue(downloader_mod.repair_mp4_timescale_jump(broken))
+            self.assertFalse(downloader_mod.inspect_mp4_integrity(broken)["has_gaps"])
+
+            dur_out = subprocess.check_output(
+                ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", str(broken)],
+                text=True,
+            ).strip()
+            self.assertAlmostEqual(float(dur_out), 24.0, delta=0.5)
 
 
 class TestFrontendAssets(unittest.TestCase):

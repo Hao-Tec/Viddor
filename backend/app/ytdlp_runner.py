@@ -4,9 +4,10 @@ Patches CDN image extensions (.img thumbnails), handles empty TTML subtitles,
 and prevents GEM raster decoding errors before invoking yt-dlp CLI.
 """
 import os
+import struct
 import sys
 import shutil
-from typing import Optional, Tuple
+from typing import Dict, Optional, Tuple
 import yt_dlp.utils._utils
 import yt_dlp.postprocessor.ffmpeg
 
@@ -151,10 +152,214 @@ def _strip_disguised_ts_prefix(frag_content: bytes) -> bytes:
     return clean
 
 
+def _iter_mp4_boxes_raw(buf: bytes, start: int, end: int):
+    """Yields (box_type, header_len, box_start, payload_start, box_end) for ISOBMFF boxes."""
+    pos = start
+    while pos + 8 <= end:
+        size, btype = struct.unpack_from(">I4s", buf, pos)
+        hlen = 8
+        if size == 1:
+            if pos + 16 > end:
+                break
+            size = struct.unpack_from(">Q", buf, pos + 8)[0]
+            hlen = 16
+        elif size == 0:
+            size = end - pos
+        if size < hlen or pos + size > end:
+            break
+        yield btype, hlen, pos, pos + hlen, pos + size
+        pos += size
+
+
+def _is_fmp4_init_fragment(data: bytes) -> bool:
+    """Returns True if data starts with an fMP4 initialization segment containing a moov box."""
+    if not data or len(data) < 16:
+        return False
+    for btype, _, _, _, _ in _iter_mp4_boxes_raw(data, 0, len(data)):
+        if btype == b"moov":
+            return True
+    return False
+
+
+def _extract_fmp4_track_timescales(init_bytes: bytes) -> Dict[int, int]:
+    """Parses {track_id: mdhd_timescale} from an fMP4 init segment (supports v0/v1 FullBoxes)."""
+    scales: Dict[int, int] = {}
+    if not init_bytes:
+        return scales
+    for btype, _, _, s, e in _iter_mp4_boxes_raw(init_bytes, 0, len(init_bytes)):
+        if btype != b"moov":
+            continue
+        for t2, _, _, s2, e2 in _iter_mp4_boxes_raw(init_bytes, s, e):
+            if t2 != b"trak":
+                continue
+            track_id = 0
+            timescale = 0
+            for t3, _, _, s3, e3 in _iter_mp4_boxes_raw(init_bytes, s2, e2):
+                if t3 == b"tkhd" and s3 + 20 <= e3:
+                    ver = init_bytes[s3]
+                    if ver == 0 and s3 + 16 <= e3:
+                        track_id = struct.unpack_from(">I", init_bytes, s3 + 12)[0]
+                    elif ver == 1 and s3 + 24 <= e3:
+                        track_id = struct.unpack_from(">I", init_bytes, s3 + 20)[0]
+                elif t3 == b"mdia":
+                    for t4, _, _, s4, e4 in _iter_mp4_boxes_raw(init_bytes, s3, e3):
+                        if t4 == b"mdhd" and s4 + 16 <= e4:
+                            ver = init_bytes[s4]
+                            if ver == 0 and s4 + 16 <= e4:
+                                timescale = struct.unpack_from(">I", init_bytes, s4 + 12)[0]
+                            elif ver == 1 and s4 + 24 <= e4:
+                                timescale = struct.unpack_from(">I", init_bytes, s4 + 20)[0]
+            if track_id > 0 and timescale > 0:
+                scales[track_id] = timescale
+    return scales
+
+
+def _rescale_fmp4_moof_timescale(
+    frag_bytes: bytes,
+    scale_ratios: Dict[int, Tuple[int, int]],
+) -> bytes:
+    """
+    Rescales tfhd.default_sample_duration, tfdt.baseMediaDecodeTime, and trun
+    sample durations / composition offsets in-place when resuming from a mirror
+    whose init.mp4 uses a different timescale (e.g. 90kHz vs 24kHz/48kHz).
+    Box byte sizes stay identical so trun.data_offset remains exact.
+    """
+    if not frag_bytes or not scale_ratios:
+        return frag_bytes
+    buf = bytearray(frag_bytes)
+    total_len = len(buf)
+
+    for btype, _, _, s, e in _iter_mp4_boxes_raw(buf, 0, total_len):
+        if btype != b"moof":
+            continue
+        for t2, _, _, s2, e2 in _iter_mp4_boxes_raw(buf, s, e):
+            if t2 != b"traf":
+                continue
+            track_id = 0
+            # First pass: locate track_ID in tfhd
+            for t3, _, _, s3, e3 in _iter_mp4_boxes_raw(buf, s2, e2):
+                if t3 == b"tfhd" and s3 + 8 <= e3:
+                    track_id = struct.unpack_from(">I", buf, s3 + 4)[0]
+                    break
+            ratio = scale_ratios.get(track_id)
+            if not ratio:
+                continue
+            num, den = ratio
+            if num <= 0 or den <= 0 or num == den:
+                continue
+
+            # Second pass: rescale tfhd, tfdt, and trun timestamps in-place
+            for t3, _, _, s3, e3 in _iter_mp4_boxes_raw(buf, s2, e2):
+                if t3 == b"tfhd" and s3 + 8 <= e3:
+                    flags = int.from_bytes(buf[s3 + 1:s3 + 4], "big")
+                    off = s3 + 8
+                    if flags & 0x000001:  # base-data-offset-present
+                        off += 8
+                    if flags & 0x000002:  # sample-description-index-present
+                        off += 4
+                    if flags & 0x000008 and off + 4 <= e3:  # default-sample-duration-present
+                        old_dur = struct.unpack_from(">I", buf, off)[0]
+                        new_dur = max(1, min(0xFFFFFFFF, round(old_dur * num / den)))
+                        struct.pack_into(">I", buf, off, new_dur)
+                elif t3 == b"tfdt" and s3 + 8 <= e3:
+                    ver = buf[s3]
+                    if ver == 0 and s3 + 8 <= e3:
+                        old_bd = struct.unpack_from(">I", buf, s3 + 4)[0]
+                        new_bd = min(0xFFFFFFFF, round(old_bd * num / den))
+                        struct.pack_into(">I", buf, s3 + 4, new_bd)
+                    elif ver == 1 and s3 + 12 <= e3:
+                        old_bd = struct.unpack_from(">Q", buf, s3 + 4)[0]
+                        new_bd = min(0xFFFFFFFFFFFFFFFF, round(old_bd * num / den))
+                        struct.pack_into(">Q", buf, s3 + 4, new_bd)
+                elif t3 == b"trun" and s3 + 8 <= e3:
+                    ver = buf[s3]
+                    flags = int.from_bytes(buf[s3 + 1:s3 + 4], "big")
+                    sample_count = struct.unpack_from(">I", buf, s3 + 4)[0]
+                    off = s3 + 8
+                    if flags & 0x000001:  # data-offset-present
+                        off += 4
+                    if flags & 0x000004:  # first-sample-flags-present
+                        off += 4
+                    has_dur = bool(flags & 0x000100)
+                    has_size = bool(flags & 0x000200)
+                    has_flags = bool(flags & 0x000400)
+                    has_cto = bool(flags & 0x000800)
+                    if not (has_dur or has_cto):
+                        continue
+
+                    cum_in = 0
+                    cum_out = 0
+                    for _ in range(sample_count):
+                        if has_dur:
+                            if off + 4 > e3:
+                                break
+                            old_d = struct.unpack_from(">I", buf, off)[0]
+                            cum_in += old_d
+                            target_out = round(cum_in * num / den)
+                            new_d = max(1, min(0xFFFFFFFF, target_out - cum_out))
+                            cum_out += new_d
+                            struct.pack_into(">I", buf, off, new_d)
+                            off += 4
+                        if has_size:
+                            off += 4
+                        if has_flags:
+                            off += 4
+                        if has_cto:
+                            if off + 4 > e3:
+                                break
+                            if ver == 1:
+                                old_c = struct.unpack_from(">i", buf, off)[0]
+                                new_c = max(-0x80000000, min(0x7FFFFFFF, round(old_c * num / den)))
+                                struct.pack_into(">i", buf, off, new_c)
+                            else:
+                                old_c = struct.unpack_from(">I", buf, off)[0]
+                                new_c = max(0, min(0xFFFFFFFF, round(old_c * num / den)))
+                                struct.pack_into(">I", buf, off, new_c)
+                            off += 4
+    return bytes(buf)
+
+
 _orig_append_fragment = yt_dlp.downloader.fragment.FragmentFD._append_fragment
 
 
 def _safe_append_fragment(self, ctx, frag_content):
+    ctx["_viddor_max_frag_index"] = max(
+        ctx.get("_viddor_max_frag_index", 0),
+        ctx.get("fragment_index", 0),
+    )
+
+    if not ctx.get("_viddor_fmp4_init_checked"):
+        ctx["_viddor_fmp4_init_checked"] = True
+        ytdl_path = None
+        if hasattr(self, "ytdl_filename") and ctx.get("filename"):
+            try:
+                ytdl_path = self.ytdl_filename(ctx["filename"])
+            except Exception:
+                ytdl_path = None
+        elif isinstance(ctx.get("tmpfilename"), str) and ctx["tmpfilename"].endswith(".part"):
+            ytdl_path = ctx["tmpfilename"][:-5] + ".ytdl"
+        if ytdl_path and os.path.isfile(ytdl_path):
+            try:
+                import json as _json
+                with open(ytdl_path, "r", encoding="utf-8") as yf:
+                    yd = _json.load(yf)
+                saved_idx = int(yd.get("downloader", {}).get("current_fragment", {}).get("index", 0) or 0)
+                if saved_idx > ctx.get("_viddor_max_frag_index", 0):
+                    ctx["_viddor_max_frag_index"] = saved_idx
+            except Exception:
+                pass
+        tmp_path = ctx.get("tmpfilename")
+        if tmp_path and tmp_path != "-":
+            try:
+                if os.path.isfile(tmp_path) and os.path.getsize(tmp_path) > 32:
+                    with open(tmp_path, "rb") as tf:
+                        head = tf.read(65536)
+                    if _is_fmp4_init_fragment(head):
+                        ctx["_viddor_fmp4_orig_timescales"] = _extract_fmp4_track_timescales(head)
+                        ctx["_viddor_fmp4_has_init"] = True
+            except OSError:
+                pass
+
     if isinstance(frag_content, (bytes, bytearray)):
         clean, detected_kind, _ = _sanitize_hls_fragment(
             bytes(frag_content),
@@ -162,7 +367,33 @@ def _safe_append_fragment(self, ctx, frag_content):
         )
         if detected_kind:
             ctx["_viddor_media_kind"] = detected_kind
-        frag_content = clean
+
+        if _is_fmp4_init_fragment(clean):
+            if not ctx.get("_viddor_fmp4_has_init"):
+                ctx["_viddor_fmp4_orig_timescales"] = _extract_fmp4_track_timescales(clean)
+                ctx["_viddor_fmp4_has_init"] = True
+                frag_content = clean
+            else:
+                new_scales = _extract_fmp4_track_timescales(clean)
+                orig_scales = ctx.get("_viddor_fmp4_orig_timescales") or {}
+                ctx["_viddor_fmp4_scale_ratios"] = {
+                    tid: (orig_ts, new_scales[tid])
+                    for tid, orig_ts in orig_scales.items()
+                    if new_scales.get(tid, 0) > 0 and orig_ts > 0 and new_scales[tid] != orig_ts
+                }
+                ctx["fragment_index"] = max(
+                    ctx.get("_viddor_max_frag_index", 0),
+                    ctx.get("fragment_index", 0),
+                )
+                return _orig_append_fragment(self, ctx, b"")
+        elif (
+            ctx.get("_viddor_fmp4_scale_ratios")
+            and len(clean) >= 8
+            and clean[4:8] in (b"moof", b"sidx", b"styp", b"free", b"prft", b"emsg")
+        ):
+            frag_content = _rescale_fmp4_moof_timescale(clean, ctx["_viddor_fmp4_scale_ratios"])
+        else:
+            frag_content = clean
     return _orig_append_fragment(self, ctx, frag_content)
 
 

@@ -425,6 +425,11 @@ def sanitize_media_container(file_path: Path, has_missing_frags: bool = False) -
                 temp_out = None
                 return True
 
+        # For MP4 files, repair any mid-file timescale jump (e.g. HLS resume mirror switch 24kHz/48kHz -> 90kHz)
+        if suffix in ['.mp4', '.m4v', '.mov']:
+            if repair_mp4_timescale_jump(file_path):
+                return True
+
         # For MP4 files, apply faststart ONLY if moov atom is not already before mdat
         # (Use a generous 30-min timeout so 6-8 GB fragmented HLS movies don't silently abort mid-copy.)
         if suffix in ['.mp4', '.m4v'] and not _mp4_has_faststart(file_path):
@@ -438,6 +443,229 @@ def sanitize_media_container(file_path: Path, has_missing_frags: bool = False) -
                 os.replace(temp_out, file_path)
                 temp_out = None
                 return True
+    except Exception:
+        pass
+    finally:
+        if temp_out is not None and temp_out.exists():
+            try:
+                temp_out.unlink()
+            except Exception:
+                pass
+    return False
+
+
+def _detect_mp4_timescale_jump(file_path: Path) -> Dict[str, dict]:
+    """
+    Detects mid-file timescale jumps in MP4 stts tables caused by resuming an fMP4 HLS
+    download across CDN mirrors with different track timescales (e.g. 24kHz/48kHz -> 90kHz).
+    Returns mapping keyed by handler ('vide', 'soun') with exact rational setts parameters.
+    """
+    from collections import Counter
+    from fractions import Fraction
+
+    jumps: Dict[str, dict] = {}
+    if (
+        not file_path
+        or not file_path.exists()
+        or not file_path.is_file()
+        or file_path.suffix.lower() not in (".mp4", ".m4v", ".mov")
+    ):
+        return jumps
+
+    try:
+        fsize = file_path.stat().st_size
+        pos = 0
+        moov_data: Optional[bytes] = None
+        with open(file_path, "rb") as f:
+            while pos + 8 <= fsize:
+                f.seek(pos)
+                hdr = f.read(8)
+                if len(hdr) < 8:
+                    break
+                size, btype = struct.unpack(">I4s", hdr)
+                hlen = 8
+                if size == 1:
+                    ext = f.read(8)
+                    if len(ext) < 8:
+                        break
+                    size = struct.unpack(">Q", ext)[0]
+                    hlen = 16
+                elif size == 0:
+                    size = fsize - pos
+                if size < hlen or pos + size > fsize:
+                    break
+                if btype == b"moov":
+                    payload_size = size - hlen
+                    if payload_size <= 0 or payload_size > 64 * 1024 * 1024:
+                        return jumps
+                    moov_data = f.read(payload_size)
+                    break
+                pos += size
+
+        if not moov_data:
+            return jumps
+
+        for btype, s, e in _iter_mp4_boxes(moov_data, 0, len(moov_data)):
+            if btype != "trak":
+                continue
+            hdlr = ""
+            timescale = 0
+            stts_entries = []
+            for t2, s2, e2 in _iter_mp4_boxes(moov_data, s, e):
+                if t2 != "mdia":
+                    continue
+                for t3, s3, e3 in _iter_mp4_boxes(moov_data, s2, e2):
+                    if t3 == "mdhd" and s3 + 16 <= e3:
+                        ver = moov_data[s3]
+                        if ver == 0 and s3 + 16 <= e3:
+                            timescale = struct.unpack(">I", moov_data[s3 + 12:s3 + 16])[0]
+                        elif ver == 1 and s3 + 24 <= e3:
+                            timescale = struct.unpack(">I", moov_data[s3 + 20:s3 + 24])[0]
+                    elif t3 == "hdlr" and s3 + 12 <= e3:
+                        hdlr = moov_data[s3 + 8:s3 + 12].decode("latin1", errors="ignore")
+                    elif t3 == "minf":
+                        for t4, s4, e4 in _iter_mp4_boxes(moov_data, s3, e3):
+                            if t4 != "stbl":
+                                continue
+                            for t5, s5, e5 in _iter_mp4_boxes(moov_data, s4, e4):
+                                if t5 == "stts" and s5 + 8 <= e5:
+                                    cnt = struct.unpack(">I", moov_data[s5 + 4:s5 + 8])[0]
+                                    off = s5 + 8
+                                    parsed_cnt = 0
+                                    while parsed_cnt < cnt and off + 8 <= e5:
+                                        sc, sd = struct.unpack(">II", moov_data[off:off + 8])
+                                        stts_entries.append((sc, sd))
+                                        off += 8
+                                        parsed_cnt += 1
+
+            if hdlr not in ("vide", "soun") or timescale <= 0 or not stts_entries:
+                continue
+
+            # Walk stts entries to find a single large jump separated by consistent modal durations
+            cum_ticks = 0
+            cum_samples = 0
+            jump_candidates = []
+            for idx, (sc, sd) in enumerate(stts_entries):
+                if sc == 1 and sd > timescale * 10.0 and cum_ticks >= timescale * 5.0:
+                    jump_candidates.append((idx, cum_ticks, cum_samples, sd))
+                cum_ticks += sc * sd
+                cum_samples += sc
+
+            if len(jump_candidates) != 1:
+                continue
+
+            j_idx, t_before, samples_before, jump_sd = jump_candidates[0]
+            if samples_before < 50:
+                continue
+
+            before_counts: Counter = Counter()
+            for sc, sd in stts_entries[:j_idx]:
+                if sd > 0:
+                    before_counts[sd] += sc
+            after_counts: Counter = Counter()
+            samples_after = 0
+            for sc, sd in stts_entries[j_idx + 1:]:
+                if sd > 0:
+                    after_counts[sd] += sc
+                    samples_after += sc
+
+            if not before_counts or samples_after < 20:
+                continue
+
+            d_before = before_counts.most_common(1)[0][0]
+            d_after = after_counts.most_common(1)[0][0]
+            if d_before <= 0 or d_after <= 0:
+                continue
+
+            dur_ratio = d_after / d_before
+            if not (dur_ratio > 1.25 or dur_ratio < 0.8):
+                continue
+
+            t_after = t_before + jump_sd
+            ts_ratio = t_after / t_before
+            # Confirm the jump matches the exact clock scaling factor within 3%
+            if abs(ts_ratio - dur_ratio) / max(dur_ratio, 1e-9) > 0.03:
+                continue
+
+            if timescale != 90000 and abs(dur_ratio - (90000.0 / timescale)) / (90000.0 / timescale) <= 0.01:
+                orig_ts, new_ts = timescale, 90000
+            elif timescale != 90000 and abs(dur_ratio - (timescale / 90000.0)) / (timescale / 90000.0) <= 0.01:
+                orig_ts, new_ts = 90000, timescale
+            else:
+                frac = Fraction(d_before / d_after).limit_denominator(1000)
+                orig_ts, new_ts = frac.numerator, frac.denominator
+
+            threshold_ticks = (t_before + t_after) // 2
+            rescaled_after = round(t_after * orig_ts / new_ts)
+            shift_ticks = max(0, (t_before + d_before) - rescaled_after)
+
+            jumps[hdlr] = {
+                "timescale": timescale,
+                "orig_ts": orig_ts,
+                "new_ts": new_ts,
+                "threshold_ticks": threshold_ticks,
+                "shift_ticks": shift_ticks,
+                "norm_dur": d_before,
+                "max_dur": d_before * 20,
+                "t_before_sec": round(t_before / timescale, 2),
+                "jump_sec": round(jump_sd / timescale, 2),
+            }
+    except Exception:
+        return {}
+
+    return jumps
+
+
+def repair_mp4_timescale_jump(file_path: Path) -> bool:
+    """
+    Losslessly repairs mid-file MP4 timescale jumps via FFmpeg stream copy + setts BSF,
+    restoring true playback duration and A/V sync without re-encoding or re-downloading.
+    """
+    jumps = _detect_mp4_timescale_jump(file_path)
+    if not jumps:
+        return False
+
+    import subprocess
+    bsf_args: List[str] = []
+    for hdlr, flag in (("vide", "-bsf:v"), ("soun", "-bsf:a")):
+        info = jumps.get(hdlr)
+        if not info:
+            continue
+        T = info["threshold_ticks"]
+        num = info["orig_ts"]
+        den = info["new_ts"]
+        shift = info["shift_ticks"]
+        max_dur = info["max_dur"]
+        norm_dur = info["norm_dur"]
+        expr = (
+            f"setts=dts='if(gt(DTS,{T}),round(DTS*{num}/{den})+{shift},DTS)'"
+            f":pts='if(gt(DTS,{T}),round(PTS*{num}/{den})+{shift},PTS)'"
+            f":duration='if(gt(DTS,{T}),round(DURATION*{num}/{den}),if(gt(DURATION,{max_dur}),{norm_dur},DURATION))'"
+        )
+        bsf_args.extend([flag, expr])
+
+    if not bsf_args:
+        return False
+
+    temp_out = file_path.with_name(file_path.stem + "_tsfix.mp4")
+    try:
+        cmd = [
+            "ffmpeg", "-y", "-i", str(file_path),
+            "-map", "0:v?", "-map", "0:a?", "-map", "0:s?", "-dn",
+            "-c", "copy", *bsf_args,
+            "-movflags", "+faststart",
+            str(temp_out),
+        ]
+        proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1800)
+        if (
+            proc.returncode == 0
+            and temp_out.exists()
+            and temp_out.stat().st_size > file_path.stat().st_size * 0.90
+            and not inspect_mp4_integrity(temp_out).get("has_gaps")
+        ):
+            os.replace(temp_out, file_path)
+            temp_out = None
+            return True
     except Exception:
         pass
     finally:
