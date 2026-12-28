@@ -108,6 +108,34 @@ def get_cookies_status() -> CookieStatus:
             youtube_ready=False
         )
 
+def _is_valid_netscape_cookie_line(line: str) -> bool:
+    """Returns True if line is a valid 7-column Netscape HTTP cookie entry."""
+    if not line:
+        return False
+    if line.startswith("#") and not line.startswith("#HttpOnly_"):
+        return False
+    parts = line.split("\t")
+    if len(parts) < 7:
+        return False
+    domain = parts[0]
+    if domain.startswith("#HttpOnly_"):
+        domain = domain[len("#HttpOnly_"):]
+    if not domain or " " in domain:
+        return False
+    if parts[1].upper() not in ("TRUE", "FALSE"):
+        return False
+    if not parts[2]:
+        return False
+    if parts[3].upper() not in ("TRUE", "FALSE"):
+        return False
+    exp = parts[4].strip()
+    if exp and not exp.isdigit():
+        return False
+    if not parts[5]:
+        return False
+    return True
+
+
 def merge_netscape_cookies(existing_text: str, new_text: str) -> str:
     cookies_map: Dict[Tuple[str, str, str], str] = {}
     keys_order: List[Tuple[str, str, str]] = []
@@ -115,28 +143,20 @@ def merge_netscape_cookies(existing_text: str, new_text: str) -> str:
     def parse_and_accumulate(text: str):
         for raw_line in text.splitlines():
             line = raw_line.strip()
-            if not line:
-                continue
-            if line.startswith("#") and not line.startswith("#HttpOnly_"):
+            if not _is_valid_netscape_cookie_line(line):
                 continue
             parts = line.split("\t")
-            if len(parts) >= 7:
-                domain = parts[0]
-                clean_domain = domain
-                if clean_domain.startswith("#HttpOnly_"):
-                    clean_domain = clean_domain[len("#HttpOnly_"):]
-                clean_domain = clean_domain.lstrip(".").lower()
-                path = parts[2]
-                name = parts[5]
-                key = (clean_domain, path, name)
-                if key not in cookies_map:
-                    keys_order.append(key)
-                cookies_map[key] = line
-            else:
-                key = (line, "", "")
-                if key not in cookies_map:
-                    keys_order.append(key)
-                cookies_map[key] = line
+            domain = parts[0]
+            clean_domain = domain
+            if clean_domain.startswith("#HttpOnly_"):
+                clean_domain = clean_domain[len("#HttpOnly_"):]
+            clean_domain = clean_domain.lstrip(".").lower()
+            path = parts[2]
+            name = parts[5]
+            key = (clean_domain, path, name)
+            if key not in cookies_map:
+                keys_order.append(key)
+            cookies_map[key] = line
 
     if existing_text:
         parse_and_accumulate(existing_text)
@@ -148,14 +168,9 @@ def merge_netscape_cookies(existing_text: str, new_text: str) -> str:
     return header + "\n".join(merged_lines) + "\n"
 
 def _has_cookie_entries(text: str) -> bool:
-    """Returns True if text contains at least one non-empty Netscape cookie line."""
+    """Returns True if text contains at least one valid 7-column Netscape cookie line."""
     for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        if line.startswith("#HttpOnly_"):
-            return True
-        if not line.startswith("#"):
+        if _is_valid_netscape_cookie_line(raw_line.strip()):
             return True
     return False
 

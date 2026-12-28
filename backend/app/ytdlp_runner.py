@@ -214,14 +214,48 @@ def _extract_fmp4_track_timescales(init_bytes: bytes) -> Dict[int, int]:
     return scales
 
 
+def _rescale_fmp4_sidx_in_place(buf: bytearray, s: int, e: int, num: int, den: int) -> None:
+    """Rescales timescale, earliest_presentation_time, and subsegment_duration inside an sidx box."""
+    if s + 12 > e:
+        return
+    ver = buf[s]
+    # reference_ID (4) + timescale (4)
+    old_ts = struct.unpack_from(">I", buf, s + 8)[0]
+    if old_ts <= 0 or old_ts == num:
+        return
+    new_ts = num if (old_ts == den) else max(1, min(0xFFFFFFFF, round(old_ts * num / den)))
+    struct.pack_into(">I", buf, s + 8, new_ts)
+    if ver == 0:
+        if s + 24 > e:
+            return
+        old_ept = struct.unpack_from(">I", buf, s + 12)[0]
+        struct.pack_into(">I", buf, s + 12, min(0xFFFFFFFF, round(old_ept * num / den)))
+        ref_count = struct.unpack_from(">H", buf, s + 22)[0]
+        off = s + 24
+    else:
+        if s + 32 > e:
+            return
+        old_ept = struct.unpack_from(">Q", buf, s + 12)[0]
+        struct.pack_into(">Q", buf, s + 12, min(0xFFFFFFFFFFFFFFFF, round(old_ept * num / den)))
+        ref_count = struct.unpack_from(">H", buf, s + 30)[0]
+        off = s + 32
+    for _ in range(ref_count):
+        if off + 12 > e:
+            break
+        old_sd = struct.unpack_from(">I", buf, off + 4)[0]
+        new_sd = max(1, min(0xFFFFFFFF, round(old_sd * num / den)))
+        struct.pack_into(">I", buf, off + 4, new_sd)
+        off += 12
+
+
 def _rescale_fmp4_moof_timescale(
     frag_bytes: bytes,
     scale_ratios: Dict[int, Tuple[int, int]],
 ) -> bytes:
     """
-    Rescales tfhd.default_sample_duration, tfdt.baseMediaDecodeTime, and trun
-    sample durations / composition offsets in-place when resuming from a mirror
-    whose init.mp4 uses a different timescale (e.g. 90kHz vs 24kHz/48kHz).
+    Rescales tfhd.default_sample_duration, tfdt.baseMediaDecodeTime, trun
+    sample durations / composition offsets, and sidx boxes in-place when resuming
+    from a mirror whose init.mp4 uses a different timescale (e.g. 90kHz vs 24kHz/48kHz).
     Box byte sizes stay identical so trun.data_offset remains exact.
     """
     if not frag_bytes or not scale_ratios:
@@ -230,6 +264,12 @@ def _rescale_fmp4_moof_timescale(
     total_len = len(buf)
 
     for btype, _, _, s, e in _iter_mp4_boxes_raw(buf, 0, total_len):
+        if btype == b"sidx" and s + 8 <= e:
+            ref_id = struct.unpack_from(">I", buf, s + 4)[0]
+            ratio = scale_ratios.get(ref_id)
+            if ratio and ratio[0] > 0 and ratio[1] > 0 and ratio[0] != ratio[1]:
+                _rescale_fmp4_sidx_in_place(buf, s, e, ratio[0], ratio[1])
+            continue
         if btype != b"moof":
             continue
         for t2, _, _, s2, e2 in _iter_mp4_boxes_raw(buf, s, e):
@@ -319,6 +359,49 @@ def _rescale_fmp4_moof_timescale(
     return bytes(buf)
 
 
+def _read_fmp4_init_scales_from_file(file_path: str) -> Optional[Dict[int, int]]:
+    """
+    Walks top-level ISOBMFF boxes iteratively using seek() so large metadata/cover boxes
+    or moov atoms >64 KB are still detected reliably on resume.
+    """
+    try:
+        fsize = os.path.getsize(file_path)
+        if fsize <= 32:
+            return None
+        pos = 0
+        with open(file_path, "rb") as tf:
+            while pos + 8 <= fsize:
+                tf.seek(pos)
+                hdr = tf.read(8)
+                if len(hdr) < 8:
+                    break
+                size, btype = struct.unpack_from(">I4s", hdr, 0)
+                hlen = 8
+                if size == 1:
+                    ext = tf.read(8)
+                    if len(ext) < 8:
+                        break
+                    size = struct.unpack_from(">Q", ext, 0)[0]
+                    hlen = 16
+                elif size == 0:
+                    size = fsize - pos
+                if size < hlen or pos + size > fsize:
+                    break
+                if btype == b"moov":
+                    payload_size = size - hlen
+                    if 0 < payload_size <= 64 * 1024 * 1024:
+                        tf.seek(pos)
+                        moov_box = tf.read(size)
+                        return _extract_fmp4_track_timescales(moov_box)
+                    return {}
+                if btype in (b"moof", b"mdat"):
+                    return None
+                pos += size
+    except OSError:
+        return None
+    return None
+
+
 _orig_append_fragment = yt_dlp.downloader.fragment.FragmentFD._append_fragment
 
 
@@ -350,15 +433,10 @@ def _safe_append_fragment(self, ctx, frag_content):
                 pass
         tmp_path = ctx.get("tmpfilename")
         if tmp_path and tmp_path != "-":
-            try:
-                if os.path.isfile(tmp_path) and os.path.getsize(tmp_path) > 32:
-                    with open(tmp_path, "rb") as tf:
-                        head = tf.read(65536)
-                    if _is_fmp4_init_fragment(head):
-                        ctx["_viddor_fmp4_orig_timescales"] = _extract_fmp4_track_timescales(head)
-                        ctx["_viddor_fmp4_has_init"] = True
-            except OSError:
-                pass
+            scales = _read_fmp4_init_scales_from_file(tmp_path)
+            if scales is not None:
+                ctx["_viddor_fmp4_orig_timescales"] = scales
+                ctx["_viddor_fmp4_has_init"] = True
 
     if isinstance(frag_content, (bytes, bytearray)):
         clean, detected_kind, _ = _sanitize_hls_fragment(

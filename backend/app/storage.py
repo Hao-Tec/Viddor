@@ -4,7 +4,7 @@ import shutil
 import subprocess
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional, Set
+from typing import Dict, List, Optional, Set
 from urllib.parse import quote, unquote
 from .config import DOWNLOAD_DIR
 from .models import StorageInfo, FileItem
@@ -788,6 +788,54 @@ _cached_storage_time: float = 0.0
 STORAGE_CACHE_TTL: float = 3.0
 
 
+_TEMP_MEDIA_RE = re.compile(
+    r'(?:'
+    r'\.part(?:-frag\d+)?(?:\.part)?$'
+    r'|\.(?:temp|tmp|opt_temp)\.(?:mp4|mkv|webm|mov|m4a|mp3|ts|m4v)$'
+    r'|_(?:faststart|fixed|web|tsfix)\.(?:mp4|mkv|webm|mov|m4v)$'
+    r'|\.(?:f\d+|faudio[a-z0-9_-]*)\.(?:mp4|mkv|webm|m4a|mp3)$'
+    r')',
+    re.IGNORECASE,
+)
+
+
+def is_temp_artifact(filename: str) -> bool:
+    """
+    Returns True ONLY for actual yt-dlp/FFmpeg intermediate temp files.
+    Never matches legitimate movies like `Dune.Part.Two.mp4` or `The.Tempest.mp4`.
+    """
+    return bool(_TEMP_MEDIA_RE.search(filename or ""))
+
+
+def _belongs_to_stem(item_name: str, target_stem: str, sibling_media_stems: Set[str]) -> bool:
+    """
+    Checks whether a companion file belongs to `target_stem` using longest-stem ownership,
+    preventing `Dune.mp4` from deleting/stealing `Dune.2021.vtt` or `Dune.Part.2.jpg`.
+    """
+    item_stem = Path(item_name).stem
+    if item_stem == target_stem:
+        return True
+    if not item_name.startswith(target_stem + "."):
+        return False
+    t_len = len(target_stem)
+    for other_stem in sibling_media_stems:
+        if len(other_stem) > t_len and (item_stem == other_stem or item_name.startswith(other_stem + ".")):
+            return False
+    return True
+
+
+def _collect_media_stems(directory: Path) -> Set[str]:
+    """Returns stems of real (non-temp) media files directly inside `directory`."""
+    stems: Set[str] = set()
+    try:
+        for p in directory.iterdir():
+            if p.is_file() and p.suffix.lower() in MEDIA_EXTENSIONS and not is_temp_artifact(p.name):
+                stems.add(p.stem)
+    except OSError:
+        pass
+    return stems
+
+
 def get_storage_info(bypass_cache: bool = False) -> StorageInfo:
     global _cached_storage, _cached_storage_time
     import time
@@ -811,14 +859,8 @@ def get_storage_info(bypass_cache: bool = False) -> StorageInfo:
                 stat = os.stat(fp)
                 downloads_bytes += stat.st_size
                 total_files += 1
-                if Path(f).suffix.lower() in MEDIA_EXTENSIONS:
-                    low_f = f.lower()
-                    if not (
-                        '.temp.' in low_f or '.part' in low_f or '.tmp.' in low_f or '.opt_temp.' in low_f
-                        or re.search(r'_(?:faststart|fixed|web)\.(mp4|mkv|webm|mov)$', f, re.I)
-                        or re.search(r'\.(f\d+|faudio[a-z0-9_-]*)\.(mp4|mkv|webm|m4a|mp3)$', f, re.I)
-                    ):
-                        media_files_count += 1
+                if Path(f).suffix.lower() in MEDIA_EXTENSIONS and not is_temp_artifact(f):
+                    media_files_count += 1
             except OSError:
                 pass
                 
@@ -872,18 +914,18 @@ def list_downloaded_files(bypass_cache: bool = False) -> List[FileItem]:
         except ValueError:
             rel_root = Path(".")
 
+        sibling_media_stems = {
+            Path(f).stem for f in files
+            if Path(f).suffix.lower() in MEDIA_EXTENSIONS and not is_temp_artifact(f)
+        }
+
         for file in files:
             suffix = Path(file).suffix.lower()
             if suffix not in MEDIA_EXTENSIONS:
                 continue
 
-            # Exclude intermediate yt-dlp & FFmpeg remux temporary files
-            low_file = file.lower()
-            if '.temp.' in low_file or '.part' in low_file or '.tmp.' in low_file or '.opt_temp.' in low_file:
-                continue
-            if re.search(r'_(?:faststart|fixed|web)\.(mp4|mkv|webm|mov)$', file, re.I):
-                continue
-            if re.search(r'\.(f\d+|faudio[a-z0-9_-]*)\.(mp4|mkv|webm|m4a|mp3)$', file, re.I):
+            # Exclude intermediate yt-dlp & FFmpeg remux temporary files (never hide `.Part.` or `.Temp.` movies)
+            if is_temp_artifact(file):
                 continue
                 
             filepath = root_path / file
@@ -908,17 +950,24 @@ def list_downloaded_files(bypass_cache: bool = False) -> List[FileItem]:
                         thumb_url = f"/api/files/raw/{quote(rel_thumb, safe='/')}?t={t_mtime}"
                         break
 
-                # Instant in-memory check for companion web subtitles (.vtt), matching exact stem or stem.* and preferring English
+                # Instant in-memory check for companion web subtitles (.vtt), respecting longest-stem ownership and preferring English
                 sub_url = None
                 if is_video:
                     vtt_matches = [
                         c for c in file_set
-                        if c.lower().endswith(".vtt") and (c.lower() == f"{stem.lower()}.vtt" or c.startswith(f"{stem}."))
+                        if c.lower().endswith(".vtt") and (
+                            c.lower() == f"{stem.lower()}.vtt" or _belongs_to_stem(c, stem, sibling_media_stems)
+                        )
                     ]
                     if vtt_matches:
                         vtt_matches.sort(key=lambda n: (0 if ("en" in n.lower() or "english" in n.lower()) else 1, n))
+                        sub_file = root_path / vtt_matches[0]
                         rel_sub = (rel_root / vtt_matches[0]).as_posix() if rel_root != Path(".") else vtt_matches[0]
-                        sub_url = f"/api/files/raw/{quote(rel_sub, safe='/')}"
+                        try:
+                            s_mtime = int(sub_file.stat().st_mtime)
+                        except OSError:
+                            s_mtime = int(stat.st_mtime)
+                        sub_url = f"/api/files/raw/{quote(rel_sub, safe='/')}?v={s_mtime}"
                         
                 mime = "video/mp4" if suffix == ".mp4" else \
                        "video/webm" if suffix == ".webm" else \
@@ -968,27 +1017,23 @@ def delete_downloaded_file(relative_path: str) -> bool:
         if target.exists() and target.is_file():
             parent = target.parent
             stem = target.stem
-            prefix = stem + "."
+            sibling_media_stems = _collect_media_stems(parent)
+            sibling_media_stems.discard(stem)
 
             # Delete target media file
             target.unlink()
 
-            # Delete only safe non-media companions or temp/part artifacts sharing the same stem
+            # Delete only safe non-media companions or temp/part artifacts owned exclusively by this stem
             delete_companion_exts = {
                 ".jpg", ".jpeg", ".webp", ".png", ".img", ".image",
                 ".vtt", ".srt", ".ttml", ".part", ".ytdl", ".tmp", ".temp", ".aria2"
             }
             for item in parent.iterdir():
                 if item.is_file() and item != target:
-                    if item.name.startswith(prefix) or item.stem == stem:
+                    if _belongs_to_stem(item.name, stem, sibling_media_stems):
                         low_name = item.name.lower()
                         sfx = item.suffix.lower()
-                        is_temp_media = (
-                            ".part" in low_name
-                            or ".temp." in low_name
-                            or ".tmp." in low_name
-                            or ".opt_temp." in low_name
-                        )
+                        is_temp_media = is_temp_artifact(item.name)
                         if sfx in MEDIA_EXTENSIONS and not is_temp_media:
                             continue
                         if is_temp_media or sfx in delete_companion_exts or low_name.endswith(".info.json"):
@@ -1045,6 +1090,8 @@ def move_downloaded_file(relative_path: str, target_category: Optional[str] = No
         stem = source.stem
         dest_stem = dest_file.stem
         prefix = stem + "."
+        sibling_media_stems = _collect_media_stems(parent)
+        sibling_media_stems.discard(stem)
 
         # Move the main file
         shutil.move(str(source), str(dest_file))
@@ -1055,7 +1102,7 @@ def move_downloaded_file(relative_path: str, target_category: Optional[str] = No
             if item.is_file() and item != source:
                 sfx_low = item.suffix.lower()
                 is_info_json = item.name.lower().endswith(".info.json")
-                if (item.name.startswith(prefix) or item.stem == stem) and (sfx_low in companion_exts or is_info_json):
+                if _belongs_to_stem(item.name, stem, sibling_media_stems) and (sfx_low in companion_exts or is_info_json):
                     try:
                         if item.name.startswith(prefix):
                             comp_name = dest_stem + item.name[len(stem):]
@@ -1099,52 +1146,49 @@ def cleanup_trash_files(active_paths: Optional[Set[Path]] = None) -> dict:
             except Exception:
                 pass
 
-    # Gather all existing media stems
-    media_stems = set()
+    # Gather all existing non-temp media stems per directory
+    media_stems_by_dir: Dict[str, Set[str]] = {}
     for root, _, files in os.walk(DOWNLOAD_DIR):
+        dir_stems: Set[str] = set()
         for f in files:
             p = Path(root) / f
-            if p.suffix.lower() in MEDIA_EXTENSIONS:
-                media_stems.add(p.stem)
+            if p.suffix.lower() in MEDIA_EXTENSIONS and not is_temp_artifact(f):
+                dir_stems.add(p.stem)
+        media_stems_by_dir[root] = dir_stems
 
     TEMP_EXTENSIONS = {".part", ".ytdl", ".temp", ".tmp", ".unknown_video", ".aria2", ".ttml"}
     SUBTITLE_EXTENSIONS = {".vtt", ".srt"}
     IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".webp", ".png", ".img", ".image"}
 
     for root, _, files in os.walk(DOWNLOAD_DIR):
+        media_stems = media_stems_by_dir.get(root, set())
         for f in files:
             if f == ".gitkeep":
                 continue
             file_path = Path(root) / f
             suffix = file_path.suffix.lower()
-            name_lower = f.lower()
 
-            # Skip active in-progress download files
+            # Skip active in-progress download files using exact stem/prefix matching
             if file_path.resolve() in active_resolved or file_path.name in active_names:
                 continue
-            if any(stem and stem in file_path.name for stem in active_stems):
+            if any(stem and (file_path.stem == stem or file_path.name.startswith(stem + ".")) for stem in active_stems):
                 continue
 
             should_delete = False
 
             # 1. Any temporary, incomplete part, or interrupted FFmpeg remux file
-            if (
-                suffix in TEMP_EXTENSIONS
-                or ".part" in name_lower
-                or ".temp" in name_lower
-                or ".opt_temp." in name_lower
-                or re.search(r'_(?:faststart|fixed|web)\.(mp4|mkv|webm|mov)$', f, re.I)
-            ):
+            #    (never matches completed movies like `Dune.Part.Two.mp4` or `The.Tempest.mp4`)
+            if suffix in TEMP_EXTENSIONS or is_temp_artifact(f):
                 should_delete = True
 
-            # 2. Standalone subtitle files: ONLY delete if orphaned (no matching media file on disk)
+            # 2. Standalone subtitle files: ONLY delete if orphaned (no matching media file in same folder)
             elif suffix in SUBTITLE_EXTENSIONS:
                 stem = file_path.stem
                 has_media = any(m == stem or stem.startswith(m + ".") for m in media_stems)
                 if not has_media:
                     should_delete = True
 
-            # 3. Orphaned thumbnails with no matching media file
+            # 3. Orphaned thumbnails with no matching media file in same folder
             elif suffix in IMAGE_EXTENSIONS:
                 stem = file_path.stem
                 has_media = any(m == stem or stem.startswith(m + ".") for m in media_stems)

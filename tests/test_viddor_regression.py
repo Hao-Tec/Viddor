@@ -943,6 +943,174 @@ class TestFrontendAssets(unittest.TestCase):
         self.assertIn("@version", js)
         self.assertIn("isSubtitleContentText", js)
         self.assertIn("extractSubtitlesFromJsonCatalog", js)
+        self.assertNotIn("@connect      *", js)
+        self.assertIn("viddor-stream-select", js)
+        self.assertIn("viddor-clear-btn", js)
+        self.assertIn("seenResourceUrls", js)
+
+
+class TestAuditFixes(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.downloads_dir = Path(self.tmp.name) / "downloads"
+        self.movies_dir = self.downloads_dir / "Movies"
+        self.movies_dir.mkdir(parents=True, exist_ok=True)
+        self.p_main = patch.object(main_mod, "DOWNLOAD_DIR", self.downloads_dir)
+        self.p_stor = patch.object(storage_mod, "DOWNLOAD_DIR", self.downloads_dir)
+        self.p_main.start()
+        self.p_stor.start()
+        storage_mod.invalidate_files_cache()
+
+    def tearDown(self):
+        self.p_main.stop()
+        self.p_stor.stop()
+        storage_mod.invalidate_files_cache()
+        self.tmp.cleanup()
+
+    def test_legitimate_part_and_temp_movies_are_never_hidden_or_deleted(self):
+        dune_p2 = self.movies_dir / "Dune.Part.Two.mp4"
+        dune_p2_sub = self.movies_dir / "Dune.Part.Two.English.vtt"
+        tempest = self.movies_dir / "The.Tempest.mp4"
+        real_part = self.movies_dir / "Broken.mp4.part"
+        real_tsfix = self.movies_dir / "Repair_tsfix.mp4"
+        real_temp = self.movies_dir / "Clip.temp.mp4"
+        for p in (dune_p2, tempest, real_part, real_tsfix, real_temp):
+            p.write_bytes(b"0" * 512)
+        dune_p2_sub.write_text("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHi\n", encoding="utf-8")
+
+        files = [f.name for f in storage_mod.list_downloaded_files(bypass_cache=True)]
+        self.assertIn("Dune.Part.Two.mp4", files)
+        self.assertIn("The.Tempest.mp4", files)
+        self.assertNotIn("Broken.mp4.part", files)
+        self.assertNotIn("Repair_tsfix.mp4", files)
+        self.assertNotIn("Clip.temp.mp4", files)
+
+        res = storage_mod.cleanup_trash_files()
+        self.assertTrue(dune_p2.exists())
+        self.assertTrue(dune_p2_sub.exists())
+        self.assertTrue(tempest.exists())
+        self.assertFalse(real_part.exists())
+        self.assertFalse(real_tsfix.exists())
+        self.assertFalse(real_temp.exists())
+        self.assertGreaterEqual(res["deleted_count"], 3)
+
+    def test_longest_stem_companion_ownership_on_delete_and_move(self):
+        dune = self.movies_dir / "Dune.mp4"
+        dune_sub = self.movies_dir / "Dune.English.vtt"
+        dune21 = self.movies_dir / "Dune.2021.mp4"
+        dune21_sub = self.movies_dir / "Dune.2021.English.vtt"
+        dune21_img = self.movies_dir / "Dune.2021.jpg"
+        for p in (dune, dune_sub, dune21, dune21_sub, dune21_img):
+            p.write_bytes(b"X" * 128)
+
+        # Moving Dune.mp4 must NOT steal Dune.2021.* companions
+        self.assertTrue(storage_mod.move_downloaded_file("Movies/Dune.mp4", "Archive"))
+        self.assertTrue((self.downloads_dir / "Archive" / "Dune.mp4").exists())
+        self.assertTrue((self.downloads_dir / "Archive" / "Dune.English.vtt").exists())
+        self.assertTrue(dune21.exists())
+        self.assertTrue(dune21_sub.exists())
+        self.assertTrue(dune21_img.exists())
+
+        # Move back and test delete isolation
+        self.assertTrue(storage_mod.move_downloaded_file("Archive/Dune.mp4", "Movies"))
+        self.assertTrue(storage_mod.delete_downloaded_file("Movies/Dune.mp4"))
+        self.assertFalse(dune.exists())
+        self.assertFalse(dune_sub.exists())
+        self.assertTrue(dune21.exists())
+        self.assertTrue(dune21_sub.exists())
+        self.assertTrue(dune21_img.exists())
+
+    def test_same_origin_api_guard_and_ssrf_filter(self):
+        # Cross-origin browser request blocked
+        code, _, _ = _asgi_request(
+            main_mod.app, "GET", "/api/files",
+            headers={"Host": "localhost:8080", "Origin": "https://evil-ad-site.example"},
+        )
+        self.assertEqual(code, 403)
+
+        # Same-origin browser request allowed
+        code, _, _ = _asgi_request(
+            main_mod.app, "GET", "/api/health",
+            headers={"Host": "localhost:8080", "Origin": "http://localhost:8080"},
+        )
+        self.assertEqual(code, 200)
+
+        # Requests with no Origin header (GM_xmlhttpRequest / CLI) allowed
+        code, _, _ = _asgi_request(main_mod.app, "GET", "/api/health")
+        self.assertEqual(code, 200)
+
+        # SSRF filtering
+        self.assertFalse(downloader_mod.is_valid_media_target("http://localhost:8080/api/files"))
+        self.assertFalse(downloader_mod.is_valid_media_target("http://127.0.0.1:8080/api/health"))
+        self.assertFalse(downloader_mod.is_valid_media_target("http://169.254.169.254/latest/meta-data/"))
+        self.assertFalse(downloader_mod.is_valid_media_target("http://192.168.1.50/secret.mp4"))
+        self.assertTrue(downloader_mod.is_valid_media_target("https://example.com/movie.m3u8"))
+        self.assertTrue(downloader_mod.is_valid_media_target("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"))
+
+    def test_cookies_reject_malformed_lines(self):
+        bad_text = "not a cookie line\njust garbage\n"
+        self.assertFalse(cookies_mod._has_cookie_entries(bad_text))
+        mixed = (
+            "bad line without tabs\n"
+            ".example.com\tTRUE\t/\tTRUE\t1893456000\tsid\tabc123\n"
+        )
+        merged = cookies_mod.merge_netscape_cookies("", mixed)
+        self.assertIn("sid\tabc123", merged)
+        self.assertNotIn("bad line", merged)
+
+    def test_hls_slicer_preserves_rotating_key_and_map(self):
+        playlist = "\n".join([
+            "#EXTM3U",
+            "#EXT-X-VERSION:6",
+            '#EXT-X-MAP:URI="init0.mp4"',
+            '#EXT-X-KEY:METHOD=AES-128,URI="key0.bin"',
+            "#EXTINF:6.0,",
+            "seg0.m4s",
+            '#EXT-X-KEY:METHOD=AES-128,URI="key1.bin"',
+            "#EXTINF:6.0,",
+            "seg1.m4s",
+            "#EXTINF:6.0,",
+            "seg2.m4s",
+            "#EXT-X-ENDLIST",
+        ])
+        out = downloader_mod._slice_media_playlist_text(
+            playlist, "https://cdn.example.com/v/index.m3u8", start_sec=12.0, end_sec=18.0
+        )
+        self.assertIsNotNone(out)
+        self.assertIn('URI="https://cdn.example.com/v/init0.mp4"', out)
+        self.assertIn('URI="https://cdn.example.com/v/key1.bin"', out)
+        self.assertIn("https://cdn.example.com/v/seg2.m4s", out)
+        self.assertNotIn("seg0.m4s", out)
+        self.assertNotIn("seg1.m4s", out)
+
+    def test_custom_title_dotfile_and_ipv6_userscript_host(self):
+        req = DownloadRequest(urls=["https://example.com/v.mp4"], custom_title="...hidden..")
+        job = JobInfo(id="t1", url="https://example.com/v.mp4", title="t", created_at="2026-12-28 00:00:00")
+        with patch.object(downloader_mod, "DOWNLOAD_DIR", self.downloads_dir):
+            cmd = downloader_mod.DownloadManager()._build_command(job, req)
+        out_tmpl = cmd[cmd.index("-o") + 1]
+        self.assertTrue(Path(out_tmpl).name.startswith("hidden."))
+
+        code, _, body = _asgi_request(
+            main_mod.app, "GET", "/viddor-sniffer.user.js", headers={"Host": "[::1]:8080"}
+        )
+        self.assertEqual(code, 200)
+        text = body.decode("utf-8")
+        self.assertNotIn("@connect      [\n", text)
+
+    def test_frontend_deeplink_and_player_cleanup_fixes(self):
+        app_js = (REPO_ROOT / "frontend" / "js" / "app.js").read_text(encoding="utf-8")
+        self.assertNotIn("safeDecode(targetUrl)", app_js)
+        self.assertNotIn("safeDecode(refUrl)", app_js)
+        self.assertIn("params.getAll('sub')", app_js)
+
+        lib_js = (REPO_ROOT / "frontend" / "js" / "library.js").read_text(encoding="utf-8")
+        self.assertIn("matchedFile.modified || matchedFile.modified_at", lib_js)
+        self.assertIn("video.onloadstart = null;", lib_js)
+        self.assertIn("_subAttachTimer", lib_js)
+
+        queue_js = (REPO_ROOT / "frontend" / "js" / "queue.js").read_text(encoding="utf-8")
+        self.assertRegex(queue_js, r"(?m)^let lastCompletedCount = -1;")
 
 
 if __name__ == "__main__":

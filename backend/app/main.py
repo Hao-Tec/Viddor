@@ -22,7 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from .config import DOWNLOAD_DIR, PORT, HOST, COOKIES_FILE
+from .config import DOWNLOAD_DIR, PORT, HOST, COOKIES_FILE, ALLOWED_ORIGINS
 from .models import (
     DownloadRequest, InspectRequest, InspectResponse, MediaFormatInfo, DetectedStream,
     CategoryCreateRequest, DuplicateCheckRequest, DuplicateCheckResponse, ExistingFileInfo,
@@ -60,13 +60,48 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+if ALLOWED_ORIGINS:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=ALLOWED_ORIGINS,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "HEAD"],
+        allow_headers=["*"],
+    )
+
+
+def _is_origin_allowed(origin: str, request: Request) -> bool:
+    """Allows same-origin browser requests and explicitly configured ALLOWED_ORIGINS."""
+    norm = origin.strip().rstrip("/").lower()
+    if not norm:
+        return True
+    if norm == "null":
+        return False
+    allowed_set = {o.lower() for o in ALLOWED_ORIGINS}
+    if norm in allowed_set:
+        return True
+    parsed_o = urlparse(norm)
+    req_host = (request.headers.get("host") or "").strip().lower()
+    if parsed_o.scheme in ("http", "https") and parsed_o.netloc and req_host and parsed_o.netloc == req_host:
+        return True
+    return False
+
+
+@app.middleware("http")
+async def same_origin_api_guard(request: Request, call_next):
+    """
+    Blocks cross-origin browser XHR/fetch requests to /api/* from untrusted websites
+    (e.g. ad/streaming tabs attacking http://localhost:8080).
+    Tampermonkey GM_xmlhttpRequest and CLI clients send no Origin header and continue normally.
+    """
+    if request.url.path.startswith("/api/"):
+        origin = request.headers.get("origin")
+        if origin and not _is_origin_allowed(origin, request):
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "Cross-origin request blocked by Viddor security policy."},
+            )
+    return await call_next(request)
 
 
 @app.exception_handler(RequestValidationError)
@@ -978,7 +1013,7 @@ def _resolve_download_target(file_path: str, allow_part_fallback: bool = False) 
 
 @app.get("/api/files/subtitle")
 async def get_file_subtitle(path: str):
-    target = _resolve_download_target(path, allow_part_fallback=False)
+    target = await asyncio.to_thread(_resolve_download_target, path, False)
     tracks = await asyncio.to_thread(list_web_subtitles, target)
     primary_url = tracks[0]["url"] if tracks else None
     return {"subtitle_url": primary_url, "tracks": tracks}
@@ -995,7 +1030,7 @@ async def upload_file_subtitle(
     if len(raw_bytes) > max_sub_bytes:
         raise HTTPException(status_code=413, detail="Subtitle file is too large (max 10 MB).")
 
-    target = _resolve_download_target(path, allow_part_fallback=False)
+    target = await asyncio.to_thread(_resolve_download_target, path, False)
     try:
         track = await asyncio.to_thread(
             save_uploaded_subtitle, target, raw_bytes, file.filename or "subtitle.srt", label
@@ -1017,7 +1052,7 @@ async def upload_file_subtitle(
 
 @app.delete("/api/files/subtitle")
 async def remove_file_subtitle(path: str, subtitle_file: str):
-    target = _resolve_download_target(path, allow_part_fallback=False)
+    target = await asyncio.to_thread(_resolve_download_target, path, False)
     deleted = await asyncio.to_thread(delete_web_subtitle, target, subtitle_file)
     if not deleted:
         raise HTTPException(status_code=404, detail="Subtitle track not found.")
@@ -1042,7 +1077,7 @@ async def shift_file_subtitle(
     if abs(offset_seconds) < 0.01 and abs(speed_factor - 1.0) < 0.0001:
         raise HTTPException(status_code=400, detail="No timing or speed change specified.")
 
-    target = _resolve_download_target(path, allow_part_fallback=False)
+    target = await asyncio.to_thread(_resolve_download_target, path, False)
     sub_path = await asyncio.to_thread(find_existing_web_subtitles, target, subtitle_file)
     if not sub_path or not sub_path.exists():
         raise HTTPException(status_code=404, detail="No companion WebVTT subtitle file found for this video.")
@@ -1067,7 +1102,7 @@ async def shift_file_subtitle(
 
 @app.post("/api/files/subtitle/autosync")
 async def autosync_file_subtitle(path: str, subtitle_file: Optional[str] = None):
-    target = _resolve_download_target(path, allow_part_fallback=False)
+    target = await asyncio.to_thread(_resolve_download_target, path, False)
     sub_path = await asyncio.to_thread(find_existing_web_subtitles, target, subtitle_file)
     if not sub_path or not sub_path.exists():
         raise HTTPException(status_code=404, detail="No companion WebVTT subtitle file found for this video.")
@@ -1083,7 +1118,7 @@ async def autosync_file_subtitle(path: str, subtitle_file: Optional[str] = None)
 
 @app.post("/api/files/thumbnail/regenerate")
 async def regenerate_file_thumbnail(path: str, cycle: int = 1):
-    target = _resolve_download_target(path, allow_part_fallback=False)
+    target = await asyncio.to_thread(_resolve_download_target, path, False)
     if target.suffix.lower() not in VIDEO_EXTENSIONS:
         raise HTTPException(status_code=400, detail="Thumbnails can only be generated for video files.")
 
@@ -1102,62 +1137,14 @@ async def regenerate_file_thumbnail(path: str, cycle: int = 1):
     }
 
 
-def _parse_byte_range(range_header: str, file_size: int):
-    """
-    Parses an RFC 9110 single-range HTTP header.
-    Returns None (ignore malformed range and serve full file), ("416", None, None), or ("206", start, end).
-    """
-    if not range_header or not range_header.strip().lower().startswith("bytes="):
-        return None
-    if file_size <= 0:
-        return ("416", None, None)
-
-    spec = range_header.strip()[6:].split(",", 1)[0].strip()
-    if "-" not in spec:
-        return None
-
-    start_s, end_s = spec.split("-", 1)
-    start_s = start_s.strip()
-    end_s = end_s.strip()
-
-    if not start_s:
-        if not end_s.isdigit():
-            return None
-        suffix_len = int(end_s)
-        if suffix_len <= 0:
-            return ("416", None, None)
-        start = max(0, file_size - suffix_len)
-        return ("206", start, file_size - 1)
-
-    if not start_s.isdigit():
-        return None
-    start = int(start_s)
-
-    if not end_s:
-        # Cap open-ended byte ranges (e.g. `bytes=0-` on a 7 GB fragmented MP4) to 16 MB per
-        # response so browsers start playing immediately and never stall waiting on a huge pipe.
-        max_window = 16 * 1024 * 1024
-        end = min(file_size - 1, start + max_window - 1)
-    else:
-        if not end_s.isdigit():
-            return None
-        end = int(end_s)
-
-    if start >= file_size or end < start:
-        return ("416", None, None)
-
-    end = min(end, file_size - 1)
-    return ("206", start, end)
-
-
 # Range-supporting video streaming endpoint (uses Starlette's native async FileResponse
 # with RFC 9110 Range/If-Range/ETag handling and no artificial 16 MB open-ended cap).
 @app.api_route("/api/files/stream/{file_path:path}", methods=["GET", "HEAD"])
 async def stream_file(file_path: str, request: Request):
-    target = _resolve_download_target(file_path, allow_part_fallback=True)
+    target = await asyncio.to_thread(_resolve_download_target, file_path, True)
 
     try:
-        st = target.stat()
+        st = await asyncio.to_thread(target.stat)
         file_size = st.st_size
         mtime_int = int(st.st_mtime)
     except OSError:
@@ -1184,7 +1171,7 @@ async def stream_file(file_path: str, request: Request):
 # Repair endpoint to strip disguised CDN headers and fix browser playback
 @app.post("/api/files/repair")
 async def repair_file(path: str):
-    target = _resolve_download_target(path, allow_part_fallback=False)
+    target = await asyncio.to_thread(_resolve_download_target, path, False)
     
     repaired = await asyncio.to_thread(sanitize_media_container, target)
     opt_res = await asyncio.to_thread(optimize_audio_and_language_priority, target)
@@ -1221,7 +1208,7 @@ async def repair_file(path: str):
 # Direct browser download endpoint
 @app.get("/api/files/download/{file_path:path}")
 async def download_file_browser(file_path: str):
-    target = _resolve_download_target(file_path, allow_part_fallback=False)
+    target = await asyncio.to_thread(_resolve_download_target, file_path, False)
     
     return FileResponse(
         path=target,
@@ -1229,18 +1216,10 @@ async def download_file_browser(file_path: str):
         media_type="application/octet-stream"
     )
 
-# Raw files endpoint (thumbnails, etc.)
+# Raw files endpoint (thumbnails, subtitles, etc.)
 @app.get("/api/files/raw/{file_path:path}")
 async def get_raw_file(file_path: str):
-    clean_path = unquote(file_path).lstrip("/\\")
-    try:
-        target = (DOWNLOAD_DIR / clean_path).resolve()
-        target.relative_to(DOWNLOAD_DIR.resolve())
-    except (ValueError, RuntimeError):
-        raise HTTPException(status_code=403, detail="Access denied")
-
-    if not target.exists() or not target.is_file():
-        raise HTTPException(status_code=404, detail="File not found")
+    target = await asyncio.to_thread(_resolve_download_target, file_path, False)
     return FileResponse(
         target,
         headers={
@@ -1382,17 +1361,20 @@ FRONTEND_DIR = Path(__file__).resolve().parent.parent.parent / "frontend"
 async def get_viddor_sniffer_userscript(request: Request):
     script_path = FRONTEND_DIR / "viddor-sniffer.user.js"
     if script_path.exists():
-        content = script_path.read_text(encoding="utf-8")
+        content = await asyncio.to_thread(script_path.read_text, encoding="utf-8")
         req_host = (request.headers.get("host") or "").strip()
         raw_scheme = (request.headers.get("x-forwarded-proto") or request.url.scheme or "http").strip().lower()
         scheme = raw_scheme if raw_scheme in ("http", "https") else "http"
         valid_host = bool(req_host and len(req_host) <= 128 and re.fullmatch(r'[A-Za-z0-9.\-:\[\]]+', req_host))
         if valid_host and req_host not in ("localhost:8080", "127.0.0.1:8080"):
             origin_url = f"{scheme}://{req_host}"
-            host_only = req_host.split(":")[0]
+            host_only = urlparse(origin_url).hostname or req_host.split(":")[0]
             content = content.replace("http://localhost:8080/viddor-sniffer.user.js", f"{origin_url}/viddor-sniffer.user.js")
             content = content.replace("const VIDDOR_HOST = 'http://localhost:8080';", f"const VIDDOR_HOST = '{origin_url}';")
-            content = content.replace("// @connect      localhost:8080", f"// @connect      localhost:8080\n// @connect      {req_host}\n// @connect      {host_only}")
+            connect_lines = [f"// @connect      localhost:8080", f"// @connect      {req_host}"]
+            if host_only and host_only != req_host:
+                connect_lines.append(f"// @connect      {host_only}")
+            content = content.replace("// @connect      localhost:8080", "\n".join(connect_lines))
         return Response(
             content=content,
             media_type="text/javascript; charset=utf-8",

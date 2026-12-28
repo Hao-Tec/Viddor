@@ -14,11 +14,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PORT=8080 \
     MAX_CONCURRENT=3
 
-# Install system dependencies: ffmpeg (for audio/video merging), aria2, curl
+# Install system dependencies: ffmpeg (for audio/video merging), aria2, curl, tini (PID 1 reaper)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     aria2 \
     curl \
+    tini \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
@@ -46,5 +47,6 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
   CMD curl -f http://localhost:8080/api/health || exit 1
 
-# Start Viddor application
+# Start Viddor application via tini so orphaned ffmpeg/aria2c/deno children are reaped
+ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["uvicorn", "backend.app.main:app", "--host", "0.0.0.0", "--port", "8080"]

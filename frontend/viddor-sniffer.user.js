@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Viddor Universal Media Sniffer
 // @namespace    https://github.com/Hao-Tec/Viddor
-// @version      1.4.0
+// @version      1.5.0
 // @description  Automatically detects video streams (.m3u8, .mp4, .mkv) and subtitles (.vtt, .srt) across all streaming sites and nested iframes, sending them to Viddor with 1 click.
 // @author       Viddor
 // @match        *://*/*
@@ -13,7 +13,6 @@
 // @connect      localhost:8080
 // @connect      127.0.0.1
 // @connect      127.0.0.1:8080
-// @connect      *
 // @grant        GM_xmlhttpRequest
 // @grant        GM_setClipboard
 // @grant        GM_notification
@@ -55,9 +54,38 @@
     }
   }
 
-  // Stream state: url -> { url, subUrl, title, referer, type, priority }
+  // Stream state: url -> { url, subUrl, title, referer, type, priority, detectedAt }
+  const MAX_DETECTED_STREAMS = 25;
   let detectedStreams = new Map();
   let detectedSubtitles = new Map(); // subUrl -> { url, label, lang }
+  let seenResourceUrls = new Set();
+
+  function isHttpUrl(raw) {
+    if (!raw || typeof raw !== 'string') return false;
+    return /^https?:\/\//i.test(raw.trim());
+  }
+
+  function recordStream(item) {
+    if (!item || !isHttpUrl(item.url)) return false;
+    const isNew = !detectedStreams.has(item.url);
+    const existing = detectedStreams.get(item.url);
+    if (existing) {
+      // Preserve original detectedAt for stable recency ordering; only fill missing subtitle/title
+      item.detectedAt = existing.detectedAt || Date.now();
+      if (!item.subUrl && existing.subUrl) item.subUrl = existing.subUrl;
+      if (!isNew && existing.subUrl === item.subUrl && existing.priority === item.priority) {
+        return false;
+      }
+    } else {
+      item.detectedAt = item.detectedAt || Date.now();
+      if (detectedStreams.size >= MAX_DETECTED_STREAMS) {
+        const oldestKey = detectedStreams.keys().next().value;
+        if (oldestKey) detectedStreams.delete(oldestKey);
+      }
+    }
+    detectedStreams.set(item.url, item);
+    return true;
+  }
 
   // ----------------------------------------------------
   // 1. NETWORK SNIFFER: Intercept fetch & XMLHttpRequest
@@ -128,8 +156,9 @@
           detectedAt: Date.now()
         };
 
-        detectedStreams.set(fullUrl, item);
-        broadcastFoundStreams();
+        if (recordStream(item)) {
+          broadcastFoundStreams();
+        }
       }
     } catch (_) {}
   }
@@ -138,15 +167,25 @@
     if (!isValidSubtitleUrl(rawUrl)) return;
     try {
       const fullUrl = new URL(rawUrl.trim(), window.location.href).href;
+      const existing = detectedSubtitles.get(fullUrl);
       const lower = fullUrl.toLowerCase();
       const langNorm = String(hintLang || '').trim().toLowerCase();
       const isEnglish = langNorm === 'en' || langNorm === 'eng' || langNorm.startsWith('en-')
         || (hintLabel && hintLabel.toLowerCase().includes('english'))
         || /(^|\/|[-_?&=])(eng|en|en[-_]us|en[-_]gb|english)(\.|\/|[-_?&=$]|$)/i.test(lower);
+      // Never overwrite richer label/lang metadata (e.g. from /wyzie JSON catalog) with empty resource-timing hints
+      if (existing && !hintLabel && !hintLang) {
+        return;
+      }
+      const nextLabel = hintLabel || (existing && existing.label) || (isEnglish ? 'English' : 'Subtitle');
+      const nextLang = (isEnglish ? 'en' : langNorm) || (existing && existing.lang) || '';
+      if (existing && existing.label === nextLabel && existing.lang === nextLang) {
+        return;
+      }
       const subData = {
         url: fullUrl,
-        label: hintLabel || (isEnglish ? 'English' : 'Subtitle'),
-        lang: isEnglish ? 'en' : langNorm
+        label: nextLabel,
+        lang: nextLang
       };
       detectedSubtitles.set(fullUrl, subData);
       broadcastFoundStreams();
@@ -199,6 +238,8 @@
     } catch (_) {}
   }
 
+  const MAX_SUB_SNIFF_BYTES = 2 * 1024 * 1024;
+
   // Intercept XHR (catches .vtt/.srt, extensionless text/plain SRT/VTT like /wyzie/<token>, and JSON subtitle catalogs like /wyzie?id=...)
   const origOpen = XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open = function (method, url) {
@@ -214,15 +255,19 @@
         if (!reqUrl) return;
         const finalUrl = this.responseURL || reqUrl;
         const ct = (this.getResponseHeader('content-type') || '').toLowerCase();
+        const cl = parseInt(this.getResponseHeader('content-length') || '0', 10);
         if (ct.includes('text/vtt') || ct.includes('subrip') || ct.includes('text/srt')) {
           registerDetectedSubtitle(finalUrl);
           return;
         }
-        if (this.responseType === '' || this.responseType === 'text') {
+        if (cl > MAX_SUB_SNIFF_BYTES) return;
+        const looksLikeSubApi = /(wyzie|sub(?:title)?s?|caption|opensubtitle|track)/i.test(finalUrl);
+        if ((this.responseType === '' || this.responseType === 'text') && (looksLikeSubApi || ct.includes('text/plain'))) {
           const body = this.responseText || '';
-          if ((ct.includes('text/plain') || ct === '' || /wyzie|sub|caption/i.test(finalUrl)) && isSubtitleContentText(body)) {
+          if (body.length > MAX_SUB_SNIFF_BYTES) return;
+          if ((ct.includes('text/plain') || ct === '' || looksLikeSubApi) && isSubtitleContentText(body)) {
             registerDetectedSubtitle(finalUrl);
-          } else if (ct.includes('application/json') && /(wyzie|sub(?:title)?s?|caption|opensubtitle|track)/i.test(finalUrl)) {
+          } else if (ct.includes('application/json') && looksLikeSubApi) {
             extractSubtitlesFromJsonCatalog(body, finalUrl);
           }
         }
@@ -244,13 +289,16 @@
             if (!resp || !resp.ok) return;
             const finalUrl = resp.url || url;
             const ct = (resp.headers && resp.headers.get('content-type') || '').toLowerCase();
+            const cl = parseInt((resp.headers && resp.headers.get('content-length')) || '0', 10);
             if (ct.includes('text/vtt') || ct.includes('subrip') || ct.includes('text/srt')) {
               registerDetectedSubtitle(finalUrl);
               return;
             }
+            if (cl > MAX_SUB_SNIFF_BYTES) return;
             const looksLikeSubApi = /(wyzie|sub(?:title)?s?|caption|opensubtitle|track)/i.test(finalUrl);
-            if (ct.includes('text/plain') || (ct.includes('application/json') && looksLikeSubApi)) {
+            if ((ct.includes('text/plain') && looksLikeSubApi) || (ct.includes('application/json') && looksLikeSubApi)) {
               resp.clone().text().then(body => {
+                if (!body || body.length > MAX_SUB_SNIFF_BYTES) return;
                 if (ct.includes('application/json')) {
                   extractSubtitlesFromJsonCatalog(body, finalUrl);
                 } else if (isSubtitleContentText(body)) {
@@ -270,17 +318,17 @@
   // ----------------------------------------------------
   function scanDOM() {
     try {
-      // Catch media and subtitle URLs from Resource Timing API (even if fetched before hook ran)
+      // Catch NEW media and subtitle URLs from Resource Timing API once per URL (avoids 1.5s IPC storms)
       if (window.performance && typeof performance.getEntriesByType === 'function') {
         const resEntries = performance.getEntriesByType('resource');
         for (let i = 0; i < resEntries.length; i++) {
           const entryName = resEntries[i] && resEntries[i].name;
-          if (entryName && /^https?:\/\//i.test(entryName)) {
-            if (/\.(vtt|srt)(\?|$)/i.test(entryName) || /\.(m3u8|mpd|mp4|mkv|webm)(\?|$)/i.test(entryName)) {
-              checkUrlForMedia(entryName, isTop ? window.location.href : document.referrer || window.location.href);
-            } else if (/\/wyzie(\/[A-Za-z0-9_-]{20,}|\?[^#]*\bid=)/i.test(entryName)) {
-              registerDetectedSubtitle(entryName);
-            }
+          if (!entryName || !isHttpUrl(entryName) || seenResourceUrls.has(entryName)) continue;
+          seenResourceUrls.add(entryName);
+          if (/\.(vtt|srt|m3u8|mpd|mp4|mkv|webm)(\?|$)/i.test(entryName)) {
+            checkUrlForMedia(entryName, isTop ? window.location.href : document.referrer || window.location.href);
+          } else if (/\/wyzie(\/[A-Za-z0-9_-]{20,}|\?[^#]*\bid=)/i.test(entryName)) {
+            registerDetectedSubtitle(entryName);
           }
         }
       }
@@ -356,17 +404,6 @@
           registerProviderEmbed(new URL(fsrc, window.location.href).href, 'Embed');
         }
       });
-
-      // Scan Performance Resource Timing entries for manifests loaded before fetch/XHR hook attached
-      if (window.performance && typeof window.performance.getEntriesByType === 'function') {
-        const entries = window.performance.getEntriesByType('resource');
-        for (let i = Math.max(0, entries.length - 60); i < entries.length; i++) {
-          const name = entries[i] && entries[i].name;
-          if (name && /\.(?:m3u8|mpd|mp4|mkv|vtt|srt)(?:\?|$)/i.test(name)) {
-            checkUrlForMedia(name, window.location.href);
-          }
-        }
-      }
     } catch (_) {}
   }
 
@@ -445,16 +482,17 @@
     let isExpanded = false;
     let userEditedTitle = '';
     let activeStream = null;
+    let selectedStreamUrl = '';
     let lastRouteHref = window.location.href;
+    let titleObserverAttached = false;
 
-    function resetStreamsForRouteChange() {
-      const nextHref = window.location.href;
-      if (nextHref === lastRouteHref) return;
-      lastRouteHref = nextHref;
+    function clearAllDetectedStreams() {
       detectedStreams.clear();
       detectedSubtitles.clear();
+      seenResourceUrls.clear();
       userEditedTitle = '';
       activeStream = null;
+      selectedStreamUrl = '';
       isExpanded = false;
       const hud = document.getElementById('viddor-sniffer-hud');
       if (hud) hud.innerHTML = '';
@@ -463,6 +501,13 @@
           frame.contentWindow.postMessage({ type: 'VIDDOR_RESET_STREAMS' }, '*');
         } catch (_) {}
       });
+    }
+
+    function resetStreamsForRouteChange() {
+      const nextHref = window.location.href;
+      if (nextHref === lastRouteHref) return;
+      lastRouteHref = nextHref;
+      clearAllDetectedStreams();
       setTimeout(scanDOM, 300);
       setTimeout(scanDOM, 1000);
     }
@@ -482,9 +527,12 @@
     window.addEventListener('hashchange', () => setTimeout(resetStreamsForRouteChange, 50));
     setInterval(resetStreamsForRouteChange, 800);
 
-    // Sync title updates when an SPA updates <title> asynchronously after route navigation
-    const titleEl = document.querySelector('title');
-    if (titleEl && typeof MutationObserver !== 'undefined') {
+    // Sync title updates safely after <title> exists (document-start safe)
+    function attachTitleObserver() {
+      if (titleObserverAttached || typeof MutationObserver === 'undefined') return;
+      const titleEl = document.querySelector('title');
+      if (!titleEl) return;
+      titleObserverAttached = true;
       new MutationObserver(() => {
         if (userEditedTitle) return;
         const freshTitle = cleanPageTitle();
@@ -495,26 +543,42 @@
         if (existingInput) existingInput.value = freshTitle;
       }).observe(titleEl, { childList: true, subtree: true, characterData: true });
     }
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', attachTitleObserver, { once: true });
+    } else {
+      attachTitleObserver();
+    }
 
     window.addEventListener('message', (event) => {
       if (event.data && event.data.type === 'VIDDOR_SNIFFER_DETECTED') {
         const item = event.data.payload;
-        if (item && item.url) {
-          // Keep best title from top document
-          item.title = cleanPageTitle();
-          item.detectedAt = item.detectedAt || Date.now();
-          if (!item.subUrl) {
-            item.subUrl = getBestSubtitleUrl();
-          }
-          detectedStreams.set(item.url, item);
+        if (!item || !isHttpUrl(item.url)) return;
+        const safeRef = isHttpUrl(item.referer) ? item.referer : window.location.href;
+        const sanitized = {
+          url: item.url.trim(),
+          subUrl: isValidSubtitleUrl(item.subUrl) ? item.subUrl.trim() : getBestSubtitleUrl(),
+          title: cleanPageTitle(),
+          referer: safeRef,
+          type: String(item.type || 'Stream').slice(0, 24),
+          priority: Number.isFinite(Number(item.priority)) ? Number(item.priority) : 50,
+          detectedAt: Date.now()
+        };
+        if (recordStream(sanitized)) {
           updateTopHUD();
         }
       } else if (event.data && event.data.type === 'VIDDOR_SUBTITLE_DETECTED') {
         const sub = event.data.payload;
-        if (sub && sub.url && isValidSubtitleUrl(sub.url)) {
-          detectedSubtitles.set(sub.url, sub);
+        if (sub && isValidSubtitleUrl(sub.url)) {
+          const existing = detectedSubtitles.get(sub.url);
+          if (!existing || sub.label || sub.lang) {
+            detectedSubtitles.set(sub.url, {
+              url: sub.url.trim(),
+              label: String(sub.label || (existing && existing.label) || 'Subtitle').slice(0, 48),
+              lang: String(sub.lang || (existing && existing.lang) || '').slice(0, 12)
+            });
+          }
           const bestSub = getBestSubtitleUrl();
-          for (const [u, sItem] of detectedStreams.entries()) {
+          for (const sItem of detectedStreams.values()) {
             if (!sItem.subUrl && bestSub) sItem.subUrl = bestSub;
           }
           updateTopHUD();
@@ -522,10 +586,12 @@
       }
     });
 
-    // Create persistent Floating HUD container
+    // Create persistent Floating HUD container (safe at document-start before <body> exists)
     function ensureHUDContainer() {
       let hud = document.getElementById('viddor-sniffer-hud');
       if (!hud) {
+        const parent = document.body || document.documentElement;
+        if (!parent) return null;
         hud = document.createElement('div');
         hud.id = 'viddor-sniffer-hud';
         hud.style.cssText = `
@@ -537,7 +603,7 @@
           font-size: 13px;
           color: #ffffff;
         `;
-        document.body.appendChild(hud);
+        parent.appendChild(hud);
       }
       return hud;
     }
@@ -545,10 +611,12 @@
     function updateTopHUD() {
       if (detectedStreams.size === 0) return;
       const hud = ensureHUDContainer();
+      if (!hud) return;
+      attachTitleObserver();
       const streamsArr = Array.from(detectedStreams.values());
       // Prioritize multivariant master manifests (.m3u8) and full direct video containers (.mkv, .mp4), breaking ties by newest
       streamsArr.sort((a, b) => ((b.priority || 50) - (a.priority || 50)) || ((b.detectedAt || 0) - (a.detectedAt || 0)));
-      const current = streamsArr[0]; // Best stream
+      const current = (selectedStreamUrl && detectedStreams.get(selectedStreamUrl)) || streamsArr[0];
       activeStream = current;
       const bestSub = getBestSubtitleUrl();
       if (!current.subUrl && bestSub) current.subUrl = bestSub;
@@ -626,8 +694,22 @@
                 <span style="width: 8px; height: 8px; background: #10b981; border-radius: 50%;"></span>
                 <span style="font-weight: 700; color: #f8fafc;">Viddor Stream Ready</span>
               </div>
-              <button id="viddor-close-btn" style="background: none; border: none; color: #94a3b8; cursor: pointer; font-size: 16px;">✕</button>
+              <div style="display: flex; align-items: center; gap: 6px;">
+                <button id="viddor-clear-btn" title="Clear detected streams" style="background: #1e293b; border: 1px solid #334155; color: #94a3b8; border-radius: 5px; padding: 2px 6px; cursor: pointer; font-size: 10px;">Clear</button>
+                <button id="viddor-close-btn" style="background: none; border: none; color: #94a3b8; cursor: pointer; font-size: 16px;">✕</button>
+              </div>
             </div>
+
+            ${streamsArr.length > 1 ? `
+            <div>
+              <div style="font-size: 10px; color: #94a3b8; text-transform: uppercase; font-weight: 600; margin-bottom: 3px;">Detected Streams (${streamsArr.length})</div>
+              <select id="viddor-stream-select" style="width: 100%; box-sizing: border-box; background: #1e293b; border: 1px solid #334155; color: #f8fafc; border-radius: 6px; padding: 4px 6px; font-size: 11px;">
+                ${streamsArr.map((st, idx) => {
+                  const lbl = `${st.type} #${idx + 1} — ${st.url.length > 36 ? st.url.slice(0, 33) + '...' : st.url}`;
+                  return `<option value="${escapeHtml(st.url)}" ${st.url === current.url ? 'selected' : ''}>${escapeHtml(lbl)}</option>`;
+                }).join('')}
+              </select>
+            </div>` : ''}
 
             <!-- Title & Info -->
             <div>
@@ -675,6 +757,27 @@
           isExpanded = false;
           updateTopHUD();
         };
+
+        const clearBtn = document.getElementById('viddor-clear-btn');
+        if (clearBtn) {
+          clearBtn.onclick = () => clearAllDetectedStreams();
+        }
+
+        const streamSel = document.getElementById('viddor-stream-select');
+        if (streamSel) {
+          streamSel.onchange = (e) => {
+            selectedStreamUrl = e.target.value;
+            const picked = detectedStreams.get(selectedStreamUrl);
+            if (picked) {
+              activeStream = picked;
+              const infoEl = document.getElementById('viddor-stream-info');
+              if (infoEl) {
+                const shortPicked = picked.url.length > 55 ? picked.url.substring(0, 52) + '...' : picked.url;
+                infoEl.innerHTML = `<span style="color: #38bdf8; font-weight: 700;">${escapeHtml(picked.type)}:</span> ${escapeHtml(shortPicked)}`;
+              }
+            }
+          };
+        }
 
         const titleInp = document.getElementById('viddor-title-input');
         if (titleInp) {
@@ -761,18 +864,17 @@
           );
         };
 
-        // Open in Web UI
+        // Open in Web UI (use repeated &sub= params and stay within safe URL length)
         document.getElementById('viddor-open-tab-btn').onclick = () => {
           const target = activeStream || current;
           const title = document.getElementById('viddor-title-input').value;
           const subUrl = target.subUrl || getBestSubtitleUrl();
           const params = new URLSearchParams({
             url: target.url,
-            title: title,
+            title: title.slice(0, 140),
             ref: target.referer
           });
           if (subUrl) {
-            params.append('subs', subUrl);
             params.append('sub', subUrl);
           }
           window.open(`${VIDDOR_HOST}/?${params.toString()}`, '_blank');

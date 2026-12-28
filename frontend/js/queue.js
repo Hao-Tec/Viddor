@@ -8,6 +8,7 @@ let currentJobs = [];
 let selectedQueueFilter = 'all';
 let lastQueueSignature = '';
 let lastActiveStripSignature = '';
+let lastCompletedCount = -1;
 
 function initStatusWebSocket() {
   if (statusWsReconnectTimer) {
@@ -23,8 +24,6 @@ function initStatusWebSocket() {
 
   const socket = new WebSocket(wsUrl);
   statusWs = socket;
-
-  let lastCompletedCount = -1;
 
   socket.onopen = () => {
     const isReconnect = statusWsHasConnectedOnce;

@@ -1,18 +1,21 @@
 import asyncio
+import ipaddress
 import json
 import os
 import re
 import shutil
 import ssl
 import struct
+import subprocess
 import sys
+import threading
 import uuid
 import urllib.request
 from urllib.parse import urljoin, urlparse, unquote, parse_qs, quote, urlunparse
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Set
-from .config import DOWNLOAD_DIR, COOKIES_FILE, QUEUE_FILE, MAX_CONCURRENT
+from typing import Callable, Dict, List, Optional, Set, Tuple
+from .config import DOWNLOAD_DIR, COOKIES_FILE, QUEUE_FILE, MAX_CONCURRENT, ALLOW_PRIVATE_URLS
 from .models import DownloadRequest, JobInfo
 
 
@@ -36,6 +39,85 @@ def _parse_ts_to_seconds(ts: str) -> Optional[float]:
     return None
 
 
+def _slice_media_playlist_text(
+    manifest_text: str,
+    media_url: str,
+    start_sec: float,
+    end_sec: Optional[float],
+) -> Optional[str]:
+    """
+    Slices a single HLS media playlist string to only the segments covering [start_sec, end_sec],
+    preserving the active #EXT-X-MAP and #EXT-X-KEY state across skipped segments.
+    """
+    if "#EXTINF" not in manifest_text:
+        return None
+
+    header_lines: List[str] = ["#EXTM3U"]
+    selected_segs: List[str] = []
+    cum_t = 0.0
+    cur_inf: Optional[str] = None
+    cur_dur = 0.0
+    pending_tags: List[str] = []
+    seen_first_seg = False
+    active_map: Optional[str] = None
+    active_key: Optional[str] = None
+    emitted_first_selected = False
+
+    for raw_ln in manifest_text.splitlines():
+        ln = raw_ln.strip()
+        if not ln or ln == "#EXTM3U" or ln == "#EXT-X-ENDLIST":
+            continue
+        if ln.startswith("#EXT-X-MAP:"):
+            ln = re.sub(r'URI="([^"]+)"', lambda m: f'URI="{urljoin(media_url, m.group(1))}"', ln)
+            active_map = ln
+            if not seen_first_seg:
+                header_lines.append(ln)
+            elif emitted_first_selected:
+                pending_tags.append(ln)
+        elif ln.startswith("#EXT-X-KEY:"):
+            ln = re.sub(r'URI="([^"]+)"', lambda m: f'URI="{urljoin(media_url, m.group(1))}"', ln)
+            active_key = ln
+            if not seen_first_seg:
+                header_lines.append(ln)
+            elif emitted_first_selected:
+                pending_tags.append(ln)
+        elif ln.startswith(("#EXT-X-VERSION", "#EXT-X-TARGETDURATION", "#EXT-X-MEDIA-SEQUENCE", "#EXT-X-PLAYLIST-TYPE", "#EXT-X-INDEPENDENT-SEGMENTS")):
+            if not seen_first_seg:
+                header_lines.append(ln)
+        elif ln.startswith("#EXTINF:"):
+            seen_first_seg = True
+            cur_inf = ln
+            dm = re.search(r'#EXTINF:([0-9.]+)', ln)
+            cur_dur = float(dm.group(1)) if dm else 6.0
+        elif ln.startswith("#"):
+            if seen_first_seg and emitted_first_selected:
+                pending_tags.append(ln)
+        else:
+            if cur_inf is None:
+                continue
+            seg_start = cum_t
+            seg_end = cum_t + cur_dur
+            cum_t = seg_end
+            in_range = (seg_end > start_sec) and (end_sec is None or seg_start < end_sec)
+            if in_range:
+                if not emitted_first_selected:
+                    # Emit the most recent MAP/KEY active at start_sec if they changed mid-playlist
+                    if active_map and active_map not in header_lines:
+                        selected_segs.append(active_map)
+                    if active_key and active_key not in header_lines:
+                        selected_segs.append(active_key)
+                    emitted_first_selected = True
+                selected_segs.extend(pending_tags)
+                selected_segs.append(cur_inf)
+                selected_segs.append(urljoin(media_url, ln))
+            pending_tags.clear()
+            cur_inf = None
+
+    if not selected_segs:
+        return None
+    return "\n".join(header_lines + selected_segs + ["#EXT-X-ENDLIST"]) + "\n"
+
+
 def _slice_hls_playlist_for_clip(
     job_id: str,
     url: str,
@@ -43,12 +125,11 @@ def _slice_hls_playlist_for_clip(
     end_sec: Optional[float],
     quality: str,
     referer: Optional[str],
+    cookies_enabled: bool = True,
 ) -> Optional[Path]:
     """
-    Slices an HLS VOD playlist (master or media) into a tiny local .m3u8 containing ONLY
-    the segments covering [start_sec, end_sec] (plus #EXT-X-MAP / #EXT-X-KEY headers).
-    Lets yt-dlp download the exact segment range natively with real progress, avoiding
-    FFmpeg's fMP4 seek bug (`Invalid NAL unit size` / 262-byte empty output).
+    Slices an HLS VOD playlist (master or media, including split-audio renditions) into local
+    .m3u8 files containing ONLY the segments covering [start_sec, end_sec].
     """
     ref = (referer or "").strip() or _origin_from_url(url) or url
     hdrs = {
@@ -60,28 +141,78 @@ def _slice_hls_playlist_for_clip(
         hdrs["Origin"] = orig
 
     def _fetch_text(target_u: str) -> str:
+        cks = _load_cookies_for_url(target_u) if cookies_enabled else {}
+        try:
+            from curl_cffi import requests as cffi_requests
+            try:
+                resp = cffi_requests.get(
+                    target_u, headers=hdrs, cookies=cks or None, impersonate="chrome", timeout=15, verify=True
+                )
+                if 200 <= resp.status_code < 400:
+                    return resp.content[:8 * 1024 * 1024].decode("utf-8", errors="replace")
+            except Exception:
+                if not cks:
+                    try:
+                        resp = cffi_requests.get(
+                            target_u, headers=hdrs, impersonate="chrome", timeout=15, verify=False
+                        )
+                        if 200 <= resp.status_code < 400:
+                            return resp.content[:8 * 1024 * 1024].decode("utf-8", errors="replace")
+                    except Exception:
+                        pass
+        except ImportError:
+            pass
+
+        req_hdrs = dict(hdrs)
+        if cks:
+            req_hdrs["Cookie"] = "; ".join(f"{k}={v}" for k, v in cks.items())
+        req_obj = urllib.request.Request(target_u, headers=req_hdrs)
         ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-        req_obj = urllib.request.Request(target_u, headers=hdrs)
-        with urllib.request.urlopen(req_obj, timeout=15, context=ctx) as resp:
-            return resp.read(8 * 1024 * 1024).decode("utf-8", errors="replace")
+        try:
+            with urllib.request.urlopen(req_obj, timeout=15, context=ctx) as resp:
+                return resp.read(8 * 1024 * 1024).decode("utf-8", errors="replace")
+        except Exception:
+            if cks:
+                raise
+            insecure_ctx = ssl.create_default_context()
+            insecure_ctx.check_hostname = False
+            insecure_ctx.verify_mode = ssl.CERT_NONE
+            with urllib.request.urlopen(req_obj, timeout=15, context=insecure_ctx) as resp:
+                return resp.read(8 * 1024 * 1024).decode("utf-8", errors="replace")
 
     try:
         manifest_text = _fetch_text(url)
         media_url = url
+        selected_stream_inf = None
+        audio_media_line = None
+        audio_uri = None
 
-        # If this is a master playlist, pick the variant matching requested quality
+        # If this is a master playlist, pick the variant matching requested quality (and matching audio group)
         if "#EXT-X-STREAM-INF" in manifest_text:
-            variants = []
             lines = [ln.strip() for ln in manifest_text.splitlines() if ln.strip()]
+            variants = []
+            audio_renditions = []
             for i, ln in enumerate(lines):
-                if ln.startswith("#EXT-X-STREAM-INF") and i + 1 < len(lines) and not lines[i + 1].startswith("#"):
+                if ln.startswith("#EXT-X-MEDIA:") and "TYPE=AUDIO" in ln.upper():
+                    uri_m = re.search(r'URI="([^"]+)"', ln)
+                    if uri_m:
+                        grp_m = re.search(r'GROUP-ID="([^"]+)"', ln)
+                        lang_m = re.search(r'LANGUAGE="([^"]+)"', ln)
+                        is_def = "DEFAULT=YES" in ln.upper()
+                        audio_renditions.append((
+                            grp_m.group(1) if grp_m else "",
+                            (lang_m.group(1) if lang_m else "").lower(),
+                            is_def,
+                            ln,
+                            urljoin(url, uri_m.group(1)),
+                        ))
+                elif ln.startswith("#EXT-X-STREAM-INF") and i + 1 < len(lines) and not lines[i + 1].startswith("#"):
                     res_m = re.search(r'RESOLUTION=\d+x(\d+)', ln)
                     bw_m = re.search(r'BANDWIDTH=(\d+)', ln)
+                    ag_m = re.search(r'AUDIO="([^"]+)"', ln)
                     h_val = int(res_m.group(1)) if res_m else 0
                     bw_val = int(bw_m.group(1)) if bw_m else 0
-                    variants.append((h_val, bw_val, urljoin(url, lines[i + 1])))
+                    variants.append((h_val, bw_val, urljoin(url, lines[i + 1]), ln, ag_m.group(1) if ag_m else ""))
             if not variants:
                 return None
             target_h = int(quality) if quality and quality.isdigit() else 0
@@ -91,68 +222,50 @@ def _slice_hls_playlist_for_clip(
             else:
                 chosen = max(variants, key=lambda v: (v[0], v[1]))
             media_url = chosen[2]
+            selected_stream_inf = chosen[3]
+            video_audio_group = chosen[4]
+
+            if audio_renditions:
+                matching_audio = [a for a in audio_renditions if not video_audio_group or a[0] == video_audio_group]
+                if not matching_audio:
+                    matching_audio = audio_renditions
+                # Prefer English audio, then DEFAULT=YES
+                matching_audio.sort(key=lambda a: (0 if a[1].startswith("en") else 1, 0 if a[2] else 1))
+                audio_media_line = matching_audio[0][3]
+                audio_uri = matching_audio[0][4]
+
             manifest_text = _fetch_text(media_url)
 
-        if "#EXTINF" not in manifest_text:
-            return None
-
-        header_lines: List[str] = ["#EXTM3U"]
-        selected_segs: List[str] = []
-        cum_t = 0.0
-        cur_inf: Optional[str] = None
-        cur_dur = 0.0
-        pending_tags: List[str] = []
-        seen_first_seg = False
-
-        for raw_ln in manifest_text.splitlines():
-            ln = raw_ln.strip()
-            if not ln or ln == "#EXTM3U" or ln == "#EXT-X-ENDLIST":
-                continue
-            if ln.startswith("#EXT-X-MAP:"):
-                ln = re.sub(r'URI="([^"]+)"', lambda m: f'URI="{urljoin(media_url, m.group(1))}"', ln)
-                if not seen_first_seg:
-                    header_lines.append(ln)
-                else:
-                    pending_tags.append(ln)
-            elif ln.startswith("#EXT-X-KEY:"):
-                ln = re.sub(r'URI="([^"]+)"', lambda m: f'URI="{urljoin(media_url, m.group(1))}"', ln)
-                if not seen_first_seg:
-                    header_lines.append(ln)
-                else:
-                    pending_tags.append(ln)
-            elif ln.startswith(("#EXT-X-VERSION", "#EXT-X-TARGETDURATION", "#EXT-X-MEDIA-SEQUENCE", "#EXT-X-PLAYLIST-TYPE", "#EXT-X-INDEPENDENT-SEGMENTS")):
-                if not seen_first_seg:
-                    header_lines.append(ln)
-            elif ln.startswith("#EXTINF:"):
-                seen_first_seg = True
-                cur_inf = ln
-                dm = re.search(r'#EXTINF:([0-9.]+)', ln)
-                cur_dur = float(dm.group(1)) if dm else 6.0
-            elif ln.startswith("#"):
-                if seen_first_seg:
-                    pending_tags.append(ln)
-            else:
-                if cur_inf is None:
-                    continue
-                seg_start = cum_t
-                seg_end = cum_t + cur_dur
-                cum_t = seg_end
-                in_range = (seg_end > start_sec) and (end_sec is None or seg_start < end_sec)
-                if in_range:
-                    selected_segs.extend(pending_tags)
-                    selected_segs.append(cur_inf)
-                    selected_segs.append(urljoin(media_url, ln))
-                pending_tags.clear()
-                cur_inf = None
-
-        if not selected_segs:
+        sliced_video_text = _slice_media_playlist_text(manifest_text, media_url, start_sec, end_sec)
+        if not sliced_video_text:
             return None
 
         clip_dir = QUEUE_FILE.parent / "clips"
         clip_dir.mkdir(parents=True, exist_ok=True)
         out_m3u8 = clip_dir / f"{job_id}.m3u8"
-        out_lines = header_lines + selected_segs + ["#EXT-X-ENDLIST"]
-        out_m3u8.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+
+        if audio_uri and audio_media_line and selected_stream_inf:
+            # Slice separate audio playlist too; if audio fails, fall back cleanly instead of producing a silent clip
+            audio_manifest = _fetch_text(audio_uri)
+            sliced_audio_text = _slice_media_playlist_text(audio_manifest, audio_uri, start_sec, end_sec)
+            if not sliced_audio_text:
+                return None
+            vid_path = clip_dir / f"{job_id}_video.m3u8"
+            aud_path = clip_dir / f"{job_id}_audio.m3u8"
+            vid_path.write_text(sliced_video_text, encoding="utf-8")
+            aud_path.write_text(sliced_audio_text, encoding="utf-8")
+            local_audio_line = re.sub(r'URI="([^"]+)"', f'URI="{aud_path.name}"', audio_media_line)
+            master_lines = [
+                "#EXTM3U",
+                "#EXT-X-VERSION:6",
+                local_audio_line,
+                selected_stream_inf,
+                vid_path.name,
+            ]
+            out_m3u8.write_text("\n".join(master_lines) + "\n", encoding="utf-8")
+            return out_m3u8
+
+        out_m3u8.write_text(sliced_video_text, encoding="utf-8")
         return out_m3u8
     except Exception:
         return None
@@ -174,7 +287,7 @@ def is_valid_media_target(url: str) -> bool:
     """
     Validates whether an input string is a valid HTTP/HTTPS media stream URL,
     a BitTorrent magnet URI, or a direct media manifest. Rejects raw arbitrary text,
-    sentences, search queries, or unsupported URI schemes.
+    unsupported URI schemes, and loopback/link-local/metadata SSRF targets by default.
     """
     if not url or not isinstance(url, str):
         return False
@@ -185,10 +298,26 @@ def is_valid_media_target(url: str) -> bool:
         return False
     try:
         parsed = urlparse(u)
-        hostname = parsed.hostname
+        hostname = (parsed.hostname or "").strip().lower()
         if not hostname or " " in parsed.scheme or " " in hostname:
             return False
-        if "." in hostname or hostname == "localhost" or hostname.replace(".", "").isdigit():
+        if not ALLOW_PRIVATE_URLS:
+            if hostname in ("localhost", "localhost.localdomain") or hostname.endswith(".local"):
+                return False
+            try:
+                ip = ipaddress.ip_address(hostname)
+                if (
+                    ip.is_loopback
+                    or ip.is_link_local
+                    or ip.is_multicast
+                    or ip.is_unspecified
+                    or ip.is_private
+                    or ip.is_reserved
+                ):
+                    return False
+            except ValueError:
+                pass
+        if "." in hostname or ALLOW_PRIVATE_URLS:
             return True
         return False
     except Exception:
@@ -243,7 +372,46 @@ def _mp4_has_faststart(file_path: Path) -> bool:
     return seen_moov
 
 
-def sanitize_media_container(file_path: Path, has_missing_frags: bool = False) -> bool:
+def _run_tracked_subprocess(
+    cmd: List[str],
+    timeout: int,
+    on_proc: Optional[Callable[[Optional[subprocess.Popen]], None]] = None,
+    capture_output: bool = False,
+) -> Tuple[int, str]:
+    """Runs a subprocess via Popen so callers can terminate it cleanly during Pause/Cancel/Shutdown."""
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE if capture_output else subprocess.DEVNULL,
+        stderr=subprocess.PIPE if capture_output else subprocess.DEVNULL,
+        text=capture_output,
+        start_new_session=True,
+    )
+    if on_proc:
+        on_proc(proc)
+    try:
+        _, stderr_data = proc.communicate(timeout=timeout)
+        return proc.returncode, (stderr_data or "") if capture_output else ""
+    except subprocess.TimeoutExpired:
+        try:
+            import signal
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        proc.communicate()
+        return -9, "Timed out"
+    finally:
+        if on_proc:
+            on_proc(None)
+
+
+def sanitize_media_container(
+    file_path: Path,
+    has_missing_frags: bool = False,
+    on_proc: Optional[Callable[[Optional[subprocess.Popen]], None]] = None,
+) -> bool:
     """
     Inspects downloaded media file for common streaming disguise tricks
     (such as fake 1x1 PNG headers prepended to MPEG-TS streams by CDNs,
@@ -275,7 +443,9 @@ def sanitize_media_container(file_path: Path, has_missing_frags: bool = False) -
                             "-map", "0:v?", "-map", "0:a?", "-map", "0:s?", "-dn",
                             "-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart",
                             str(temp_out)
-                        ], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        ], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                        if on_proc:
+                            on_proc(proc)
 
                         buf = bytearray()
                         pipe_broken = False
@@ -347,7 +517,11 @@ def sanitize_media_container(file_path: Path, has_missing_frags: bool = False) -
 
                         if proc.stdin and not proc.stdin.closed:
                             proc.stdin.close()
-                        proc.wait(timeout=600)
+                        try:
+                            proc.wait(timeout=600)
+                        finally:
+                            if on_proc:
+                                on_proc(None)
                     
                     if proc.returncode == 0 and temp_out.exists() and temp_out.stat().st_size > 1000:
                         os.replace(temp_out, file_path)
@@ -391,8 +565,8 @@ def sanitize_media_container(file_path: Path, has_missing_frags: bool = False) -
                         "-c", "copy", "-movflags", "+faststart",
                         str(temp_out)
                     ]
-                p = subprocess.run(remux_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=900)
-                return p.returncode
+                rc, _ = _run_tracked_subprocess(remux_cmd, timeout=900, on_proc=on_proc)
+                return rc
 
             def _has_av_duration_mismatch(mp4_path: Path) -> bool:
                 try:
@@ -427,24 +601,24 @@ def sanitize_media_container(file_path: Path, has_missing_frags: bool = False) -
 
         # For MP4 files, repair any mid-file timescale jump (e.g. HLS resume mirror switch 24kHz/48kHz -> 90kHz)
         if suffix in ['.mp4', '.m4v', '.mov']:
-            if repair_mp4_timescale_jump(file_path):
+            if repair_mp4_timescale_jump(file_path, on_proc=on_proc):
                 return True
 
         # For MP4 files, apply faststart ONLY if moov atom is not already before mdat
         # (Use a generous 30-min timeout so 6-8 GB fragmented HLS movies don't silently abort mid-copy.)
         if suffix in ['.mp4', '.m4v'] and not _mp4_has_faststart(file_path):
             temp_out = file_path.with_name(file_path.stem + "_faststart.mp4")
-            proc = subprocess.run([
+            rc, _ = _run_tracked_subprocess([
                 "ffmpeg", "-y", "-i", str(file_path),
                 "-c", "copy", "-movflags", "+faststart",
                 str(temp_out)
-            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1800)
-            if proc.returncode == 0 and temp_out.exists() and temp_out.stat().st_size > file_path.stat().st_size * 0.90:
+            ], timeout=1800, on_proc=on_proc)
+            if rc == 0 and temp_out.exists() and temp_out.stat().st_size > file_path.stat().st_size * 0.90:
                 os.replace(temp_out, file_path)
                 temp_out = None
                 return True
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[Viddor Sanitize] Error optimizing '{file_path.name}': {exc}", file=sys.stderr)
     finally:
         if temp_out is not None and temp_out.exists():
             try:
@@ -616,7 +790,10 @@ def _detect_mp4_timescale_jump(file_path: Path) -> Dict[str, dict]:
     return jumps
 
 
-def repair_mp4_timescale_jump(file_path: Path) -> bool:
+def repair_mp4_timescale_jump(
+    file_path: Path,
+    on_proc: Optional[Callable[[Optional[subprocess.Popen]], None]] = None,
+) -> bool:
     """
     Losslessly repairs mid-file MP4 timescale jumps via FFmpeg stream copy + setts BSF,
     restoring true playback duration and A/V sync without re-encoding or re-downloading.
@@ -656,9 +833,9 @@ def repair_mp4_timescale_jump(file_path: Path) -> bool:
             "-movflags", "+faststart",
             str(temp_out),
         ]
-        proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1800)
+        rc, _ = _run_tracked_subprocess(cmd, timeout=1800, on_proc=on_proc)
         if (
-            proc.returncode == 0
+            rc == 0
             and temp_out.exists()
             and temp_out.stat().st_size > file_path.stat().st_size * 0.90
             and not inspect_mp4_integrity(temp_out).get("has_gaps")
@@ -876,7 +1053,10 @@ def inspect_mp4_integrity(file_path: Path) -> dict:
     except Exception:
         return unchecked
 
-def optimize_audio_and_language_priority(file_path: Path) -> dict:
+def optimize_audio_and_language_priority(
+    file_path: Path,
+    on_proc: Optional[Callable[[Optional[subprocess.Popen]], None]] = None,
+) -> dict:
     """
     Inspects media file audio tracks and automatically ensures:
     1. If multiple audio tracks exist, English is placed as the primary #1 default track (Track 0).
@@ -932,15 +1112,19 @@ def optimize_audio_and_language_priority(file_path: Path) -> dict:
         target_audio_stream = audio_streams[eng_index] if eng_index is not None else audio_streams[0]
         codec = (target_audio_stream.get('codec_name') or '').lower()
         
-        # Chromium HTML5 <video> drops MP3 inside Matroska (.mkv) and cannot decode AC3/EAC3/DTS natively
+        # Chromium HTML5 <video> drops MP3 inside Matroska (.mkv) and cannot decode AC3/EAC3/DTS/TrueHD/MLP/WMA natively
         needs_audio_transcode = False
-        if suffix == '.mkv' and codec in ['mp3', 'ac3', 'eac3', 'dts', 'truehd']:
+        if suffix == '.mkv' and codec in ['mp3', 'ac3', 'eac3', 'dts', 'truehd', 'mlp', 'wma', 'wmav2']:
             needs_audio_transcode = True
-        elif suffix == '.mp4' and codec in ['ac3', 'eac3', 'dts']:
+        elif suffix == '.mp4' and codec in ['ac3', 'eac3', 'dts', 'truehd', 'mlp', 'wma', 'wmav2']:
             needs_audio_transcode = True
 
-        # Check if video codec is HEVC/H.265 which is unsupported by Chrome/Brave HTML5 on Windows
-        video_streams = [s for s in streams if s.get('codec_type') == 'video']
+        # Check primary non-attached-pic video stream (skip embedded cover art thumbnails)
+        video_streams = [
+            s for s in streams
+            if s.get('codec_type') == 'video' and not (s.get('disposition') or {}).get('attached_pic')
+        ]
+        primary_video_idx = video_streams[0].get('index') if video_streams else None
         needs_video_transcode = False
         if video_streams:
             vcodec = (video_streams[0].get('codec_name') or '').lower()
@@ -960,15 +1144,32 @@ def optimize_audio_and_language_priority(file_path: Path) -> dict:
         else:
             ordered_audio_indices = list(range(len(audio_streams)))
 
+        # Filter subtitle streams compatible with the target container (MP4 only supports mov_text)
+        sub_streams = [s for s in streams if s.get('codec_type') == 'subtitle']
+        mp4_text_sub_codecs = {'subrip', 'srt', 'ass', 'ssa', 'webvtt', 'text', 'mov_text'}
+
         temp_out = file_path.with_name(f"{file_path.stem}.opt_temp{suffix}")
         try:
-            cmd = ['ffmpeg', '-y', '-i', str(file_path), '-map', '0:v:0']
+            cmd = ['ffmpeg', '-y', '-i', str(file_path)]
+            if primary_video_idx is not None:
+                cmd.extend(['-map', f'0:{primary_video_idx}'])
+            else:
+                cmd.extend(['-map', '0:v:0?'])
             
-            for idx, a_idx in enumerate(ordered_audio_indices):
+            for a_idx in ordered_audio_indices:
                 cmd.extend(['-map', f'0:a:{a_idx}'])
             
-            # Also copy any subtitle streams
-            cmd.extend(['-map', '0:s?'])
+            # Map compatible subtitles only, and drop data/timecode streams (-dn)
+            mapped_sub_codecs: List[str] = []
+            if suffix == '.mp4':
+                for s_idx, s in enumerate(sub_streams):
+                    scodec = (s.get('codec_name') or '').lower()
+                    if scodec in mp4_text_sub_codecs:
+                        cmd.extend(['-map', f'0:s:{s_idx}'])
+                        mapped_sub_codecs.append(scodec)
+            else:
+                cmd.extend(['-map', '0:s?'])
+            cmd.append('-dn')
             
             # Video configuration: transcode HEVC to web-standard H.264 if needed, else lossless stream copy
             if needs_video_transcode:
@@ -984,7 +1185,14 @@ def optimize_audio_and_language_priority(file_path: Path) -> dict:
             else:
                 cmd.extend(['-c:a', 'copy'])
                 
-            cmd.extend(['-c:s', 'copy'])
+            if suffix == '.mp4':
+                for out_s_idx, scodec in enumerate(mapped_sub_codecs):
+                    if scodec == 'mov_text':
+                        cmd.extend([f'-c:s:{out_s_idx}', 'copy'])
+                    else:
+                        cmd.extend([f'-c:s:{out_s_idx}', 'mov_text'])
+            else:
+                cmd.extend(['-c:s', 'copy'])
             cmd.extend(['-disposition:a:0', 'default'])
             for idx in range(1, len(ordered_audio_indices)):
                 cmd.extend([f'-disposition:a:{idx}', '0'])
@@ -994,9 +1202,11 @@ def optimize_audio_and_language_priority(file_path: Path) -> dict:
 
             cmd.append(str(temp_out))
 
-            remux_res = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+            # CPU HEVC -> H.264 transcodes on long movies need far more than 10 minutes
+            ffmpeg_timeout = 3600 if needs_video_transcode else 600
+            rc, stderr_tail = _run_tracked_subprocess(cmd, timeout=ffmpeg_timeout, on_proc=on_proc, capture_output=True)
             min_expected = 1024 * 100 if (needs_video_transcode or needs_audio_transcode) else (file_path.stat().st_size * 0.8)
-            if remux_res.returncode == 0 and temp_out.exists() and temp_out.stat().st_size > min_expected:
+            if rc == 0 and temp_out.exists() and temp_out.stat().st_size > min_expected:
                 os.replace(temp_out, file_path)
                 return {
                     "modified": True,
@@ -1005,7 +1215,7 @@ def optimize_audio_and_language_priority(file_path: Path) -> dict:
                     "video_transcoded": needs_video_transcode,
                     "english_prioritized": eng_index is not None
                 }
-            return {"modified": False, "reason": f"Remux failed: {remux_res.stderr[-200:]}"}
+            return {"modified": False, "reason": f"Remux failed: {stderr_tail[-200:]}"}
         finally:
             if temp_out.exists():
                 try:
@@ -1029,22 +1239,41 @@ def _unescape_html_url(raw: str) -> str:
     )
 
 
+_COOKIES_CACHE_LOCK = threading.Lock()
+_COOKIES_CACHE_SIG: Optional[Tuple[int, int]] = None
+_COOKIES_CACHE_LIST: List[Tuple[str, str, str]] = []
+
+
 def _load_cookies_for_url(url: str) -> Dict[str, str]:
-    """Loads matching Netscape cookies from COOKIES_FILE for the target URL host."""
+    """Loads matching Netscape cookies from COOKIES_FILE for the target URL host (cached by mtime+size)."""
+    global _COOKIES_CACHE_SIG, _COOKIES_CACHE_LIST
     cookies: Dict[str, str] = {}
-    if not COOKIES_FILE.exists() or COOKIES_FILE.stat().st_size == 0:
+    if not COOKIES_FILE.exists():
         return cookies
     try:
-        import http.cookiejar
+        st = COOKIES_FILE.stat()
+        if st.st_size == 0:
+            return cookies
         host = (urlparse(url).hostname or "").lower()
         if not host:
             return cookies
-        cj = http.cookiejar.MozillaCookieJar(str(COOKIES_FILE))
-        cj.load(ignore_discard=True, ignore_expires=True)
-        for c in cj:
-            cdom = (c.domain or "").lstrip(".").lower()
-            if cdom and (host == cdom or host.endswith("." + cdom)):
-                cookies[c.name] = c.value
+        sig = (st.st_mtime_ns, st.st_size)
+        with _COOKIES_CACHE_LOCK:
+            if _COOKIES_CACHE_SIG != sig:
+                import http.cookiejar
+                cj = http.cookiejar.MozillaCookieJar(str(COOKIES_FILE))
+                cj.load(ignore_discard=True, ignore_expires=True)
+                parsed_entries: List[Tuple[str, str, str]] = []
+                for c in cj:
+                    cdom = (c.domain or "").lstrip(".").lower()
+                    if cdom:
+                        parsed_entries.append((cdom, c.name, c.value))
+                _COOKIES_CACHE_LIST = parsed_entries
+                _COOKIES_CACHE_SIG = sig
+            entries = list(_COOKIES_CACHE_LIST)
+        for cdom, cname, cval in entries:
+            if host == cdom or host.endswith("." + cdom):
+                cookies[cname] = cval
     except Exception:
         pass
     return cookies
@@ -1079,7 +1308,7 @@ def _extract_learnworlds_streams(page_url: str, html: str, cookies: Dict[str, st
             headers={"Referer": page_url, "Accept": "application/json"},
             impersonate="chrome",
             timeout=15,
-            verify=False,
+            verify=True,
         )
         if resp.status_code == 200:
             data = resp.json()
@@ -1180,7 +1409,7 @@ async def extract_page_media_streams(page_url: str, referer: Optional[str] = Non
                             cookies=cookies or None,
                             impersonate=profile,
                             timeout=12,
-                            verify=False,
+                            verify=True,
                             allow_redirects=True,
                             stream=True,
                         ) as resp:
@@ -1210,9 +1439,16 @@ async def extract_page_media_streams(page_url: str, referer: Optional[str] = Non
                 urllib_headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in cookies.items())
             req = urllib.request.Request(page_url, headers=urllib_headers)
             ctx = ssl.create_default_context()
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE
-            with urllib.request.urlopen(req, timeout=10, context=ctx) as resp:
+            try:
+                resp_cm = urllib.request.urlopen(req, timeout=10, context=ctx)
+            except Exception:
+                if cookies:
+                    raise
+                insecure_ctx = ssl.create_default_context()
+                insecure_ctx.check_hostname = False
+                insecure_ctx.verify_mode = ssl.CERT_NONE
+                resp_cm = urllib.request.urlopen(req, timeout=10, context=insecure_ctx)
+            with resp_cm as resp:
                 ctype = (resp.headers.get_content_type() or "").lower()
                 if ctype.startswith("video/") or ctype.startswith("audio/") or ctype in ["application/x-matroska", "application/octet-stream"]:
                     return ""
@@ -1464,6 +1700,8 @@ class DownloadManager:
     def __init__(self):
         self.jobs: Dict[str, JobInfo] = {}
         self.active_processes: Dict[str, asyncio.subprocess.Process] = {}
+        self.active_ffmpeg_procs: Dict[str, subprocess.Popen] = {}
+        self._save_lock = threading.Lock()
         self.queue: asyncio.Queue[str] = asyncio.Queue()
         self.terminal_subscribers: Set[asyncio.Queue] = set()
         self.status_subscribers: Set[asyncio.Queue] = set()
@@ -1472,6 +1710,47 @@ class DownloadManager:
         self.worker_tasks: List[asyncio.Task] = []
         self._running = False
         self._startup_notices: List[str] = []
+
+    @staticmethod
+    def _cleanup_clip_files(job_id: str) -> None:
+        """Removes temporary local HLS clip playlists created for `job_id`."""
+        clip_dir = QUEUE_FILE.parent / "clips"
+        for name in (f"{job_id}.m3u8", f"{job_id}_video.m3u8", f"{job_id}_audio.m3u8"):
+            p = clip_dir / name
+            try:
+                if p.exists():
+                    p.unlink()
+            except OSError:
+                pass
+
+    def _register_ffmpeg_proc(self, job_id: str, proc: Optional[subprocess.Popen]) -> None:
+        if proc is None:
+            self.active_ffmpeg_procs.pop(job_id, None)
+        else:
+            self.active_ffmpeg_procs[job_id] = proc
+
+    def _kill_sync_ffmpeg_proc(self, job_id: str) -> None:
+        proc = self.active_ffmpeg_procs.pop(job_id, None)
+        if not proc or proc.poll() is not None:
+            return
+        import signal
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        except Exception:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        try:
+            proc.wait(timeout=1.5)
+        except Exception:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
 
     @staticmethod
     def _fsync_dir(directory: Path):
@@ -1521,20 +1800,25 @@ class DownloadManager:
         cls._fsync_dir(target.parent)
 
     def _save_queue(self):
-        """Persists all job metadata and request parameters to disk crash-safely."""
+        """Persists all job metadata and request parameters to disk crash-safely (thread-safe)."""
         try:
-            jobs_data = []
-            for j in list(self.jobs.values()):
-                req = getattr(j, "_request", None)
-                if req and hasattr(req, "model_dump"):
-                    j.request_params = req.model_dump()
-                jobs_data.append(j.model_dump())
+            with self._save_lock:
+                jobs_data = []
+                for j in list(self.jobs.values()):
+                    req = getattr(j, "_request", None)
+                    if req and hasattr(req, "model_dump"):
+                        j.request_params = req.model_dump()
+                    jobs_data.append(j.model_dump())
 
-            payload_text = json.dumps(jobs_data, indent=2)
-            backup_file = QUEUE_FILE.with_name(QUEUE_FILE.name + ".bak")
-            self._atomic_write_json(QUEUE_FILE, payload_text, backup=backup_file)
+                payload_text = json.dumps(jobs_data, indent=2)
+                backup_file = QUEUE_FILE.with_name(QUEUE_FILE.name + ".bak")
+                self._atomic_write_json(QUEUE_FILE, payload_text, backup=backup_file)
         except Exception:
             pass
+
+    async def _save_queue_async(self):
+        """Offloads queue fsync/rename to a worker thread so the asyncio event loop never stalls."""
+        await asyncio.to_thread(self._save_queue)
 
     def _load_queue(self):
         """Recovers stored jobs upon startup, falling back to queue.json.bak if power loss corrupted queue.json."""
@@ -1631,15 +1915,13 @@ class DownloadManager:
         self._running = False
         for task in self.worker_tasks:
             task.cancel()
-        import signal
-        for pid, proc in list(self.active_processes.items()):
-            try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-            except Exception:
-                try:
-                    proc.terminate()
-                except Exception:
-                    pass
+        procs = list(self.active_processes.values())
+        self.active_processes.clear()
+        for proc in procs:
+            await self._terminate_job_process(proc)
+        for jid in list(self.active_ffmpeg_procs.keys()):
+            await asyncio.to_thread(self._kill_sync_ffmpeg_proc, jid)
+        await asyncio.to_thread(self._save_queue)
 
     def subscribe_terminal(self) -> asyncio.Queue:
         q = asyncio.Queue(maxsize=250)
@@ -1781,6 +2063,9 @@ class DownloadManager:
 
         if proc:
             await self._terminate_job_process(proc)
+        if job_id in self.active_ffmpeg_procs:
+            await asyncio.to_thread(self._kill_sync_ffmpeg_proc, job_id)
+        self._cleanup_clip_files(job_id)
         await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Queue] Job #{job_id} cancelled.")
         return True
 
@@ -1794,12 +2079,15 @@ class DownloadManager:
         job.status = "paused"
         job.speed = "--"
         job.eta = "Paused"
-        self._save_queue()
+        await self._save_queue_async()
         await self.broadcast_status()
 
         if proc:
             await self._terminate_job_process(proc)
             await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Queue] Job #{job_id} paused. Partial progress saved.")
+        elif job_id in self.active_ffmpeg_procs:
+            await asyncio.to_thread(self._kill_sync_ffmpeg_proc, job_id)
+            await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Queue] Job #{job_id} paused during finalization.")
 
         return True
 
@@ -1839,8 +2127,9 @@ class DownloadManager:
     async def clear_completed(self):
         to_del = [jid for jid, j in self.jobs.items() if j.status in ("completed", "failed", "cancelled")]
         for jid in to_del:
+            self._cleanup_clip_files(jid)
             del self.jobs[jid]
-        self._save_queue()
+        await self._save_queue_async()
         await self.broadcast_status()
 
     def _build_command(
@@ -1855,6 +2144,7 @@ class DownloadManager:
         insecure_ssl: bool = False,
         concurrent_fragments: int = 4,
         no_continue: bool = False,
+        sliced_m3u8: Optional[Path] = None,
     ) -> List[str]:
         # BitTorrent / Magnet stream ingestion via aria2c
         is_torrent = job.url.startswith("magnet:?") or job.url.lower().endswith(".torrent") or ".torrent?" in job.url.lower()
@@ -1888,8 +2178,12 @@ class DownloadManager:
             cat_dir = DOWNLOAD_DIR
         cat_dir.mkdir(parents=True, exist_ok=True)
 
+        safe_title = ""
         if getattr(req, "custom_title", None) and req.custom_title.strip():
-            safe_title = "".join(c for c in req.custom_title.strip() if c.isalnum() or c in (' ', '_', '-', '.', '(', ')')).strip()[:100]
+            safe_title = "".join(c for c in req.custom_title.strip() if c.isalnum() or c in (' ', '_', '-', '.', '(', ')'))
+            safe_title = re.sub(r'\.{2,}', '.', safe_title).strip(" .")[:100].strip(" .")
+
+        if safe_title:
             if getattr(req, "allow_duplicate", False):
                 output_tmpl = str(cat_dir / f"{safe_title} (copy %(epoch)s).%(ext)s")
             else:
@@ -1971,15 +2265,15 @@ class DownloadManager:
         if is_clip:
             start_ts = raw_start if raw_start else "00:00:00"
             end_ts = raw_end if raw_end else "inf"
-            sliced_m3u8: Optional[Path] = None
-            if is_hls_target:
+            effective_sliced = sliced_m3u8
+            if effective_sliced is None and is_hls_target:
                 s_sec = _parse_ts_to_seconds(raw_start) if raw_start else 0.0
                 e_sec = _parse_ts_to_seconds(raw_end) if raw_end else None
-                sliced_m3u8 = _slice_hls_playlist_for_clip(
-                    job.id, job.url, s_sec or 0.0, e_sec, req.quality, ref
+                effective_sliced = _slice_hls_playlist_for_clip(
+                    job.id, job.url, s_sec or 0.0, e_sec, req.quality, ref, cookies_enabled=(not bypass_cookies and req.cookies_enabled)
                 )
-            if sliced_m3u8 and sliced_m3u8.exists():
-                effective_target_url = sliced_m3u8.resolve().as_uri()
+            if effective_sliced and effective_sliced.exists():
+                effective_target_url = effective_sliced.resolve().as_uri()
                 cmd.extend(["--enable-file-urls", "--hls-prefer-native"])
             else:
                 cmd.extend([
@@ -2130,6 +2424,26 @@ class DownloadManager:
                     unsupported_url_detected = False
                     skipped_frags = 0
                     captured_output_lines = []
+                    # Pre-slice HLS VOD clip manifests off the asyncio event loop so network I/O never freezes Viddor
+                    pre_sliced_m3u8: Optional[Path] = None
+                    raw_s = (req.start_time or "").strip()
+                    raw_e = (req.end_time or "").strip()
+                    is_def_s = raw_s in ("", "0", "00", "0:00", "00:00", "0:00:00", "00:00:00")
+                    if ((raw_s and not is_def_s) or raw_e) and (".m3u8" in job.url.lower() or "/hls/" in job.url.lower()):
+                        s_sec = _parse_ts_to_seconds(raw_s) if raw_s else 0.0
+                        e_sec = _parse_ts_to_seconds(raw_e) if raw_e else None
+                        eff_ref = (req.custom_referer.strip() if req.custom_referer and req.custom_referer.strip() else "") or (extra_referer or "")
+                        pre_sliced_m3u8 = await asyncio.to_thread(
+                            _slice_hls_playlist_for_clip,
+                            job.id,
+                            job.url,
+                            s_sec or 0.0,
+                            e_sec,
+                            req.quality,
+                            eff_ref,
+                            bool(not bypass_cookies and req.cookies_enabled),
+                        )
+
                     cmd = self._build_command(
                         job,
                         req,
@@ -2141,6 +2455,7 @@ class DownloadManager:
                         insecure_ssl=insecure_ssl,
                         concurrent_fragments=concurrent_fragments,
                         no_continue=no_continue,
+                        sliced_m3u8=pre_sliced_m3u8,
                     )
 
                     proc = await asyncio.create_subprocess_exec(
@@ -2515,9 +2830,18 @@ class DownloadManager:
                                         data = None
                                         try:
                                             from curl_cffi import requests as cffi_requests
-                                            c_resp = cffi_requests.get(enc_url, headers=hdrs, cookies=cks or None, impersonate="chrome", timeout=timeout_sec, verify=False)
-                                            if 200 <= c_resp.status_code < 400:
-                                                data = c_resp.content[:5 * 1024 * 1024]
+                                            try:
+                                                c_resp = cffi_requests.get(enc_url, headers=hdrs, cookies=cks or None, impersonate="chrome", timeout=timeout_sec, verify=True)
+                                                if 200 <= c_resp.status_code < 400:
+                                                    data = c_resp.content[:5 * 1024 * 1024]
+                                            except Exception:
+                                                if not cks:
+                                                    try:
+                                                        c_resp = cffi_requests.get(enc_url, headers=hdrs, impersonate="chrome", timeout=timeout_sec, verify=False)
+                                                        if 200 <= c_resp.status_code < 400:
+                                                            data = c_resp.content[:5 * 1024 * 1024]
+                                                    except Exception:
+                                                        pass
                                         except Exception:
                                             data = None
                                         if data is None:
@@ -2526,10 +2850,17 @@ class DownloadManager:
                                                 req_hdrs["Cookie"] = "; ".join(f"{k}={v}" for k, v in cks.items())
                                             s_req = urllib.request.Request(enc_url, headers=req_hdrs)
                                             s_ctx = ssl.create_default_context()
-                                            s_ctx.check_hostname = False
-                                            s_ctx.verify_mode = ssl.CERT_NONE
-                                            with urllib.request.urlopen(s_req, timeout=timeout_sec, context=s_ctx) as s_resp:
-                                                data = s_resp.read(5 * 1024 * 1024)
+                                            try:
+                                                with urllib.request.urlopen(s_req, timeout=timeout_sec, context=s_ctx) as s_resp:
+                                                    data = s_resp.read(5 * 1024 * 1024)
+                                            except Exception:
+                                                if cks:
+                                                    raise
+                                                insecure_ctx = ssl.create_default_context()
+                                                insecure_ctx.check_hostname = False
+                                                insecure_ctx.verify_mode = ssl.CERT_NONE
+                                                with urllib.request.urlopen(s_req, timeout=timeout_sec, context=insecure_ctx) as s_resp:
+                                                    data = s_resp.read(5 * 1024 * 1024)
                                         return data
 
                                     def _build_sub_req(raw_u: str):
@@ -2613,14 +2944,21 @@ class DownloadManager:
                                     sanitize_media_container,
                                     fp,
                                     skipped_frags > 0,
+                                    lambda p: self._register_ffmpeg_proc(job_id, p),
                                 )
                                 if was_sanitized:
                                     await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Sanitized disguised streaming headers & applied FastStart for instant browser playback.")
 
                                 # 3. Ensure English audio priority & web codec compatibility
+                                if job.status in ("cancelled", "paused"):
+                                    continue
                                 job.eta = "Checking codecs..."
                                 await self.broadcast_status()
-                                opt_res = await asyncio.to_thread(optimize_audio_and_language_priority, fp)
+                                opt_res = await asyncio.to_thread(
+                                    optimize_audio_and_language_priority,
+                                    fp,
+                                    lambda p: self._register_ffmpeg_proc(job_id, p),
+                                )
                                 if opt_res.get("modified"):
                                     reasons = []
                                     if opt_res.get("english_prioritized"):
@@ -2662,11 +3000,13 @@ class DownloadManager:
                                 await asyncio.to_thread(ensure_video_thumbnail, fp)
                                 await asyncio.to_thread(find_or_extract_web_subtitles, fp)
 
-                                # 5. Clean up intermediate temporary part files without touching real thumbnails or browser subtitles
+                                # 5. Clean up intermediate temporary part files owned exclusively by this media stem
+                                from .storage import _belongs_to_stem, _collect_media_stems
                                 parent = fp.parent
-                                prefix = fp.stem + "."
+                                sibling_stems = _collect_media_stems(parent)
+                                sibling_stems.discard(fp.stem)
                                 for item in parent.iterdir():
-                                    if item.is_file() and item != fp and (item.name.startswith(prefix) or item.stem == fp.stem):
+                                    if item.is_file() and item != fp and _belongs_to_stem(item.name, fp.stem, sibling_stems):
                                         suffix_lower = item.suffix.lower()
                                         if suffix_lower in [".part", ".ytdl", ".temp", ".tmp", ".ttml"]:
                                             try:
@@ -2674,18 +3014,27 @@ class DownloadManager:
                                             except Exception:
                                                 pass
                                 invalidate_files_cache()
-                        except Exception:
-                            pass
+                        except Exception as pp_err:
+                            await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Post-processing warning: {pp_err}")
 
                     if job.status not in ("cancelled", "paused"):
-                        job.status = "completed"
-                        job.progress = 100.0
-                        job.eta = "Done"
-                        job.completed_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                        self._save_queue()
-                        from .storage import invalidate_files_cache
-                        invalidate_files_cache()
-                        await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Download finished & ready for playback.")
+                        has_output_file = bool(job.filepath and Path(job.filepath).exists() and Path(job.filepath).stat().st_size > 0)
+                        if not has_output_file and not req.download_playlist:
+                            job.status = "failed"
+                            job.speed = "--"
+                            job.eta = "Failed"
+                            job.error = "Download exited without producing a playable output file. Check the terminal logs for details."
+                            await self._save_queue_async()
+                            await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] {job.error}")
+                        else:
+                            job.status = "completed"
+                            job.progress = 100.0
+                            job.eta = "Done"
+                            job.completed_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                            await self._save_queue_async()
+                            from .storage import invalidate_files_cache
+                            invalidate_files_cache()
+                            await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Download finished & ready for playback.")
                 elif unsupported_url_detected:
                     # Attempt automatic fallback extraction from page HTML
                     await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Attempting automatic embedded video source extraction from webpage...")
@@ -2730,6 +3079,8 @@ class DownloadManager:
             finally:
                 if job_id in self.active_processes:
                     del self.active_processes[job_id]
+                self.active_ffmpeg_procs.pop(job_id, None)
+                self._cleanup_clip_files(job_id)
                 await self.broadcast_status()
                 self.queue.task_done()
 

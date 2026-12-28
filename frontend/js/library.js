@@ -1532,8 +1532,14 @@ async function saveSubtitleOffsetToFile() {
   }
 }
 
+let _subAttachTimer = null;
+
 function attachSubtitleTrackToPlayer(video, subUrl, trackMeta = null) {
   if (!video || !subUrl) return;
+  if (_subAttachTimer) {
+    clearTimeout(_subAttachTimer);
+    _subAttachTimer = null;
+  }
   const syncToggleBtn = document.getElementById("player-sub-sync-toggle-btn");
   const existingTracks = video.querySelectorAll("track");
   existingTracks.forEach(t => t.remove());
@@ -1573,7 +1579,9 @@ function attachSubtitleTrackToPlayer(video, subUrl, trackMeta = null) {
     if (window.lucide) lucide.createIcons({ root: syncToggleBtn });
   }
 
-  setTimeout(() => {
+  _subAttachTimer = setTimeout(() => {
+    _subAttachTimer = null;
+    if (currentPlayerSubUrl !== subUrl) return;
     if (video.textTracks && video.textTracks[0]) {
       video.textTracks[0].oncuechange = _renderActiveSubtitleCues;
       _captureBaseCuesIfReady(video);
@@ -1620,7 +1628,8 @@ function openPlayerModal(encodedPath, encodedTitle, encodedSubUrl = null) {
   playerSubtitlesActive = true;
 
   const matchedFile = Array.isArray(libraryFiles) ? libraryFiles.find(f => f.relative_path === rawPath) : null;
-  const cacheKey = matchedFile && matchedFile.modified_at ? `?v=${encodeURIComponent(matchedFile.modified_at)}` : `?t=${Date.now()}`;
+  const fileVersion = matchedFile && (matchedFile.modified || matchedFile.modified_at);
+  const cacheKey = fileVersion ? `?v=${encodeURIComponent(fileVersion)}` : `?t=${Date.now()}`;
   const streamUrl = `/api/files/stream/${encodedPath}${cacheKey}`;
   const downloadUrl = `/api/files/download/${encodedPath}`;
 
@@ -1792,11 +1801,24 @@ function cleanupPlayerState() {
   _updatePlayerSubButtonUI(false);
   renderPlayerSubTracksList();
 
+  if (_subAttachTimer) {
+    clearTimeout(_subAttachTimer);
+    _subAttachTimer = null;
+  }
   if (video) {
     if (document.pictureInPictureElement === video) {
       document.exitPictureInPicture().catch(() => {});
     }
     video.onerror = null;
+    video.onloadstart = null;
+    video.onwaiting = null;
+    video.oncanplay = null;
+    video.onplaying = null;
+    video.onplay = null;
+    video.onpause = null;
+    video.onvolumechange = null;
+    video.ontimeupdate = null;
+    video.onloadedmetadata = null;
     video.playbackRate = 1;
     video.controls = true;
     video.pause();
