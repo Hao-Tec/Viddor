@@ -1112,6 +1112,18 @@ class TestAuditFixes(unittest.TestCase):
         queue_js = (REPO_ROOT / "frontend" / "js" / "queue.js").read_text(encoding="utf-8")
         self.assertRegex(queue_js, r"(?m)^let lastCompletedCount = -1;")
 
+    def test_audio_only_badge_and_english_sub_langs(self):
+        app_js = (REPO_ROOT / "frontend" / "js" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("Audio Only", app_js)
+        self.assertIn("isAudioOnly", app_js)
+
+        req = DownloadRequest(urls=["https://www.youtube.com/watch?v=dQw4w9WgXcQ"], embed_subtitles=True)
+        job = JobInfo(id="yt1", url=req.urls[0], title="YT", created_at="2026-12-29 12:00:00")
+        with patch.object(downloader_mod, "DOWNLOAD_DIR", self.downloads_dir):
+            cmd = downloader_mod.DownloadManager()._build_command(job, req)
+        self.assertIn("--sub-langs", cmd)
+        self.assertEqual(cmd[cmd.index("--sub-langs") + 1], "en.*,en-orig,-live_chat")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1102,11 +1102,18 @@ function renderInspectionCard(data) {
       data.formats.forEach(f => {
         const pill = document.createElement('button');
         pill.type = 'button';
-        pill.className = 'px-2 py-1 rounded text-[11px] font-mono bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:border-emerald-500 hover:text-emerald-500 transition text-slate-700 dark:text-slate-300 flex items-center space-x-1';
+        const isAudioOnly = (!f.vcodec || f.vcodec === 'none') && f.acodec && f.acodec !== 'none';
+        pill.className = 'px-2 py-1 rounded text-[11px] font-mono bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:border-emerald-500 hover:text-emerald-500 transition text-slate-700 dark:text-slate-300 flex items-center space-x-1.5';
         const extUpper = (f.ext || 'mp4').toUpperCase();
         const label = `${f.resolution || (f.height ? f.height + 'p' : extUpper)} ${extUpper}${f.filesize_str ? ' (' + f.filesize_str + ')' : ''}`;
-        pill.textContent = label;
-        pill.title = `Codecs: ${f.vcodec || 'none'}/${f.acodec || 'none'}`;
+        const iconHtml = isAudioOnly
+          ? '<i data-lucide="music" aria-hidden="true" class="w-3 h-3 text-amber-500 flex-shrink-0"></i>'
+          : '<i data-lucide="film" aria-hidden="true" class="w-3 h-3 text-emerald-500 flex-shrink-0"></i>';
+        const badgeHtml = isAudioOnly
+          ? '<span class="px-1 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 text-[9px] font-sans font-semibold uppercase tracking-wide flex-shrink-0">Audio Only</span>'
+          : '';
+        pill.innerHTML = `${iconHtml}<span>${escapeHtml(label)}</span>${badgeHtml}`;
+        pill.title = `${isAudioOnly ? 'Audio-only track' : 'Video stream'} • Codecs: ${f.vcodec || 'none'}/${f.acodec || 'none'}`;
         pill.onclick = () => selectInspectedFormat(f, pill);
         formatsContainer.appendChild(pill);
       });
