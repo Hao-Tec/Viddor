@@ -24,3 +24,5 @@ ALLOWED_ORIGINS = [
     if o.strip()
 ]
 ALLOW_PRIVATE_URLS = os.environ.get("ALLOW_PRIVATE_URLS", "false").strip().lower() in ("1", "true", "yes")
+# Optional Basic Auth password or "user:password" to lock Viddor dashboard on LAN/VPS
+VIDDOR_AUTH = os.environ.get("VIDDOR_AUTH", "").strip()

@@ -73,6 +73,7 @@ class JobInfo(BaseModel):
     warning: Optional[str] = None
     created_at: str
     completed_at: Optional[str] = None
+    token_expires_at: Optional[int] = None
     request_params: Optional[dict] = None
 
 class CookieStatus(BaseModel):
@@ -185,3 +186,15 @@ class JobRefreshLinkRequest(BaseModel):
     url: str
     custom_referer: Optional[str] = None
     subtitle_urls: Optional[List[str]] = None
+
+
+class RenameFileRequest(BaseModel):
+    relative_path: str
+    new_name: str
+
+
+class OnlineSubtitleDownloadRequest(BaseModel):
+    path: str
+    url: str
+    label: Optional[str] = None
+    lang: Optional[str] = None

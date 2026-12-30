@@ -1192,6 +1192,110 @@ class TestAuditFixes(unittest.TestCase):
             self.assertEqual(updated["request_params"]["category"], "CIneby")
             self.assertEqual(updated["request_params"]["custom_referer"], "https://vidfast.vc/movie/775996")
 
+    def test_settings_speed_limit_and_basic_auth(self):
+        from backend.app import settings as settings_mod
+
+        cfg_file = Path(self.tmp.name) / "config.json"
+        with patch.object(settings_mod, "CONFIG_FILE", cfg_file), \
+             patch.object(settings_mod, "_CACHED_SETTINGS", None):
+            # Reject invalid speed limit
+            with self.assertRaises(ValueError):
+                settings_mod.AppSettings(speed_limit="fast")
+
+            # Save valid settings and verify endpoint + --limit-rate in command
+            code, _, body = _asgi_request(
+                main_mod.app, "POST", "/api/settings",
+                json_body={"max_concurrent": 4, "speed_limit": "5m", "default_quality": "1080", "default_category": "Movies", "autoplay_next": False},
+            )
+            self.assertEqual(code, 200)
+            saved = json.loads(body)["settings"]
+            self.assertEqual(saved["speed_limit"], "5M")
+            self.assertEqual(saved["max_concurrent"], 4)
+            self.assertFalse(saved["autoplay_next"])
+
+            code, _, body = _asgi_request(main_mod.app, "GET", "/api/settings")
+            self.assertEqual(code, 200)
+            self.assertIn("ytdlp_version", json.loads(body))
+
+            req = DownloadRequest(urls=["https://example.com/v.mp4"])
+            job = JobInfo(id="sl1", url=req.urls[0], title="SL", created_at="2026-12-30 12:00:00")
+            with patch.object(downloader_mod, "DOWNLOAD_DIR", self.downloads_dir):
+                cmd = downloader_mod.DownloadManager()._build_command(job, req)
+            self.assertIn("--limit-rate", cmd)
+            self.assertEqual(cmd[cmd.index("--limit-rate") + 1], "5M")
+
+        # VIDDOR_AUTH Basic Auth gate
+        auth_tok = base64.b64encode(b"admin:secret123").decode("ascii")
+        with patch.object(main_mod, "VIDDOR_AUTH", "admin:secret123"):
+            code, _, _ = _asgi_request(main_mod.app, "GET", "/api/health")
+            self.assertEqual(code, 200)
+            code, hdrs, _ = _asgi_request(main_mod.app, "GET", "/api/files")
+            self.assertEqual(code, 401)
+            self.assertIn("www-authenticate", hdrs)
+            code, _, _ = _asgi_request(main_mod.app, "GET", "/api/files", headers={"Authorization": f"Basic {auth_tok}"})
+            self.assertEqual(code, 200)
+
+    def test_rename_file_and_delete_single_queue_job(self):
+        orig = self.movies_dir / "master.mp4"
+        orig_sub = self.movies_dir / "master.English.vtt"
+        orig_img = self.movies_dir / "master.jpg"
+        sib = self.movies_dir / "master.2025.mp4"
+        sib_sub = self.movies_dir / "master.2025.English.vtt"
+        for p in (orig, orig_sub, orig_img, sib, sib_sub):
+            p.write_bytes(b"Z" * 128)
+
+        # Rename master.mp4 -> Arrival (preserves .mp4 and leaves master.2025.* untouched)
+        code, _, body = _asgi_request(
+            main_mod.app, "POST", "/api/files/rename",
+            json_body={"relative_path": "Movies/master.mp4", "new_name": "Arrival"},
+        )
+        self.assertEqual(code, 200)
+        res = json.loads(body)
+        self.assertEqual(res["name"], "Arrival.mp4")
+        self.assertEqual(res["renamed_companions"], 2)
+        self.assertTrue((self.movies_dir / "Arrival.mp4").exists())
+        self.assertTrue((self.movies_dir / "Arrival.English.vtt").exists())
+        self.assertTrue((self.movies_dir / "Arrival.jpg").exists())
+        self.assertTrue(sib.exists())
+        self.assertTrue(sib_sub.exists())
+
+        # Conflict -> 409
+        code, _, _ = _asgi_request(
+            main_mod.app, "POST", "/api/files/rename",
+            json_body={"relative_path": "Movies/Arrival.mp4", "new_name": "master.2025.mp4"},
+        )
+        self.assertEqual(code, 409)
+
+        # Delete single queue job
+        mgr = downloader_mod.DownloadManager()
+        mgr.jobs["done1"] = JobInfo(id="done1", url="https://example.com/1.mp4", title="Done", status="failed", created_at="2026-12-30 12:00:00")
+        mgr.jobs["act1"] = JobInfo(id="act1", url="https://example.com/2.mp4", title="Active", status="downloading", created_at="2026-12-30 12:00:00")
+        with patch.object(main_mod, "manager", mgr), \
+             patch.object(downloader_mod, "QUEUE_FILE", Path(self.tmp.name) / "queue.json"):
+            code, _, _ = _asgi_request(main_mod.app, "DELETE", "/api/queue/act1")
+            self.assertEqual(code, 409)
+            code, _, _ = _asgi_request(main_mod.app, "DELETE", "/api/queue/done1")
+            self.assertEqual(code, 200)
+            self.assertNotIn("done1", mgr.jobs)
+
+    def test_online_subtitle_ssrf_and_new_frontend_markers(self):
+        code, _, _ = _asgi_request(
+            main_mod.app, "POST", "/api/files/subtitle/download",
+            json_body={"path": "Movies/nope.mp4", "url": "http://127.0.0.1:8080/evil.srt"},
+        )
+        self.assertEqual(code, 400)
+
+        html = (REPO_ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+        for marker in ("settings-modal", "rename-file-modal", "library-bulk-bar", "player-sub-view-search"):
+            self.assertIn(marker, html)
+
+        lib_js = (REPO_ROOT / "frontend" / "js" / "library.js").read_text(encoding="utf-8")
+        for marker in ("PLAYBACK_POS_KEY", "bulkDeleteSelected", "promptRenameFile", "searchOnlineSubtitlesForPlayer", "_playNextVideoInLibrary"):
+            self.assertIn(marker, lib_js)
+
+        us_js = (REPO_ROOT / "frontend" / "viddor-sniffer.user.js").read_text(encoding="utf-8")
+        self.assertIn("viddor-refresh-job-box", us_js)
+
 
 if __name__ == "__main__":
     unittest.main()

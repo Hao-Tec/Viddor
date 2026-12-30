@@ -337,7 +337,288 @@ function filterLibrary() {
   renderLibrary(filtered);
 }
 
+// ================= CONTINUE WATCHING, BULK ACTIONS, RENAME, AUTO-PLAY & ONLINE SUBS =================
+const PLAYBACK_POS_KEY = "viddor_playback_positions";
+let lastFilteredLibraryFiles = [];
+let bulkSelectMode = false;
+let selectedLibraryPaths = new Set();
+let _lastPosSaveAt = 0;
+
+function _loadPlaybackPositions() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PLAYBACK_POS_KEY) || "{}");
+    return (raw && typeof raw === "object") ? raw : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function _savePlaybackPosition(relPath, currentTime, duration) {
+  if (!relPath || !isFinite(currentTime) || !isFinite(duration) || duration < 30) return;
+  try {
+    const map = _loadPlaybackPositions();
+    if (currentTime < 5 || (currentTime / duration) > 0.96) {
+      delete map[relPath];
+    } else {
+      map[relPath] = { t: Math.round(currentTime), d: Math.round(duration), u: Date.now() };
+      const keys = Object.keys(map);
+      if (keys.length > 200) {
+        keys.sort((a, b) => (map[a].u || 0) - (map[b].u || 0));
+        for (let i = 0; i < keys.length - 200; i++) delete map[keys[i]];
+      }
+    }
+    localStorage.setItem(PLAYBACK_POS_KEY, JSON.stringify(map));
+  } catch (_) {}
+}
+
+function _getSavedPosition(relPath) {
+  const entry = _loadPlaybackPositions()[relPath];
+  if (!entry || !entry.t || !entry.d) return null;
+  if (entry.t < 10 || entry.t > entry.d - 15) return null;
+  return entry;
+}
+
+function toggleBulkSelectMode() {
+  bulkSelectMode = !bulkSelectMode;
+  if (!bulkSelectMode) selectedLibraryPaths.clear();
+  const btn = document.getElementById("library-bulk-toggle-btn");
+  if (btn) {
+    btn.classList.toggle("bg-emerald-600", bulkSelectMode);
+    btn.classList.toggle("text-white", bulkSelectMode);
+    btn.classList.toggle("border-emerald-600", bulkSelectMode);
+  }
+  _updateBulkActionBar();
+  renderLibrary(lastFilteredLibraryFiles);
+}
+
+function toggleBulkSelectItem(encodedPath, checked) {
+  const rel = _decodeSafe(encodedPath);
+  if (checked) selectedLibraryPaths.add(rel);
+  else selectedLibraryPaths.delete(rel);
+  _updateBulkActionBar();
+}
+
+function bulkSelectAllVisible() {
+  const allSelected = lastFilteredLibraryFiles.length > 0 && lastFilteredLibraryFiles.every(f => selectedLibraryPaths.has(f.relative_path));
+  if (allSelected) {
+    lastFilteredLibraryFiles.forEach(f => selectedLibraryPaths.delete(f.relative_path));
+  } else {
+    lastFilteredLibraryFiles.forEach(f => selectedLibraryPaths.add(f.relative_path));
+  }
+  _updateBulkActionBar();
+  renderLibrary(lastFilteredLibraryFiles);
+}
+
+function _updateBulkActionBar() {
+  const bar = document.getElementById("library-bulk-bar");
+  const countEl = document.getElementById("library-bulk-count");
+  if (!bar) return;
+  bar.classList.toggle("hidden", !bulkSelectMode);
+  if (countEl) countEl.textContent = `${selectedLibraryPaths.size} selected`;
+}
+
+async function bulkDeleteSelected() {
+  const paths = Array.from(selectedLibraryPaths);
+  if (!paths.length) return;
+  showConfirm({
+    title: `Delete ${paths.length} Files`,
+    message: `Permanently delete ${paths.length} selected media file(s) and their companions?`,
+    okText: `Delete ${paths.length}`,
+    okColor: "rose",
+    onConfirm: async () => {
+      let okCount = 0;
+      for (const p of paths) {
+        const res = await fetch(`/api/files?path=${encodeURIComponent(p)}`, { method: "DELETE" }).catch(() => null);
+        if (res && res.ok) okCount++;
+      }
+      selectedLibraryPaths.clear();
+      _updateBulkActionBar();
+      showToast(`Deleted ${okCount} of ${paths.length} file(s)`, okCount > 0 ? "success" : "error");
+      await loadLibrary(false, true);
+      if (typeof loadStorage === "function") loadStorage();
+    }
+  });
+}
+
+async function bulkMoveSelected() {
+  const paths = Array.from(selectedLibraryPaths);
+  if (!paths.length) return;
+  const target = prompt("Move selected files to folder name (leave empty for General/Root):");
+  if (target === null) return;
+  const targetCat = target.trim() || null;
+  let okCount = 0;
+  for (const p of paths) {
+    const res = await fetch("/api/files/move", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ relative_path: p, target_category: targetCat })
+    }).catch(() => null);
+    if (res && res.ok) okCount++;
+  }
+  selectedLibraryPaths.clear();
+  _updateBulkActionBar();
+  showToast(`Moved ${okCount} of ${paths.length} file(s)`, okCount > 0 ? "success" : "error");
+  await loadLibrary(false, true);
+}
+
+let _renameTargetPath = null;
+function promptRenameFile(encodedPath, encodedName) {
+  _renameTargetPath = _decodeSafe(encodedPath);
+  const input = document.getElementById("rename-file-input");
+  const curEl = document.getElementById("rename-file-current");
+  const name = _decodeSafe(encodedName);
+  if (curEl) curEl.textContent = name;
+  if (input) input.value = name;
+  if (typeof openDialog === "function") openDialog("rename-file-modal");
+  if (input) {
+    setTimeout(() => {
+      input.focus();
+      const dot = name.lastIndexOf(".");
+      if (dot > 0) input.setSelectionRange(0, dot);
+      else input.select();
+    }, 40);
+  }
+}
+
+function closeRenameFileModal() {
+  _renameTargetPath = null;
+  if (typeof closeDialog === "function") closeDialog("rename-file-modal");
+}
+
+async function submitRenameFile(e) {
+  if (e && e.preventDefault) e.preventDefault();
+  if (!_renameTargetPath) return;
+  const input = document.getElementById("rename-file-input");
+  const newName = (input ? input.value : "").trim();
+  if (!newName) {
+    showToast("Please enter a filename", "error");
+    return;
+  }
+  try {
+    const res = await fetch("/api/files/rename", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ relative_path: _renameTargetPath, new_name: newName })
+    });
+    const data = await _readJsonSafe(res, {});
+    if (res.ok && data.success) {
+      // Preserve Continue Watching position under the new path
+      const posMap = _loadPlaybackPositions();
+      if (posMap[_renameTargetPath] && data.relative_path) {
+        posMap[data.relative_path] = posMap[_renameTargetPath];
+        delete posMap[_renameTargetPath];
+        try { localStorage.setItem(PLAYBACK_POS_KEY, JSON.stringify(posMap)); } catch (_) {}
+      }
+      closeRenameFileModal();
+      const compNote = data.renamed_companions ? ` (+${data.renamed_companions} companion)` : "";
+      showToast(`Renamed to "${data.name}"${compNote}`, "success");
+      await loadLibrary(false, true);
+    } else {
+      showToast(_readApiErr(data, "Rename failed"), "error");
+    }
+  } catch (err) {
+    showToast("Rename error: " + (err.message || err), "error");
+  }
+}
+
+async function searchOnlineSubtitlesForPlayer(e) {
+  if (e && e.preventDefault) e.preventDefault();
+  const qEl = document.getElementById("player-sub-search-input");
+  const listEl = document.getElementById("player-sub-search-results");
+  if (!listEl || !currentPlayerPath) return;
+  const q = (qEl ? qEl.value : "").trim();
+  const decodedPath = _decodeSafe(currentPlayerPath);
+  listEl.innerHTML = `<p class="text-[11px] text-slate-400 text-center py-4">Searching online subtitles...</p>`;
+  try {
+    const res = await fetch(`/api/files/subtitle/search?path=${encodeURIComponent(decodedPath)}&q=${encodeURIComponent(q)}`);
+    const data = await _readJsonSafe(res, {});
+    if (!res.ok) {
+      listEl.innerHTML = `<p class="text-[11px] text-rose-400 text-center py-4">${escapeHtml(_readApiErr(data, "Search failed"))}</p>`;
+      return;
+    }
+    const items = Array.isArray(data.results) ? data.results : [];
+    if (!items.length) {
+      listEl.innerHTML = `<p class="text-[11px] text-slate-400 text-center py-4">No subtitles found for "${escapeHtml(data.query || q)}". Try a shorter title.</p>`;
+      return;
+    }
+    const header = data.matched_title ? `<p class="text-[10px] text-slate-400 px-1 pb-1">Matched: <span class="text-emerald-400 font-medium">${escapeHtml(data.matched_title)}</span></p>` : "";
+    listEl.innerHTML = header + items.map((it, idx) => `
+      <button type="button" data-sub-idx="${idx}" class="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/70 text-left transition">
+        <div class="min-w-0">
+          <div class="text-xs text-white font-medium truncate">${escapeHtml(it.label)}${it.hearing_impaired ? ' <span class="text-[9px] px-1 rounded bg-slate-700 text-slate-300">SDH</span>' : ''}</div>
+          <div class="text-[10px] text-slate-400 font-mono uppercase">${escapeHtml(it.lang)} &bull; ${escapeHtml(it.format)}</div>
+        </div>
+        <span class="text-[10px] font-semibold text-emerald-400 flex-shrink-0">Use</span>
+      </button>
+    `).join("");
+    listEl.querySelectorAll("button[data-sub-idx]").forEach(btn => {
+      const it = items[Number(btn.dataset.subIdx)];
+      btn.onclick = () => downloadOnlineSubtitleForPlayer(it, btn);
+    });
+  } catch (err) {
+    listEl.innerHTML = `<p class="text-[11px] text-rose-400 text-center py-4">Search error: ${escapeHtml(err.message || String(err))}</p>`;
+  }
+}
+
+async function downloadOnlineSubtitleForPlayer(item, btnEl) {
+  if (!currentPlayerPath || !item || !item.url) return;
+  const orig = btnEl ? btnEl.innerHTML : "";
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.innerHTML = `<span class="text-[11px] text-emerald-400">Downloading subtitle...</span>`;
+  }
+  try {
+    const decodedPath = _decodeSafe(currentPlayerPath);
+    const res = await fetch("/api/files/subtitle/download", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: decodedPath, url: item.url, label: item.label, lang: item.lang })
+    });
+    const data = await _readJsonSafe(res, {});
+    if (res.ok && data.success) {
+      currentPlayerSubTracks = Array.isArray(data.tracks) ? data.tracks : [];
+      const video = document.getElementById("player-video");
+      if (video && data.track) {
+        currentPlayerSubFilename = data.track.filename;
+        lastSelectedSubFilename = data.track.filename;
+        playerSubtitlesActive = true;
+        attachSubtitleTrackToPlayer(video, data.track.url, data.track);
+      }
+      renderPlayerSubTracksList();
+      _updatePlayerSubButtonUI(true);
+      showPlayerSubView("main");
+      showToast(`Added subtitle: ${item.label}`, "success");
+      loadLibrary(false, true);
+    } else {
+      showToast(_readApiErr(data, "Could not download subtitle"), "error");
+      if (btnEl) { btnEl.disabled = false; btnEl.innerHTML = orig; }
+    }
+  } catch (err) {
+    showToast("Subtitle download error: " + (err.message || err), "error");
+    if (btnEl) { btnEl.disabled = false; btnEl.innerHTML = orig; }
+  }
+}
+
+function _playNextVideoInLibrary() {
+  if (!currentPlayerPath) return;
+  const curRel = _decodeSafe(currentPlayerPath);
+  const autoEnabled = window.viddorAppSettings ? Boolean(window.viddorAppSettings.autoplay_next) : true;
+  if (!autoEnabled) return;
+  const list = lastFilteredLibraryFiles.length ? lastFilteredLibraryFiles : libraryFiles;
+  const videos = list.filter(f => f.is_video || f.is_audio);
+  const idx = videos.findIndex(f => f.relative_path === curRel);
+  if (idx === -1 || idx + 1 >= videos.length) return;
+  const next = videos[idx + 1];
+  if (!next) return;
+  showToast(`Playing next: ${next.name}`, "info");
+  const encPath = encodeURIComponent(next.relative_path).replace(/'/g, "%27");
+  const encTitle = encodeURIComponent(next.name).replace(/'/g, "%27");
+  const encSub = next.subtitle_url ? encodeURIComponent(next.subtitle_url).replace(/'/g, "%27") : null;
+  openPlayerModal(encPath, encTitle, encSub);
+}
+
 function renderLibrary(files) {
+  lastFilteredLibraryFiles = Array.isArray(files) ? files : [];
   const container = document.getElementById("library-grid");
   const emptyState = document.getElementById("library-empty");
   const noMatches = document.getElementById("library-no-matches");
@@ -374,11 +655,17 @@ function renderLibrary(files) {
     const displayTitle = esc(file.name);
     const thumbSrc = buildThumbUrl(file.thumbnail_url, file.relative_path, file.modified);
     const isDeferred = idx >= 6;
+    const savedPos = _getSavedPosition(file.relative_path);
+    const savedPct = savedPos ? Math.min(98, Math.max(2, Math.round((savedPos.t / savedPos.d) * 100))) : 0;
+    const isChecked = selectedLibraryPaths.has(file.relative_path);
 
     return `
-      <div class="v-card v-card-hover overflow-hidden flex flex-col justify-between ${isDeferred ? 'library-card-deferred' : ''}">
+      <div class="v-card v-card-hover overflow-hidden flex flex-col justify-between ${isDeferred ? 'library-card-deferred' : ''} ${isChecked ? 'ring-2 ring-emerald-500' : ''}">
         <!-- Thumbnail / Preview Area -->
-        <div class="relative aspect-video bg-slate-900 flex items-center justify-center overflow-hidden group cursor-pointer" onclick="openPlayerModal('${safeRelPath}', '${safeTitle}', '${safeSub}')">
+        <div class="relative aspect-video bg-slate-900 flex items-center justify-center overflow-hidden group cursor-pointer" onclick="${bulkSelectMode ? `const cb=this.querySelector('input[type=checkbox]');if(cb){cb.checked=!cb.checked;toggleBulkSelectItem('${safeRelPath}',cb.checked);}` : `openPlayerModal('${safeRelPath}', '${safeTitle}', '${safeSub}')`}">
+          ${bulkSelectMode ? `
+            <input type="checkbox" ${isChecked ? 'checked' : ''} onclick="event.stopPropagation(); toggleBulkSelectItem('${safeRelPath}', this.checked)" aria-label="Select ${displayTitle}" class="absolute top-2 right-2 z-20 w-4 h-4 accent-emerald-600 cursor-pointer rounded">
+          ` : ''}
           ${thumbSrc ? `
             <img src="${thumbSrc}" data-relpath="${safeRelPath}" alt="${displayTitle}" ${isDeferred ? 'loading="lazy" decoding="async"' : ''} class="w-full h-full object-cover group-hover:scale-105 transition duration-200" onerror="this.style.display='none'">
           ` : ''}
@@ -402,6 +689,11 @@ function renderLibrary(files) {
           <span class="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/80 text-slate-200 text-[11px] font-mono">
             ${esc(file.size_str)}
           </span>
+          ${savedPct > 0 ? `
+            <div class="absolute inset-x-0 bottom-0 h-1 bg-black/60" title="Resume at ${formatPlayerClock(savedPos.t)}">
+              <div class="h-1 bg-emerald-500" style="width:${savedPct}%"></div>
+            </div>
+          ` : ''}
         </div>
 
         <!-- Info Area -->
@@ -441,6 +733,10 @@ function renderLibrary(files) {
             </div>
 
             <div class="flex items-center space-x-0.5">
+              <button type="button" onclick="promptRenameFile('${safeRelPath}', '${safeTitle}')" aria-label="Rename file" title="Rename file & companion subtitles/thumbnail" class="min-w-[30px] min-h-[30px] flex items-center justify-center rounded text-slate-400 hover:text-sky-500 transition">
+                <i data-lucide="pencil" aria-hidden="true" class="w-3.5 h-3.5"></i>
+              </button>
+
               <button type="button" onclick="repairLibraryFile(event, '${safeRelPath}', this)" aria-label="Repair and optimize for browser playback" title="Repair & optimize audio/video for browser playback" class="min-w-[30px] min-h-[30px] flex items-center justify-center rounded text-slate-400 hover:text-blue-500 transition">
                 <i data-lucide="wrench" aria-hidden="true" class="w-4 h-4"></i>
               </button>
@@ -772,12 +1068,26 @@ function showPlayerSubView(viewName) {
   const mainEl = document.getElementById("player-sub-view-main");
   const customEl = document.getElementById("player-sub-view-customize");
   const uploadEl = document.getElementById("player-sub-view-upload");
+  const searchEl = document.getElementById("player-sub-view-search");
   const statusEl = document.getElementById("player-sub-upload-status");
   if (mainEl) mainEl.classList.toggle("hidden", viewName !== "main");
   if (customEl) customEl.classList.toggle("hidden", viewName !== "customize");
   if (uploadEl) uploadEl.classList.toggle("hidden", viewName !== "upload");
+  if (searchEl) searchEl.classList.toggle("hidden", viewName !== "search");
   if (statusEl && viewName !== "upload") statusEl.classList.add("hidden");
   if (viewName === "customize") applySubtitleStyle(false);
+  if (viewName === "search") {
+    const qInp = document.getElementById("player-sub-search-input");
+    if (qInp && !qInp.value.trim() && currentPlayerTitle) {
+      const cleaned = currentPlayerTitle
+        .replace(/\.[^.]+$/, "")
+        .replace(/\s*[-–]\s*(?:Cineby|VidFast|VidNest|VidCore).*$/i, "")
+        .replace(/[._]+/g, " ")
+        .trim();
+      qInp.value = cleaned;
+    }
+    if (qInp) setTimeout(() => qInp.focus(), 40);
+  }
   const pop = document.getElementById("player-sub-popover");
   if (pop && window.lucide) lucide.createIcons({ root: pop });
 }
@@ -1676,15 +1986,34 @@ function openPlayerModal(encodedPath, encodedTitle, encodedSubUrl = null) {
     updatePlayerTransportUI();
   };
   video.onplay = updatePlayerTransportUI;
-  video.onpause = updatePlayerTransportUI;
+  video.onpause = () => {
+    updatePlayerTransportUI();
+    if (currentPlayerPath) _savePlaybackPosition(_decodeSafe(currentPlayerPath), video.currentTime || 0, video.duration || 0);
+  };
   video.onvolumechange = updatePlayerTransportUI;
   video.ontimeupdate = () => {
     updatePlayerTransportUI();
     _renderActiveSubtitleCues();
+    const now = Date.now();
+    if (currentPlayerPath && now - _lastPosSaveAt > 3000) {
+      _lastPosSaveAt = now;
+      _savePlaybackPosition(_decodeSafe(currentPlayerPath), video.currentTime || 0, video.duration || 0);
+    }
+  };
+  video.onended = () => {
+    if (currentPlayerPath) _savePlaybackPosition(_decodeSafe(currentPlayerPath), video.duration || 0, video.duration || 0);
+    _playNextVideoInLibrary();
   };
 
   video.onloadedmetadata = () => {
     updatePlayerTransportUI();
+    if (currentPlayerPath) {
+      const saved = _getSavedPosition(_decodeSafe(currentPlayerPath));
+      if (saved && isFinite(video.duration) && saved.t < video.duration - 15) {
+        video.currentTime = saved.t;
+        showToast(`Resumed at ${formatPlayerClock(saved.t)}`, "info");
+      }
+    }
     let notice = document.getElementById("player-audio-only-notice");
     if (video.videoWidth === 0 && video.videoHeight === 0) {
       if (pipBtn) pipBtn.classList.add("hidden");
@@ -1806,6 +2135,9 @@ function cleanupPlayerState() {
     _subAttachTimer = null;
   }
   if (video) {
+    if (currentPlayerPath) {
+      _savePlaybackPosition(_decodeSafe(currentPlayerPath), video.currentTime || 0, video.duration || 0);
+    }
     if (document.pictureInPictureElement === video) {
       document.exitPictureInPicture().catch(() => {});
     }
@@ -1818,6 +2150,7 @@ function cleanupPlayerState() {
     video.onpause = null;
     video.onvolumechange = null;
     video.ontimeupdate = null;
+    video.onended = null;
     video.onloadedmetadata = null;
     video.playbackRate = 1;
     video.controls = true;

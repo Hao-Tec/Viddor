@@ -377,7 +377,7 @@ function renderQueue(jobs) {
   const sig = filtered.map(j => {
     const playPath = resolveJobPlayPath(j);
     const hasPreview = (j.can_preview || (playPath && (j.progress || 0) > 0.5)) ? 1 : 0;
-    return `${j.id}:${j.status}:${hasPreview}:${j.error || ''}:${j.warning || ''}:${playPath}`;
+    return `${j.id}:${j.status}:${hasPreview}:${j.error || ''}:${j.warning || ''}:${playPath}:${j.token_expires_at || ''}`;
   }).join('|');
 
   if (sig === lastQueueSignature && updateQueueDomInPlace(filtered)) {
@@ -411,6 +411,19 @@ function renderQueue(jobs) {
     const safeTitleEnc = encodeURIComponent(rawTitle).replace(/'/g, "%27");
     const errLow = (job.error || '').toLowerCase();
     const isCookieErr = errLow.includes('cookie') || errLow.includes('private video') || errLow.includes('authentication') || errLow.includes('sign in');
+    let expiryBadgeHtml = '';
+    if (job.token_expires_at && (isPaused || isFailed || job.status === 'queued')) {
+      const remSec = Math.floor(job.token_expires_at - Date.now() / 1000);
+      if (remSec <= 0) {
+        expiryBadgeHtml = `<span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30">Link Expired</span>`;
+      } else {
+        const hrs = Math.floor(remSec / 3600);
+        const mins = Math.floor((remSec % 3600) / 60);
+        const label = hrs >= 24 ? `${Math.floor(hrs / 24)}d ${hrs % 24}h left` : (hrs > 0 ? `${hrs}h ${mins}m left` : `${Math.max(1, mins)}m left`);
+        const tone = remSec < 3600 ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30' : 'bg-slate-200/70 dark:bg-slate-700/70 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-600';
+        expiryBadgeHtml = `<span class="text-[10px] font-mono px-1.5 py-0.5 rounded border ${tone}" title="Temporary stream link expiry">${label}</span>`;
+      }
+    }
 
     return `
       <div data-job-card="${esc(job.id)}" class="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-lg p-3.5 transition-all">
@@ -424,6 +437,7 @@ function renderQueue(jobs) {
               ${job.request_params && job.request_params.category ? `
                 <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">${esc(job.request_params.category)}</span>
               ` : ''}
+              ${expiryBadgeHtml}
             </div>
             <h4 data-job-title class="text-xs font-semibold text-slate-900 dark:text-white truncate mt-1.5" title="${title}">${title}</h4>
             <p class="text-[11px] text-slate-500 dark:text-slate-400 truncate font-mono mt-0.5">${esc(job.url)}</p>
@@ -471,6 +485,12 @@ function renderQueue(jobs) {
             ${isFailed || isCancelled ? `
               <button type="button" onclick="retryJob('${job.id}')" aria-label="Retry download" title="Retry" class="min-w-[28px] min-h-[28px] p-1.5 rounded bg-slate-200 dark:bg-slate-700 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 transition flex items-center justify-center">
                 <i data-lucide="rotate-cw" aria-hidden="true" class="w-3.5 h-3.5"></i>
+              </button>
+            ` : ''}
+
+            ${isCompleted || isFailed || isCancelled || isPaused ? `
+              <button type="button" onclick="deleteQueueJob('${job.id}')" aria-label="Remove job from queue" title="Remove from Queue" class="min-w-[28px] min-h-[28px] p-1.5 rounded bg-slate-200 dark:bg-slate-700 hover:bg-rose-100 dark:hover:bg-rose-900/40 text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 transition flex items-center justify-center">
+                <i data-lucide="trash-2" aria-hidden="true" class="w-3.5 h-3.5"></i>
               </button>
             ` : ''}
           </div>
@@ -627,6 +647,21 @@ async function retryAllFailedJobs() {
   );
   const count = results.filter(r => r && r.res.ok && r.data.success).length;
   showToast(count > 0 ? `Requeued ${count} failed ${count === 1 ? 'task' : 'tasks'}` : "No failed tasks could be requeued", count > 0 ? "info" : "error");
+}
+
+async function deleteQueueJob(jobId) {
+  try {
+    const res = await fetch(`/api/queue/${encodeURIComponent(jobId)}`, { method: 'DELETE' });
+    const data = typeof safeJson === 'function' ? await safeJson(res, {}) : await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = typeof extractApiError === 'function' ? extractApiError(data, "Could not remove job") : "Could not remove job";
+      showToast(msg, "error");
+      return;
+    }
+    showToast("Removed job from queue", "info");
+  } catch (e) {
+    showToast("Remove failed: " + e.message, "error");
+  }
 }
 
 async function clearCompletedQueue() {

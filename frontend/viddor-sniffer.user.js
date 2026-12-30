@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Viddor Universal Media Sniffer
 // @namespace    https://github.com/Hao-Tec/Viddor
-// @version      1.5.0
+// @version      1.6.0
 // @description  Automatically detects video streams (.m3u8, .mp4, .mkv) and subtitles (.vtt, .srt) across all streaming sites and nested iframes, sending them to Viddor with 1 click.
 // @author       Viddor
 // @match        *://*/*
@@ -726,6 +726,14 @@
             </div>
 
             <!-- Actions -->
+            <div id="viddor-refresh-job-box" style="display: none; background: #0c4a6e33; border: 1px solid #0284c766; border-radius: 8px; padding: 7px 8px; gap: 6px; flex-direction: column;">
+              <div style="font-size: 10px; color: #7dd3fc; font-weight: 700; text-transform: uppercase;">Update Paused / Failed Job</div>
+              <div style="display: flex; gap: 5px;">
+                <select id="viddor-refresh-job-select" style="flex: 1; min-width: 0; background: #1e293b; border: 1px solid #334155; color: #f8fafc; border-radius: 5px; padding: 3px 5px; font-size: 11px;"></select>
+                <button id="viddor-refresh-job-btn" style="background: #0284c7; color: #fff; border: none; border-radius: 5px; padding: 4px 8px; font-size: 11px; font-weight: 700; cursor: pointer; white-space: nowrap;">Refresh</button>
+              </div>
+            </div>
+
             <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 2px;">
               <button id="viddor-quick-queue-btn" style="
                 background: #10b981; color: #ffffff; border: none; border-radius: 8px; padding: 9px;
@@ -785,6 +793,64 @@
             userEditedTitle = e.target.value;
             if (activeStream) activeStream.title = userEditedTitle;
           };
+        }
+
+        // Check Viddor queue for paused/failed jobs so users can 1-click refresh an expired link
+        if (typeof GM_xmlhttpRequest !== 'undefined') {
+          GM_xmlhttpRequest({
+            method: 'GET',
+            url: `${VIDDOR_HOST}/api/queue`,
+            onload: (res) => {
+              try {
+                if (res.status < 200 || res.status >= 300) return;
+                const data = JSON.parse(res.responseText);
+                const jobs = (data.jobs || []).filter(j => j.status === 'paused' || j.status === 'failed');
+                const box = document.getElementById('viddor-refresh-job-box');
+                const sel = document.getElementById('viddor-refresh-job-select');
+                const rBtn = document.getElementById('viddor-refresh-job-btn');
+                if (!box || !sel || !rBtn || !jobs.length) return;
+                const curTitle = (cleanPageTitle() || '').toLowerCase();
+                jobs.sort((a, b) => {
+                  const am = curTitle && (a.title || '').toLowerCase().includes(curTitle.slice(0, 12)) ? 0 : 1;
+                  const bm = curTitle && (b.title || '').toLowerCase().includes(curTitle.slice(0, 12)) ? 0 : 1;
+                  return am - bm;
+                });
+                sel.innerHTML = jobs.map(j => {
+                  const lbl = `${(j.title || j.id).slice(0, 28)} (${Math.round(j.progress || 0)}%)`;
+                  return `<option value="${escapeHtml(j.id)}">${escapeHtml(lbl)}</option>`;
+                }).join('');
+                box.style.display = 'flex';
+                rBtn.onclick = () => {
+                  const target = activeStream || current;
+                  const jid = sel.value;
+                  if (!jid || !target) return;
+                  rBtn.disabled = true;
+                  rBtn.textContent = 'Updating...';
+                  GM_xmlhttpRequest({
+                    method: 'POST',
+                    url: `${VIDDOR_HOST}/api/queue/${encodeURIComponent(jid)}/refresh-link`,
+                    headers: { 'Content-Type': 'application/json' },
+                    data: JSON.stringify({ url: target.url, custom_referer: target.referer }),
+                    onload: (r2) => {
+                      if (r2.status >= 200 && r2.status < 300) {
+                        rBtn.textContent = 'Resumed!';
+                        rBtn.style.background = '#059669';
+                        setTimeout(() => { isExpanded = false; updateTopHUD(); }, 1500);
+                      } else {
+                        rBtn.textContent = 'Failed';
+                        rBtn.style.background = '#e11d48';
+                        rBtn.disabled = false;
+                      }
+                    },
+                    onerror: () => {
+                      rBtn.textContent = 'Error';
+                      rBtn.disabled = false;
+                    }
+                  });
+                };
+              } catch (_) {}
+            }
+          });
         }
 
         // Quick Queue Action

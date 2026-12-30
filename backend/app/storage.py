@@ -1119,6 +1119,85 @@ def move_downloaded_file(relative_path: str, target_category: Optional[str] = No
         print(f"[Storage] Move error: {e}")
         return False
 
+def rename_downloaded_file(relative_path: str, new_name: str) -> dict:
+    """
+    Renames a downloaded media file and all companion files owned exclusively by its stem
+    (.vtt, .srt, .jpg, .webp, .png, .info.json). Preserves extension when omitted.
+    """
+    clean_rel = unquote(relative_path).lstrip("/\\")
+    if not clean_rel:
+        raise FileNotFoundError("Media file not found")
+    root_dir = DOWNLOAD_DIR.resolve()
+    source = (DOWNLOAD_DIR / clean_rel).resolve()
+    source.relative_to(root_dir)
+    if not source.exists() or not source.is_file():
+        raise FileNotFoundError("Media file not found")
+
+    raw_new = (new_name or "").strip()
+    if not raw_new:
+        raise ValueError("New filename cannot be empty.")
+    if "/" in raw_new or "\\" in raw_new or ".." in raw_new:
+        raise ValueError("Filename cannot contain path separators or '..'.")
+
+    sanitized = "".join(c for c in raw_new if c.isalnum() or c in (" ", "_", "-", ".", "(", ")", "[", "]", "'", "&", ","))
+    sanitized = re.sub(r"\.{2,}", ".", sanitized).strip(" .")[:140].strip(" .")
+    if not sanitized:
+        raise ValueError("Filename contains no valid characters.")
+
+    orig_ext = source.suffix
+    new_path_obj = Path(sanitized)
+    if new_path_obj.suffix.lower() == orig_ext.lower():
+        dest_name = sanitized
+        dest_stem = new_path_obj.stem.strip(" .")
+    elif new_path_obj.suffix.lower() in MEDIA_EXTENSIONS:
+        # Keep original container extension so players don't break
+        dest_stem = new_path_obj.stem.strip(" .")
+        dest_name = f"{dest_stem}{orig_ext}"
+    else:
+        dest_stem = sanitized
+        dest_name = f"{dest_stem}{orig_ext}"
+
+    if not dest_stem:
+        raise ValueError("Filename cannot be empty.")
+
+    dest_file = source.parent / dest_name
+    if dest_file == source:
+        rel_same = source.relative_to(root_dir).as_posix()
+        return {"name": source.name, "relative_path": rel_same, "renamed_companions": 0}
+    if dest_file.exists():
+        raise FileExistsError(f"A file named '{dest_name}' already exists in this folder.")
+
+    parent = source.parent
+    stem = source.stem
+    sibling_media_stems = _collect_media_stems(parent)
+    sibling_media_stems.discard(stem)
+
+    source.rename(dest_file)
+
+    renamed_companions = 0
+    companion_exts = {".jpg", ".jpeg", ".webp", ".png", ".srt", ".vtt", ".ttml"}
+    for item in list(parent.iterdir()):
+        if item.is_file() and item != dest_file:
+            sfx_low = item.suffix.lower()
+            is_info_json = item.name.lower().endswith(".info.json")
+            if _belongs_to_stem(item.name, stem, sibling_media_stems) and (sfx_low in companion_exts or is_info_json):
+                if item.name.startswith(stem + "."):
+                    comp_name = dest_stem + item.name[len(stem):]
+                else:
+                    comp_name = dest_stem + item.suffix
+                dest_comp = parent / comp_name
+                if not dest_comp.exists():
+                    try:
+                        item.rename(dest_comp)
+                        renamed_companions += 1
+                    except OSError:
+                        pass
+
+    invalidate_files_cache()
+    rel_dest = dest_file.relative_to(root_dir).as_posix()
+    return {"name": dest_file.name, "relative_path": rel_dest, "renamed_companions": renamed_companions}
+
+
 def cleanup_trash_files(active_paths: Optional[Set[Path]] = None) -> dict:
     """
     Scans DOWNLOAD_DIR and removes:

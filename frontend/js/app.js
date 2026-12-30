@@ -1715,12 +1715,84 @@ function handleDeepLinkQuery() {
   }
 }
 
+// ================= IN-APP SETTINGS MODAL =================
+window.viddorAppSettings = { max_concurrent: 3, speed_limit: "", default_quality: "best", default_category: "", autoplay_next: true };
+
+async function loadAppSettings() {
+  try {
+    const res = await fetch('/api/settings', { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await safeJson(res, {});
+    if (data && data.settings) {
+      window.viddorAppSettings = data.settings;
+    }
+    const verEl = document.getElementById('settings-ytdlp-version');
+    if (verEl && data.ytdlp_version) verEl.textContent = `yt-dlp ${data.ytdlp_version}`;
+    const authEl = document.getElementById('settings-auth-badge');
+    if (authEl) {
+      authEl.textContent = data.auth_enabled ? 'Auth: On' : 'Auth: Off';
+      authEl.className = data.auth_enabled
+        ? 'text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
+        : 'text-[10px] font-mono px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300';
+    }
+  } catch (_) {}
+}
+
+async function openSettingsModal() {
+  await loadAppSettings();
+  const s = window.viddorAppSettings || {};
+  const mc = document.getElementById('settings-max-concurrent');
+  const sl = document.getElementById('settings-speed-limit');
+  const dq = document.getElementById('settings-default-quality');
+  const dc = document.getElementById('settings-default-category');
+  const ap = document.getElementById('settings-autoplay-next');
+  if (mc) mc.value = s.max_concurrent || 3;
+  if (sl) sl.value = s.speed_limit || '';
+  if (dq) dq.value = s.default_quality || 'best';
+  if (dc) dc.value = s.default_category || '';
+  if (ap) ap.checked = s.autoplay_next !== false;
+  openDialog('settings-modal');
+}
+
+function closeSettingsModal() {
+  closeDialog('settings-modal');
+}
+
+async function saveAppSettingsSubmit(e) {
+  if (e && e.preventDefault) e.preventDefault();
+  const payload = {
+    max_concurrent: Math.max(1, Math.min(8, parseInt(document.getElementById('settings-max-concurrent')?.value || '3', 10) || 3)),
+    speed_limit: (document.getElementById('settings-speed-limit')?.value || '').trim(),
+    default_quality: (document.getElementById('settings-default-quality')?.value || 'best').trim(),
+    default_category: (document.getElementById('settings-default-category')?.value || '').trim(),
+    autoplay_next: Boolean(document.getElementById('settings-autoplay-next')?.checked)
+  };
+  try {
+    const res = await fetch('/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await safeJson(res, {});
+    if (res.ok && data.success) {
+      window.viddorAppSettings = data.settings;
+      closeSettingsModal();
+      showToast("Settings saved!", "success");
+    } else {
+      showToast(extractApiError(data, "Could not save settings"), "error");
+    }
+  } catch (err) {
+    showToast("Settings save error: " + (err.message || err), "error");
+  }
+}
+
 // ================= INITIALIZATION =================
 
 document.addEventListener("DOMContentLoaded", () => {
   initTheme();
   onQualityChanged();
   loadDownloadPreferences();
+  loadAppSettings();
   initDialogLightDismissFallback();
 
   // Native <dialog> close event cleanup hooks (covers Esc dismissal automatically)

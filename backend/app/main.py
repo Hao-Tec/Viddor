@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import hmac
 import json
 import math
 import os
@@ -22,11 +24,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from .config import DOWNLOAD_DIR, PORT, HOST, COOKIES_FILE, ALLOWED_ORIGINS
+from .config import DOWNLOAD_DIR, PORT, HOST, COOKIES_FILE, ALLOWED_ORIGINS, VIDDOR_AUTH
+from .settings import AppSettings, load_settings, save_settings
 from .models import (
     DownloadRequest, InspectRequest, InspectResponse, MediaFormatInfo, DetectedStream,
     CategoryCreateRequest, DuplicateCheckRequest, DuplicateCheckResponse, ExistingFileInfo,
-    MoveFileRequest, CookiesTextRequest, JobRefreshLinkRequest
+    MoveFileRequest, CookiesTextRequest, JobRefreshLinkRequest, RenameFileRequest,
+    OnlineSubtitleDownloadRequest
 )
 from .downloader import (
     manager, sanitize_media_container, optimize_audio_and_language_priority, extract_embedded_media_url,
@@ -35,7 +39,7 @@ from .downloader import (
 )
 from .storage import (
     get_storage_info, list_downloaded_files, delete_downloaded_file,
-    move_downloaded_file, cleanup_trash_files, format_bytes,
+    move_downloaded_file, rename_downloaded_file, cleanup_trash_files, format_bytes,
     ensure_video_thumbnail, regenerate_video_thumbnail_frame, format_seconds,
     invalidate_files_cache, find_existing_web_subtitles, VIDEO_EXTENSIONS,
     shift_webvtt_subtitles, detect_subtitle_audio_offset,
@@ -87,13 +91,38 @@ def _is_origin_allowed(origin: str, request: Request) -> bool:
     return False
 
 
+def _check_basic_auth(auth_header: Optional[str]) -> bool:
+    """Constant-time HTTP Basic Auth verifier when VIDDOR_AUTH is configured."""
+    if not VIDDOR_AUTH:
+        return True
+    if not auth_header or not auth_header.startswith("Basic "):
+        return False
+    try:
+        decoded = base64.b64decode(auth_header[6:].strip()).decode("utf-8")
+        if ":" not in decoded:
+            return False
+        user, pwd = decoded.split(":", 1)
+    except Exception:
+        return False
+    if ":" in VIDDOR_AUTH:
+        exp_user, exp_pwd = VIDDOR_AUTH.split(":", 1)
+        return hmac.compare_digest(user, exp_user) and hmac.compare_digest(pwd, exp_pwd)
+    return hmac.compare_digest(pwd, VIDDOR_AUTH)
+
+
 @app.middleware("http")
 async def same_origin_api_guard(request: Request, call_next):
     """
-    Blocks cross-origin browser XHR/fetch requests to /api/* from untrusted websites
-    (e.g. ad/streaming tabs attacking http://localhost:8080).
-    Tampermonkey GM_xmlhttpRequest and CLI clients send no Origin header and continue normally.
+    1. Optional Basic Auth gate when VIDDOR_AUTH env var is set (keeps /api/health open for Docker).
+    2. Blocks cross-origin browser XHR/fetch requests to /api/* from untrusted websites.
     """
+    if VIDDOR_AUTH and request.url.path not in ("/api/health", "/favicon.ico"):
+        if not _check_basic_auth(request.headers.get("authorization")):
+            return Response(
+                status_code=401,
+                headers={"WWW-Authenticate": 'Basic realm="Viddor"'},
+                content="Authentication required.",
+            )
     if request.url.path.startswith("/api/"):
         origin = request.headers.get("origin")
         if origin and not _is_origin_allowed(origin, request):
@@ -699,10 +728,49 @@ async def refresh_job_link(job_id: str, req: JobRefreshLinkRequest):
         )
     return {"success": True, "job": updated.model_dump()}
 
+@app.delete("/api/queue/{job_id}")
+async def delete_queue_job(job_id: str):
+    if job_id not in manager.jobs:
+        raise HTTPException(status_code=404, detail="Queue job not found.")
+    deleted = await manager.delete_job(job_id)
+    if not deleted:
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot delete an active download. Pause or cancel it first."
+        )
+    return {"success": True}
+
+
 @app.post("/api/queue/clear")
 async def clear_queue():
     await manager.clear_completed()
     return {"success": True}
+
+
+@app.get("/api/settings")
+async def get_app_settings():
+    settings = await asyncio.to_thread(load_settings)
+    ytdlp_version = "unknown"
+    try:
+        import yt_dlp.version
+        ytdlp_version = str(yt_dlp.version.__version__)
+    except Exception:
+        pass
+    return {
+        "settings": settings.model_dump(),
+        "ytdlp_version": ytdlp_version,
+        "auth_enabled": bool(VIDDOR_AUTH),
+    }
+
+
+@app.post("/api/settings")
+async def update_app_settings(new_settings: AppSettings):
+    saved = await asyncio.to_thread(save_settings, new_settings)
+    manager.ensure_worker_count(saved.max_concurrent)
+    await manager.broadcast_log(
+        f"[{datetime.now().strftime('%H:%M:%S')}] [Settings] Updated (max_concurrent={saved.max_concurrent}, speed_limit={saved.speed_limit or 'unlimited'})."
+    )
+    return {"success": True, "settings": saved.model_dump()}
 
 @app.post("/api/terminal/clear")
 async def clear_terminal():
@@ -990,6 +1058,22 @@ async def move_file(req: MoveFileRequest):
     await manager.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Storage] Moved '{Path(req.relative_path).name}' to '{target_name}'.")
     return {"success": True, "target_category": req.target_category}
 
+
+@app.post("/api/files/rename")
+async def rename_file(req: RenameFileRequest):
+    try:
+        result = await asyncio.to_thread(rename_downloaded_file, req.relative_path, req.new_name)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Media file not found.")
+    except FileExistsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    await manager.broadcast_log(
+        f"[{datetime.now().strftime('%H:%M:%S')}] [Storage] Renamed '{Path(req.relative_path).name}' -> '{result['name']}'."
+    )
+    return {"success": True, **result}
+
 def _is_existing_file(path: Path) -> bool:
     """Checks if a path is an existing regular file, raising 503 on transient bind-mount I/O errors."""
     try:
@@ -1082,6 +1166,120 @@ async def remove_file_subtitle(path: str, subtitle_file: str):
         raise HTTPException(status_code=404, detail="Subtitle track not found.")
     remaining_tracks = await asyncio.to_thread(list_web_subtitles, target)
     return {"success": True, "tracks": remaining_tracks}
+
+
+@app.get("/api/files/subtitle/search")
+async def search_online_subtitles(q: str = "", path: Optional[str] = None, lang: str = "en"):
+    """
+    Searches public Wyzie/OpenSubtitles catalog (no API key needed) by movie title via Cinemeta IMDb lookup.
+    """
+    query = (q or "").strip()
+    if not query and path:
+        stem = Path(unquote(path)).stem
+        query = re.sub(r"\s*[-–]\s*(?:Cineby|VidFast|VidNest|VidCore).*$", "", stem, flags=re.IGNORECASE)
+        query = re.sub(r"\s*\[[A-Za-z0-9_-]{8,12}\]\s*$", "", query)
+        query = re.sub(r"[._]+", " ", query).strip()
+    if not query:
+        raise HTTPException(status_code=400, detail="Enter a movie or show title to search subtitles.")
+
+    def _search_sync():
+        def _get_json(u: str, timeout_s: int = 10):
+            try:
+                from curl_cffi import requests as cffi_requests
+                r = cffi_requests.get(u, impersonate="chrome", timeout=timeout_s, verify=True)
+                if 200 <= r.status_code < 400:
+                    return r.json()
+            except Exception:
+                pass
+            req_obj = urllib.request.Request(
+                u, headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
+            )
+            with urllib.request.urlopen(req_obj, timeout=timeout_s) as resp:
+                return json.loads(resp.read(2 * 1024 * 1024).decode("utf-8", errors="ignore"))
+
+        # 1. Lookup IMDb ID via Cinemeta (movies & series)
+        imdb_id = None
+        matched_title = query
+        if re.fullmatch(r"tt\d{6,10}", query):
+            imdb_id = query
+        else:
+            for kind in ("movie", "series"):
+                try:
+                    meta_url = f"https://v3-cinemeta.cinemeta.io/catalog/{kind}/top/search={quote(query)}.json"
+                    meta = _get_json(meta_url, timeout_s=8)
+                    metas = (meta or {}).get("metas") or []
+                    if metas and metas[0].get("id"):
+                        imdb_id = metas[0]["id"]
+                        matched_title = metas[0].get("name") or query
+                        break
+                except Exception:
+                    continue
+
+        if not imdb_id:
+            return {"query": query, "matched_title": None, "results": []}
+
+        # 2. Query Wyzie public subtitle index
+        sub_url = f"https://sub.wyzie.ru/search?id={quote(imdb_id)}"
+        if lang and lang.lower() != "all":
+            sub_url += f"&language={quote(lang.strip().lower())}"
+        raw = _get_json(sub_url, timeout_s=10)
+        items = raw if isinstance(raw, list) else (raw.get("subtitles") or raw.get("data") or [])
+        results = []
+        for item in items[:25]:
+            if not isinstance(item, dict):
+                continue
+            u = (item.get("url") or "").strip()
+            if not u.startswith(("http://", "https://")):
+                continue
+            results.append({
+                "url": u,
+                "label": str(item.get("display") or item.get("language") or "Subtitle")[:48],
+                "lang": str(item.get("language") or "und").lower()[:10],
+                "format": str(item.get("format") or "srt").upper()[:6],
+                "hearing_impaired": bool(item.get("isHearingImpaired")),
+            })
+        results.sort(key=lambda r: (0 if r["lang"].startswith("en") else 1, r["label"]))
+        return {"query": query, "imdb_id": imdb_id, "matched_title": matched_title, "results": results}
+
+    try:
+        data = await asyncio.to_thread(_search_sync)
+        return data
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Subtitle search unavailable: {exc}")
+
+
+@app.post("/api/files/subtitle/download")
+async def download_online_subtitle(req: OnlineSubtitleDownloadRequest):
+    if not is_valid_media_target(req.url):
+        raise HTTPException(status_code=400, detail="Invalid subtitle URL.")
+    target = await asyncio.to_thread(_resolve_download_target, req.path, False)
+
+    def _fetch_sub_sync() -> bytes:
+        try:
+            from curl_cffi import requests as cffi_requests
+            r = cffi_requests.get(req.url, impersonate="chrome", timeout=15, verify=True)
+            if 200 <= r.status_code < 400:
+                return r.content[:10 * 1024 * 1024]
+        except Exception:
+            pass
+        req_obj = urllib.request.Request(req.url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req_obj, timeout=15) as resp:
+            return resp.read(10 * 1024 * 1024)
+
+    try:
+        raw_bytes = await asyncio.to_thread(_fetch_sub_sync)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Could not download subtitle: {exc}")
+
+    ext = ".vtt" if ".vtt" in req.url.lower() else ".srt"
+    safe_name = f"{req.label or req.lang or 'online'}{ext}"
+    try:
+        track = await asyncio.to_thread(save_uploaded_subtitle, target, raw_bytes, safe_name, req.label)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    all_tracks = await asyncio.to_thread(list_web_subtitles, target)
+    return {"success": True, "track": track, "tracks": all_tracks, "subtitle_url": track["url"]}
 
 
 @app.post("/api/files/subtitle/shift")

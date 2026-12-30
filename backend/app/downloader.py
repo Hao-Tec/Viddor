@@ -1918,6 +1918,8 @@ class DownloadManager:
 
                 if not job.relative_path and job.filepath:
                     job.relative_path = _compute_relative_path(job.filepath)
+                if job.token_expires_at is None:
+                    job.token_expires_at = _get_url_token_expiry(job.url)
 
                 # If server stopped mid-download or queued, preserve state as paused
                 if job.status in ("downloading", "merging", "queued"):
@@ -1944,7 +1946,9 @@ class DownloadManager:
             return
         self._running = True
         self._load_queue()
-        for i in range(MAX_CONCURRENT):
+        from .settings import load_settings
+        target_workers = max(1, min(8, load_settings().max_concurrent or MAX_CONCURRENT))
+        for i in range(target_workers):
             task = asyncio.create_task(self._worker(f"worker-{i+1}"))
             self.worker_tasks.append(task)
         for notice in self._startup_notices:
@@ -2055,6 +2059,7 @@ class DownloadManager:
                 title=title,
                 status="queued",
                 created_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                token_expires_at=_get_url_token_expiry(url),
                 request_params=req_params
             )
             setattr(job, "_request", request)
@@ -2200,6 +2205,7 @@ class DownloadManager:
                 req.subtitle_urls = cleaned_subs
 
         job.url = clean_url
+        job.token_expires_at = _get_url_token_expiry(clean_url)
         setattr(job, "_request", req)
         job.request_params = req.model_dump()
         job.status = "queued"
@@ -2214,6 +2220,27 @@ class DownloadManager:
             f"[{datetime.now().strftime('%H:%M:%S')}] [Queue] Job #{job_id} link refreshed — resuming saved progress."
         )
         return job
+
+    async def delete_job(self, job_id: str) -> bool:
+        """Removes a single finished, failed, cancelled, or paused job from the queue."""
+        job = self.jobs.get(job_id)
+        if not job or job.status in ("downloading", "merging", "queued"):
+            return False
+        self._cleanup_clip_files(job_id)
+        del self.jobs[job_id]
+        await self._save_queue_async()
+        await self.broadcast_status()
+        return True
+
+    def ensure_worker_count(self, desired_count: int) -> None:
+        """Scales worker pool up dynamically when max_concurrent is increased in Settings."""
+        if not self._running:
+            return
+        self.worker_tasks = [t for t in self.worker_tasks if not t.done()]
+        current = len(self.worker_tasks)
+        target = max(1, min(8, int(desired_count)))
+        for idx in range(current, target):
+            self.worker_tasks.append(asyncio.create_task(self._worker(f"worker-{idx+1}")))
 
     async def clear_completed(self):
         to_del = [jid for jid, j in self.jobs.items() if j.status in ("completed", "failed", "cancelled")]
@@ -2333,6 +2360,10 @@ class DownloadManager:
             "--file-access-retries", "10",
             "--concurrent-fragments", str(max(1, concurrent_fragments))
         ])
+        from .settings import load_settings
+        speed_limit = (load_settings().speed_limit or "").strip()
+        if speed_limit:
+            cmd.extend(["--limit-rate", speed_limit])
         # Only force MPEG-TS on non-clip HLS downloads; for Clip Trimmer (--download-sections),
         # fMP4 (.m4s) streams fail to write packets into mpegts (0-byte output / Invalid NAL unit size).
         if not is_clip:
