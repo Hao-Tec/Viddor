@@ -1568,8 +1568,27 @@ async def update_ytdlp():
 
 # ---------------- WebSockets ----------------
 
+def _ws_is_authorized(websocket: WebSocket) -> bool:
+    origin = websocket.headers.get("origin")
+    if origin:
+        norm = origin.strip().rstrip("/").lower()
+        if norm == "null":
+            return False
+        parsed_o = urlparse(norm)
+        req_host = (websocket.headers.get("host") or "").strip().lower()
+        allowed_set = {o.lower() for o in ALLOWED_ORIGINS}
+        if norm not in allowed_set and not (parsed_o.scheme in ("http", "https") and parsed_o.netloc and parsed_o.netloc == req_host):
+            return False
+    if VIDDOR_AUTH and not _check_basic_auth(websocket.headers.get("authorization")):
+        return False
+    return True
+
+
 @app.websocket("/ws/terminal")
 async def websocket_terminal(websocket: WebSocket):
+    if not _ws_is_authorized(websocket):
+        await websocket.close(code=1008)
+        return
     await websocket.accept()
     q = manager.subscribe_terminal()
     try:
@@ -1597,6 +1616,9 @@ async def websocket_terminal(websocket: WebSocket):
 
 @app.websocket("/ws/status")
 async def websocket_status(websocket: WebSocket):
+    if not _ws_is_authorized(websocket):
+        await websocket.close(code=1008)
+        return
     await websocket.accept()
     q = manager.subscribe_status()
     try:
