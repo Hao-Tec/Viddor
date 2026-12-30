@@ -1124,6 +1124,74 @@ class TestAuditFixes(unittest.TestCase):
         self.assertIn("--sub-langs", cmd)
         self.assertEqual(cmd[cmd.index("--sub-langs") + 1], "en.*,en-orig,-live_chat")
 
+    def test_expired_token_detection_and_refresh_link_endpoint(self):
+        # Goldenkite ?s=s1.<ts> style and generic ?exp=<ts> style
+        expired_url = "https://cdn.example.com/vd/abc/index.m3u8?s=s1.1700000000.4.sig&x=0"
+        self.assertEqual(downloader_mod._get_url_token_expiry(expired_url), 1700000000)
+        self.assertEqual(
+            downloader_mod._get_url_token_expiry("https://cdn.example.com/v.m3u8?exp=1700000123"),
+            1700000123,
+        )
+        self.assertIsNone(downloader_mod._get_url_token_expiry("https://cdn.example.com/v.m3u8"))
+
+        err_msg = downloader_mod.extract_clean_error_message(
+            ["ERROR: Unable to download webpage: HTTP Error 403: Forbidden"],
+            exit_code=1,
+            target_url=expired_url,
+        )
+        self.assertIn("Stream Link Expired", err_msg)
+        self.assertIn("Refresh Link", err_msg)
+
+        # Test POST /api/queue/{job_id}/refresh-link preserving custom_title & category
+        mgr = downloader_mod.DownloadManager()
+        req = DownloadRequest(
+            urls=[expired_url],
+            custom_title="Outside the Wire",
+            category="CIneby",
+            custom_referer="https://vidfast.vc/movie/775996",
+        )
+        job = JobInfo(
+            id="ref12345",
+            url=expired_url,
+            title="Outside the Wire.mp4",
+            status="failed",
+            progress=95.7,
+            created_at="2026-12-29 19:59:09",
+            request_params=req.model_dump(),
+        )
+        setattr(job, "_request", req)
+        mgr.jobs[job.id] = job
+        with patch.object(main_mod, "manager", mgr), \
+             patch.object(downloader_mod, "QUEUE_FILE", Path(self.tmp.name) / "queue.json"):
+            # Reject invalid/SSRF URL
+            code, _, _ = _asgi_request(
+                main_mod.app, "POST", "/api/queue/ref12345/refresh-link",
+                json_body={"url": "http://127.0.0.1:8080/secret.m3u8"},
+            )
+            self.assertEqual(code, 400)
+
+            # Reject unknown job
+            code, _, _ = _asgi_request(
+                main_mod.app, "POST", "/api/queue/nope0000/refresh-link",
+                json_body={"url": "https://cdn.example.com/fresh.m3u8"},
+            )
+            self.assertEqual(code, 404)
+
+            # Valid refresh preserves title, category, referer, and progress
+            fresh_url = "https://cdn.example.com/vd/abc/index.m3u8?s=s1.1900000000.4.newsig&x=0"
+            code, _, body = _asgi_request(
+                main_mod.app, "POST", "/api/queue/ref12345/refresh-link",
+                json_body={"url": fresh_url},
+            )
+            self.assertEqual(code, 200)
+            updated = json.loads(body)["job"]
+            self.assertEqual(updated["url"], fresh_url)
+            self.assertEqual(updated["status"], "queued")
+            self.assertEqual(updated["progress"], 95.7)
+            self.assertEqual(updated["request_params"]["custom_title"], "Outside the Wire")
+            self.assertEqual(updated["request_params"]["category"], "CIneby")
+            self.assertEqual(updated["request_params"]["custom_referer"], "https://vidfast.vc/movie/775996")
+
 
 if __name__ == "__main__":
     unittest.main()

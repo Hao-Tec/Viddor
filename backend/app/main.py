@@ -26,7 +26,7 @@ from .config import DOWNLOAD_DIR, PORT, HOST, COOKIES_FILE, ALLOWED_ORIGINS
 from .models import (
     DownloadRequest, InspectRequest, InspectResponse, MediaFormatInfo, DetectedStream,
     CategoryCreateRequest, DuplicateCheckRequest, DuplicateCheckResponse, ExistingFileInfo,
-    MoveFileRequest, CookiesTextRequest
+    MoveFileRequest, CookiesTextRequest, JobRefreshLinkRequest
 )
 from .downloader import (
     manager, sanitize_media_container, optimize_audio_and_language_priority, extract_embedded_media_url,
@@ -674,6 +674,30 @@ async def resume_job(job_id: str):
 async def retry_job(job_id: str):
     success = await manager.retry_job(job_id)
     return {"success": success}
+
+
+@app.post("/api/queue/{job_id}/refresh-link")
+async def refresh_job_link(job_id: str, req: JobRefreshLinkRequest):
+    clean_url = (req.url or "").strip()
+    if not is_valid_media_target(clean_url):
+        raise HTTPException(
+            status_code=400,
+            detail="Please provide a valid HTTP/HTTPS stream URL or BitTorrent magnet link."
+        )
+    if job_id not in manager.jobs:
+        raise HTTPException(status_code=404, detail="Queue job not found.")
+    updated = await manager.update_job_url(
+        job_id,
+        clean_url,
+        new_referer=req.custom_referer,
+        new_subtitle_urls=req.subtitle_urls,
+    )
+    if not updated:
+        raise HTTPException(
+            status_code=409,
+            detail="Only paused, failed, or cancelled jobs can have their link refreshed."
+        )
+    return {"success": True, "job": updated.model_dump()}
 
 @app.post("/api/queue/clear")
 async def clear_queue():

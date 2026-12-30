@@ -179,3 +179,9 @@ class MoveFileRequest(BaseModel):
 class CookiesTextRequest(BaseModel):
     text: str = Field(default="")
     merge: bool = True
+
+
+class JobRefreshLinkRequest(BaseModel):
+    url: str
+    custom_referer: Optional[str] = None
+    subtitle_urls: Optional[List[str]] = None

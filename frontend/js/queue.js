@@ -462,6 +462,12 @@ function renderQueue(jobs) {
               </button>
             ` : ''}
 
+            ${isFailed || isCancelled || isPaused ? `
+              <button type="button" onclick="openRefreshLinkModal('${job.id}')" aria-label="Refresh expired link" title="Refresh Link & Resume" class="min-w-[28px] min-h-[28px] p-1.5 rounded bg-slate-200 dark:bg-slate-700 hover:bg-sky-100 dark:hover:bg-sky-900/40 text-slate-600 dark:text-slate-300 hover:text-sky-600 dark:hover:text-sky-400 transition flex items-center justify-center">
+                <i data-lucide="link-2" aria-hidden="true" class="w-3.5 h-3.5"></i>
+              </button>
+            ` : ''}
+
             ${isFailed || isCancelled ? `
               <button type="button" onclick="retryJob('${job.id}')" aria-label="Retry download" title="Retry" class="min-w-[28px] min-h-[28px] p-1.5 rounded bg-slate-200 dark:bg-slate-700 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 transition flex items-center justify-center">
                 <i data-lucide="rotate-cw" aria-hidden="true" class="w-3.5 h-3.5"></i>
@@ -499,11 +505,18 @@ function renderQueue(jobs) {
         ${job.error ? `
           <div class="mt-2 text-[11px] text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/20 p-2 rounded border border-rose-200 dark:border-rose-900/40 font-mono break-words flex flex-wrap items-center justify-between gap-2">
             <span>${esc(job.error)}</span>
-            ${isCookieErr ? `
-              <button type="button" onclick="openCookiesModal()" class="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-sans text-[11px] font-semibold flex-shrink-0">
-                Update Cookies
-              </button>
-            ` : ''}
+            <div class="flex items-center gap-1.5 flex-shrink-0">
+              ${/expired|403|forbidden/i.test(job.error) ? `
+                <button type="button" onclick="openRefreshLinkModal('${job.id}')" class="px-2 py-0.5 rounded bg-sky-600 hover:bg-sky-500 text-white font-sans text-[11px] font-semibold">
+                  Refresh Link
+                </button>
+              ` : ''}
+              ${isCookieErr ? `
+                <button type="button" onclick="openCookiesModal()" class="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-sans text-[11px] font-semibold">
+                  Update Cookies
+                </button>
+              ` : ''}
+            </div>
           </div>
         ` : ''}
         ${job.warning && !job.error ? `
@@ -627,6 +640,78 @@ async function clearCompletedQueue() {
     showToast("Cleared finished tasks from queue", "info");
   } catch (e) {
     showToast("Clear failed: " + e.message, "error");
+  }
+}
+
+let _refreshLinkJobId = null;
+
+function openRefreshLinkModal(jobId) {
+  const job = currentJobs.find(j => j.id === jobId);
+  if (!job) return;
+  _refreshLinkJobId = jobId;
+  const titleEl = document.getElementById('refresh-link-job-title');
+  const urlInput = document.getElementById('refresh-link-url-input');
+  const refInput = document.getElementById('refresh-link-referer-input');
+  if (titleEl) {
+    const cat = job.request_params && job.request_params.category ? ` (${job.request_params.category})` : '';
+    titleEl.textContent = `${job.title || job.filename || ('#' + job.id)}${cat}`;
+  }
+  if (urlInput) urlInput.value = '';
+  if (refInput) refInput.value = (job.request_params && job.request_params.custom_referer) || '';
+  if (typeof openDialog === 'function') openDialog('refresh-link-modal');
+  if (urlInput) setTimeout(() => urlInput.focus(), 40);
+}
+
+function closeRefreshLinkModal() {
+  _refreshLinkJobId = null;
+  if (typeof closeDialog === 'function') closeDialog('refresh-link-modal');
+}
+
+async function submitRefreshLink(e) {
+  if (e && e.preventDefault) e.preventDefault();
+  if (!_refreshLinkJobId) return;
+  const urlInput = document.getElementById('refresh-link-url-input');
+  const refInput = document.getElementById('refresh-link-referer-input');
+  const newUrl = (urlInput ? urlInput.value : '').trim();
+  const newRef = (refInput ? refInput.value : '').trim();
+  if (!newUrl) {
+    showToast("Please paste a fresh stream URL", "error");
+    return;
+  }
+
+  const btn = document.getElementById('refresh-link-submit-btn');
+  const origHtml = btn ? btn.innerHTML : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = `<i data-lucide="loader-2" aria-hidden="true" class="w-3.5 h-3.5 animate-spin"></i><span>Resuming...</span>`;
+    if (window.lucide) lucide.createIcons({ root: btn });
+  }
+
+  try {
+    const res = await fetch(`/api/queue/${encodeURIComponent(_refreshLinkJobId)}/refresh-link`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        url: newUrl,
+        custom_referer: newRef || null
+      })
+    });
+    const data = typeof safeJson === 'function' ? await safeJson(res, {}) : await res.json().catch(() => ({}));
+    if (res.ok && data.success) {
+      closeRefreshLinkModal();
+      showToast("Link updated! Resuming from your saved progress.", "success");
+    } else {
+      const msg = typeof extractApiError === 'function' ? extractApiError(data, "Could not update link") : "Could not update link";
+      showToast(msg, "error");
+    }
+  } catch (err) {
+    showToast("Refresh link error: " + (err.message || err), "error");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = origHtml;
+      if (window.lucide) lucide.createIcons({ root: btn });
+    }
   }
 }
 

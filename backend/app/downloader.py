@@ -271,6 +271,45 @@ def _slice_hls_playlist_for_clip(
         return None
 
 
+def _get_url_token_expiry(url: Optional[str]) -> Optional[int]:
+    """
+    Extracts Unix expiry timestamp from common signed streaming URL tokens:
+    - `?s=s1.<unix_ts>.<ver>.<sig>` (Goldenkite / VidFast style)
+    - `?exp=<unix_ts>`, `?expires=<unix_ts>`, `?e=<unix_ts>`
+    Returns epoch seconds if found, else None.
+    """
+    if not url or not isinstance(url, str):
+        return None
+    try:
+        qs = parse_qs(urlparse(url).query)
+        s_vals = qs.get("s") or []
+        for s_val in s_vals:
+            m = re.match(r'^s\d+\.(\d{10})\.', s_val.strip())
+            if m:
+                ts = int(m.group(1))
+                if 1577836800 <= ts <= 2524608000:  # 2020..2050 sanity bounds
+                    return ts
+        for key in ("exp", "expires", "e", "validuntil"):
+            for val in (qs.get(key) or []):
+                v = val.strip()
+                if v.isdigit() and len(v) == 10:
+                    ts = int(v)
+                    if 1577836800 <= ts <= 2524608000:
+                        return ts
+    except Exception:
+        pass
+    return None
+
+
+def _format_expired_token_error(expiry_ts: int) -> str:
+    from datetime import timezone
+    exp_str = datetime.fromtimestamp(expiry_ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    return (
+        f"Stream Link Expired: The temporary link token expired at {exp_str}. "
+        "Click 'Refresh Link' and paste a fresh URL from the same server to resume your saved progress."
+    )
+
+
 def _origin_from_url(url: str) -> str:
     """Extracts RFC 6454 scheme://host[:port] origin from an arbitrary URL."""
     if not url or not isinstance(url, str):
@@ -1667,8 +1706,11 @@ def extract_clean_error_message(lines: List[str], exit_code: int, target_url: Op
     if "404: not found" in lower_err or "http error 404" in lower_err or "not found" in lower_err:
         return f"Page Not Found (404): The requested media page does not exist on {host_display}."
 
-    # 7. HTTP 403 Forbidden
+    # 7. HTTP 403 Forbidden (check signed URL expiry token first for accurate guidance)
     if "http error 403" in lower_err or "403: forbidden" in lower_err or "403 forbidden" in lower_err:
+        exp_ts = _get_url_token_expiry(target_url)
+        if exp_ts is not None and exp_ts < datetime.now().timestamp():
+            return _format_expired_token_error(exp_ts)
         return f"Access Denied (403): Media stream on {host_display} is protected against hotlinking. Provide a Custom Referer or valid cookies."
 
     # 8. Authentication / Login Required
@@ -2123,6 +2165,55 @@ class DownloadManager:
         await self.broadcast_status()
         await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Queue] Job #{job_id} requeued.")
         return True
+
+    async def update_job_url(
+        self,
+        job_id: str,
+        new_url: str,
+        new_referer: Optional[str] = None,
+        new_subtitle_urls: Optional[List[str]] = None,
+    ) -> Optional[JobInfo]:
+        """
+        Replaces an expired/broken URL on a paused, failed, or cancelled job while
+        preserving its saved custom_title, category, and .part resume progress.
+        """
+        job = self.jobs.get(job_id)
+        if not job or job.status not in ("failed", "cancelled", "paused"):
+            return None
+
+        clean_url = new_url.strip()
+        req = getattr(job, "_request", None)
+        if req is None and job.request_params:
+            try:
+                req = DownloadRequest(**job.request_params)
+            except Exception:
+                req = DownloadRequest(urls=[clean_url])
+        elif req is None:
+            req = DownloadRequest(urls=[clean_url])
+
+        req.urls = [clean_url]
+        if new_referer is not None and new_referer.strip():
+            req.custom_referer = new_referer.strip()
+        if new_subtitle_urls is not None:
+            cleaned_subs = [s.strip() for s in new_subtitle_urls if s and s.strip()]
+            if cleaned_subs:
+                req.subtitle_urls = cleaned_subs
+
+        job.url = clean_url
+        setattr(job, "_request", req)
+        job.request_params = req.model_dump()
+        job.status = "queued"
+        job.speed = "0 KiB/s"
+        job.eta = "Resuming..."
+        job.error = None
+        job.warning = None
+        await self._save_queue_async()
+        await self.queue.put(job_id)
+        await self.broadcast_status()
+        await self.broadcast_log(
+            f"[{datetime.now().strftime('%H:%M:%S')}] [Queue] Job #{job_id} link refreshed — resuming saved progress."
+        )
+        return job
 
     async def clear_completed(self):
         to_del = [jid for jid, j in self.jobs.items() if j.status in ("completed", "failed", "cancelled")]
@@ -2616,6 +2707,14 @@ class DownloadManager:
                         break
 
                     err_blob = "\n".join(captured_output_lines).lower()
+
+                    # Short-circuit pointless cookie/TLS retries when the signed URL token itself has expired
+                    if "403" in err_blob or "forbidden" in err_blob:
+                        exp_ts = _get_url_token_expiry(job.url)
+                        if exp_ts is not None and exp_ts < datetime.now().timestamp():
+                            expired_cdn_detected = True
+                            break
+
                     using_cookies = bool(not bypass_cookies and req.cookies_enabled and COOKIES_FILE.exists() and COOKIES_FILE.stat().st_size > 0)
                     heal_reason = None
 
@@ -3058,9 +3157,13 @@ class DownloadManager:
                         self._save_queue()
                         await self.broadcast_log(f"[{job_id}] Tip: Site loads player dynamically. Inspect browser Network tab for '.m3u8' or direct video link.")
                 elif expired_cdn_detected:
+                    exp_ts = _get_url_token_expiry(job.url)
                     job.status = "failed"
-                    job.error = "CDN Stream Link Expired (403 Forbidden) mid-download. Re-grab a fresh stream link from the site and start again."
-                    self._save_queue()
+                    if exp_ts is not None and exp_ts < datetime.now().timestamp():
+                        job.error = _format_expired_token_error(exp_ts)
+                    else:
+                        job.error = "CDN Stream Link Expired (403 Forbidden) mid-download. Click 'Refresh Link' and paste a fresh stream link from the same server to resume."
+                    await self._save_queue_async()
                     await self.broadcast_log(f"[{datetime.now().strftime('%H:%M:%S')}] [Job #{job_id}] Download stopped: {job.error}")
                 else:
                     clean_err = extract_clean_error_message(captured_output_lines, return_code, target_url=job.url)
