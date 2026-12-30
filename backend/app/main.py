@@ -1171,75 +1171,117 @@ async def remove_file_subtitle(path: str, subtitle_file: str):
 @app.get("/api/files/subtitle/search")
 async def search_online_subtitles(q: str = "", path: Optional[str] = None, lang: str = "en"):
     """
-    Searches public Wyzie/OpenSubtitles catalog (no API key needed) by movie title via Cinemeta IMDb lookup.
+    Searches public OpenSubtitles (via IMDb Suggestion + OpenSubtitles v3 / VLSub REST, zero API key needed).
     """
     query = (q or "").strip()
-    if not query and path:
-        stem = Path(unquote(path)).stem
-        query = re.sub(r"\s*[-–]\s*(?:Cineby|VidFast|VidNest|VidCore).*$", "", stem, flags=re.IGNORECASE)
-        query = re.sub(r"\s*\[[A-Za-z0-9_-]{8,12}\]\s*$", "", query)
-        query = re.sub(r"[._]+", " ", query).strip()
     if not query:
         raise HTTPException(status_code=400, detail="Enter a movie or show title to search subtitles.")
 
     def _search_sync():
-        def _get_json(u: str, timeout_s: int = 10):
-            try:
-                from curl_cffi import requests as cffi_requests
-                r = cffi_requests.get(u, impersonate="chrome", timeout=timeout_s, verify=True)
-                if 200 <= r.status_code < 400:
-                    return r.json()
-            except Exception:
-                pass
-            req_obj = urllib.request.Request(
-                u, headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
-            )
+        def _get_json(u: str, timeout_s: int = 10, extra_headers: Optional[dict] = None):
+            hdrs = {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Accept": "application/json",
+            }
+            if extra_headers:
+                hdrs.update(extra_headers)
+            req_obj = urllib.request.Request(u, headers=hdrs)
             with urllib.request.urlopen(req_obj, timeout=timeout_s) as resp:
-                return json.loads(resp.read(2 * 1024 * 1024).decode("utf-8", errors="ignore"))
+                return json.loads(resp.read(3 * 1024 * 1024).decode("utf-8", errors="ignore"))
 
-        # 1. Lookup IMDb ID via Cinemeta (movies & series)
+        # 1. Lookup IMDb ID via IMDb Suggestion API (fast, no Cloudflare block, no API key)
         imdb_id = None
         matched_title = query
+        media_kind = "movie"
         if re.fullmatch(r"tt\d{6,10}", query):
             imdb_id = query
         else:
-            for kind in ("movie", "series"):
-                try:
-                    meta_url = f"https://v3-cinemeta.cinemeta.io/catalog/{kind}/top/search={quote(query)}.json"
-                    meta = _get_json(meta_url, timeout_s=8)
-                    metas = (meta or {}).get("metas") or []
-                    if metas and metas[0].get("id"):
-                        imdb_id = metas[0]["id"]
-                        matched_title = metas[0].get("name") or query
-                        break
-                except Exception:
+            imdb_url = f"https://v3.sg.media-imdb.com/suggestion/x/{quote(query)}.json"
+            meta = _get_json(imdb_url, timeout_s=8)
+            entries = (meta or {}).get("d") or []
+            for entry in entries:
+                eid = str(entry.get("id") or "")
+                if not re.fullmatch(r"tt\d{6,10}", eid):
                     continue
+                qid = str(entry.get("qid") or "").lower()
+                if qid in ("movie", "tvmovie", "tvseries", "tvminiseries", "short"):
+                    imdb_id = eid
+                    year = entry.get("y")
+                    matched_title = f"{entry.get('l') or query} ({year})" if year else (entry.get("l") or query)
+                    media_kind = "series" if qid in ("tvseries", "tvminiseries") else "movie"
+                    break
+            if not imdb_id and entries:
+                first_id = str(entries[0].get("id") or "")
+                if re.fullmatch(r"tt\d{6,10}", first_id):
+                    imdb_id = first_id
+                    matched_title = entries[0].get("l") or query
 
         if not imdb_id:
             return {"query": query, "matched_title": None, "results": []}
 
-        # 2. Query Wyzie public subtitle index
-        sub_url = f"https://sub.wyzie.ru/search?id={quote(imdb_id)}"
-        if lang and lang.lower() != "all":
-            sub_url += f"&language={quote(lang.strip().lower())}"
-        raw = _get_json(sub_url, timeout_s=10)
-        items = raw if isinstance(raw, list) else (raw.get("subtitles") or raw.get("data") or [])
+        lang_norm = (lang or "en").strip().lower()
+        lang_map = {
+            "en": "eng", "eng": "eng", "english": "eng",
+            "es": "spa", "fr": "fre", "de": "ger", "pt": "por",
+            "ar": "ara", "hi": "hin", "it": "ita", "ja": "jpn", "ko": "kor",
+        }
+        os_lang = lang_map.get(lang_norm, lang_norm) if lang_norm != "all" else "all"
+
         results = []
-        for item in items[:25]:
-            if not isinstance(item, dict):
-                continue
-            u = (item.get("url") or "").strip()
-            if not u.startswith(("http://", "https://")):
-                continue
-            results.append({
-                "url": u,
-                "label": str(item.get("display") or item.get("language") or "Subtitle")[:48],
-                "lang": str(item.get("language") or "und").lower()[:10],
-                "format": str(item.get("format") or "srt").upper()[:6],
-                "hearing_impaired": bool(item.get("isHearingImpaired")),
-            })
+        # 2. Primary: OpenSubtitles v3 Stremio JSON API (direct UTF-8 SRT downloads)
+        try:
+            v3_url = f"https://opensubtitles-v3.strem.io/subtitles/{media_kind}/{quote(imdb_id)}.json"
+            raw = _get_json(v3_url, timeout_s=10)
+            items = (raw or {}).get("subtitles") or []
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                u = (item.get("url") or "").strip()
+                if not u.startswith(("http://", "https://")):
+                    continue
+                lcode = str(item.get("lang") or "und").lower()
+                if os_lang != "all" and lcode != os_lang and not lcode.startswith(lang_norm):
+                    continue
+                fname = str(item.get("subtitleFileName") or f"{matched_title} ({lcode})").strip()
+                fname_clean = re.sub(r"\.(srt|vtt|txt)$", "", fname, flags=re.IGNORECASE)
+                results.append({
+                    "url": u,
+                    "label": fname_clean[:48],
+                    "lang": lcode[:10],
+                    "format": "SRT",
+                    "hearing_impaired": False,
+                })
+        except Exception:
+            pass
+
+        # 3. Fallback: OpenSubtitles REST (VLSub) if v3 returned nothing
+        if not results:
+            try:
+                num_id = imdb_id.lstrip("t")
+                rest_lang = "eng" if os_lang == "all" else os_lang
+                rest_url = f"https://rest.opensubtitles.org/search/imdbid-{num_id}/sublanguageid-{quote(rest_lang)}"
+                rest_items = _get_json(rest_url, timeout_s=10, extra_headers={"X-User-Agent": "VLSub 0.11.1"})
+                for item in (rest_items if isinstance(rest_items, list) else [])[:25]:
+                    if not isinstance(item, dict):
+                        continue
+                    fid = str(item.get("IDSubtitleFile") or "").strip()
+                    if not fid.isdigit():
+                        continue
+                    dl_url = f"https://subs5.strem.io/en/download/subencoding-stremio-utf8/src-api/file/{fid}"
+                    fname = str(item.get("SubFileName") or f"{matched_title} ({rest_lang})").strip()
+                    fname_clean = re.sub(r"\.(srt|vtt|txt)$", "", fname, flags=re.IGNORECASE)
+                    results.append({
+                        "url": dl_url,
+                        "label": fname_clean[:48],
+                        "lang": str(item.get("SubLanguageID") or rest_lang).lower()[:10],
+                        "format": "SRT",
+                        "hearing_impaired": bool(item.get("SubHearingImpaired") in ("1", 1, True)),
+                    })
+            except Exception:
+                pass
+
         results.sort(key=lambda r: (0 if r["lang"].startswith("en") else 1, r["label"]))
-        return {"query": query, "imdb_id": imdb_id, "matched_title": matched_title, "results": results}
+        return {"query": query, "imdb_id": imdb_id, "matched_title": matched_title, "results": results[:25]}
 
     try:
         data = await asyncio.to_thread(_search_sync)

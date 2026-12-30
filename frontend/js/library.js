@@ -755,8 +755,8 @@ function renderLibrary(files) {
           </div>
 
           <!-- Actions -->
-          <div class="flex items-center justify-between pt-2 border-t border-slate-200 dark:border-slate-800">
-            <div class="flex items-center space-x-1.5">
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <div class="flex flex-wrap items-center gap-1.5">
               <button type="button" onclick="openPlayerModal('${safeRelPath}', '${safeTitle}', '${safeSub}')" class="px-2.5 py-1 rounded bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-emerald-600 dark:text-emerald-400 text-xs font-medium flex items-center space-x-1 transition">
                 <i data-lucide="play" aria-hidden="true" class="w-3.5 h-3.5"></i>
                 <span>Watch</span>

@@ -427,9 +427,9 @@ function renderQueue(jobs) {
 
     return `
       <div data-job-card="${esc(job.id)}" class="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-lg p-3.5 transition-all">
-        <div class="flex items-start justify-between gap-3">
-          <div class="flex-1 min-w-0">
-            <div class="flex items-center space-x-2">
+        <div class="flex flex-wrap sm:flex-nowrap items-start justify-between gap-2 sm:gap-3">
+          <div class="flex-1 min-w-[180px]">
+            <div class="flex flex-wrap items-center gap-1.5">
               <span class="px-2 py-0.5 rounded text-[11px] font-mono border uppercase font-medium ${badgeClass}">
                 ${isMerging ? 'FINALIZING' : esc(job.status)}
               </span>
