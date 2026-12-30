@@ -154,7 +154,30 @@ uvicorn backend.app.main:app --host 0.0.0.0 --port 8080 --reload
 | `HOST` | `0.0.0.0` | `0.0.0.0` | Network interface address |
 | `MAX_CONCURRENT` | `3` | `3` | Maximum simultaneous downloads |
 | `DOWNLOAD_DIR` | `/downloads` | `./downloads` | Where downloaded media is saved |
-| `DATA_DIR` | `/app/data` | `./data` | Where `queue.json`, `queue.json.bak`, and `cookies.txt` live |
+| `DATA_DIR` | `/app/data` | `./data` | Where `queue.json`, `queue.json.bak`, `config.json`, and `cookies.txt` live |
+| `VIDDOR_AUTH` | *(unset / off)* | *(unset / off)* | Optional password lock (`username:password` or `password`/PIN only) |
+| `ALLOWED_ORIGINS` | *(same-origin)* | *(same-origin)* | Optional comma-separated extra browser origins allowed to call `/api/*` |
+| `ALLOW_PRIVATE_URLS` | `false` | `false` | Set `true` to allow downloading from LAN/localhost IP addresses |
+
+### Optional Password / PIN Lock (`VIDDOR_AUTH`)
+
+Viddor is unlocked by default for easy local use. To protect the dashboard and API on a shared LAN or VPS, set `VIDDOR_AUTH` in `docker-compose.yml` (or pass `-e VIDDOR_AUTH=...` to `docker run`) using **either** method:
+
+1. **Username & Password (recommended):**
+   ```yaml
+   environment:
+     - VIDDOR_AUTH=admin:your-strong-password
+   ```
+   Both the username and password must match.
+
+2. **Password / PIN Only:**
+   ```yaml
+   environment:
+     - VIDDOR_AUTH=your-password-or-pin
+   ```
+   Any username works — only the password/PIN is checked.
+
+Apply changes with `docker compose up -d`. Leaving `VIDDOR_AUTH` unset or empty disables authentication. `/api/health` stays open so Docker healthchecks continue passing.
 
 ---
 

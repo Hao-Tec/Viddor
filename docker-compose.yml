@@ -14,6 +14,9 @@ services:
       - DATA_DIR=/app/data
       - PORT=8080
       - MAX_CONCURRENT=3
+      # Optional password lock (uncomment ONE):
+      # - VIDDOR_AUTH=admin:your-strong-password
+      # - VIDDOR_AUTH=your-password-or-pin
     volumes:
       # Video downloads directory on host
       - ./downloads:/downloads
