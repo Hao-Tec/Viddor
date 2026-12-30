@@ -490,7 +490,7 @@ function renderQueue(jobs) {
 
             ${isCompleted || isFailed || isCancelled || isPaused ? `
               <button type="button" onclick="deleteQueueJob('${job.id}')" aria-label="Remove job from queue" title="Remove from Queue" class="min-w-[28px] min-h-[28px] p-1.5 rounded bg-slate-200 dark:bg-slate-700 hover:bg-rose-100 dark:hover:bg-rose-900/40 text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 transition flex items-center justify-center">
-                <i data-lucide="trash-2" aria-hidden="true" class="w-3.5 h-3.5"></i>
+                <i data-lucide="x" aria-hidden="true" class="w-3.5 h-3.5"></i>
               </button>
             ` : ''}
           </div>

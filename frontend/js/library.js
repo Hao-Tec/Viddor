@@ -420,9 +420,11 @@ function _updateBulkActionBar() {
 async function bulkDeleteSelected() {
   const paths = Array.from(selectedLibraryPaths);
   if (!paths.length) return;
+  const names = paths.slice(0, 4).map(p => "• " + (p.split("/").pop() || p));
+  if (paths.length > 4) names.push(`• ...and ${paths.length - 4} more`);
   showConfirm({
-    title: `Delete ${paths.length} Files`,
-    message: `Permanently delete ${paths.length} selected media file(s) and their companions?`,
+    title: `Delete ${paths.length} Selected File${paths.length === 1 ? '' : 's'}`,
+    message: `Permanently delete these files and their companions?\n\n${names.join("\n")}`,
     okText: `Delete ${paths.length}`,
     okColor: "rose",
     onConfirm: async () => {
@@ -443,9 +445,41 @@ async function bulkDeleteSelected() {
 async function bulkMoveSelected() {
   const paths = Array.from(selectedLibraryPaths);
   if (!paths.length) return;
-  const target = prompt("Move selected files to folder name (leave empty for General/Root):");
-  if (target === null) return;
-  const targetCat = target.trim() || null;
+  const countEl = document.getElementById("bulk-move-count");
+  const selectEl = document.getElementById("bulk-move-select");
+  const newInput = document.getElementById("bulk-move-new-folder");
+  if (countEl) countEl.textContent = String(paths.length);
+  if (newInput) newInput.value = "";
+  if (selectEl) {
+    const folders = Array.from(new Set(libraryFiles.map(f => f.category).filter(Boolean))).sort();
+    try {
+      const catRes = await fetch("/api/categories", { cache: "no-store" });
+      if (catRes.ok) {
+        const catData = await _readJsonSafe(catRes, {});
+        (catData.categories || []).forEach(c => { if (c && !folders.includes(c)) folders.push(c); });
+        folders.sort();
+      }
+    } catch (_) {}
+    selectEl.innerHTML = `<option value="">General / Downloads Root</option>` +
+      folders.map(f => `<option value="${escapeHtml(f)}">${escapeHtml(f)}</option>`).join("");
+  }
+  if (typeof openDialog === "function") openDialog("bulk-move-modal");
+}
+
+function closeBulkMoveModal() {
+  if (typeof closeDialog === "function") closeDialog("bulk-move-modal");
+}
+
+async function submitBulkMoveFiles(e) {
+  if (e && e.preventDefault) e.preventDefault();
+  const paths = Array.from(selectedLibraryPaths);
+  if (!paths.length) {
+    closeBulkMoveModal();
+    return;
+  }
+  const newFolder = (document.getElementById("bulk-move-new-folder")?.value || "").trim();
+  const selectedFolder = (document.getElementById("bulk-move-select")?.value || "").trim();
+  const targetCat = newFolder || selectedFolder || null;
   let okCount = 0;
   for (const p of paths) {
     const res = await fetch("/api/files/move", {
@@ -457,8 +491,10 @@ async function bulkMoveSelected() {
   }
   selectedLibraryPaths.clear();
   _updateBulkActionBar();
-  showToast(`Moved ${okCount} of ${paths.length} file(s)`, okCount > 0 ? "success" : "error");
+  closeBulkMoveModal();
+  showToast(`Moved ${okCount} of ${paths.length} file(s)${targetCat ? ` to "${targetCat}"` : ""}`, okCount > 0 ? "success" : "error");
   await loadLibrary(false, true);
+  if (typeof loadCategoriesList === "function") loadCategoriesList();
 }
 
 let _renameTargetPath = null;
@@ -527,6 +563,11 @@ async function searchOnlineSubtitlesForPlayer(e) {
   const listEl = document.getElementById("player-sub-search-results");
   if (!listEl || !currentPlayerPath) return;
   const q = (qEl ? qEl.value : "").trim();
+  if (!q) {
+    listEl.innerHTML = `<p class="text-[11px] text-amber-400 text-center py-3">Please enter a movie or show title first.</p>`;
+    if (qEl) qEl.focus();
+    return;
+  }
   const decodedPath = _decodeSafe(currentPlayerPath);
   listEl.innerHTML = `<p class="text-[11px] text-slate-400 text-center py-4">Searching online subtitles...</p>`;
   try {
